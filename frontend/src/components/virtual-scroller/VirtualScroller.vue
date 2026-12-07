@@ -917,6 +917,10 @@ defineExpose({
             :style="{ height: spacerAfterHeight + 'px' }"
         />
 
+        <!-- Optional content after the last item (e.g. a "view all" link): it scrolls
+             with the list and shows once the end is reached. -->
+        <slot name="after" />
+
         <!-- Tail space: empty room after the content, part of the scroll bounds, so a
              row near the end can reach the top of the viewport. -->
         <VirtualScrollerTail :height="tail.cssHeight" />

@@ -1097,6 +1097,7 @@
     "home.modules.composer.newSessionIn": "Neue Sitzung in {target}",
     "home.modules.composer.projectless": "ohne Projekt",
     "home.modules.projectless.label": "Sitzungen ohne Projekt",
+    "home.modules.projectless.viewAll": "Alle Sitzungen ohne Projekt anzeigen",
     "home.modules.projects.label": "Projekte",
     "home.modules.recent.empty": "Noch keine Sitzung",
     "home.modules.recent.label": "Letzte Sitzungen",

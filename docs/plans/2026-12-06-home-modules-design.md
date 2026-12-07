@@ -100,7 +100,7 @@ shows the default home. The home menu has "Make it the default home".
 | Id | Width | Modules |
 | --- | --- | --- |
 | `classic` (default) | narrow | projectless, workspaces, projects (all full width). Same page as before this change. Shown as "Default home": the name tells the user it can be changed. The id stays `classic` (stored as `defaultHomeId`). |
-| `overview` | wide | composer (full), attention (1), drafts (1), recent (1), projectless (full), projects (2), timeline (1), workspaces (2), statistics (full). |
+| `overview` | wide | composer (full), attention (1), drafts (1), recent (1), projectless (1), projects (2), timeline (1), workspaces (2), statistics (full). |
 
 Official ids never start with `custom-`. Custom ids always do. A future official
 home cannot collide with a home a user already created.
@@ -110,7 +110,7 @@ home cannot collide with a home a user already created.
 | Type | Component | Default span |
 | --- | --- | --- |
 | `composer` | `ComposerModule` (the chat's `MessageInput`, see below) | full |
-| `projectless` | `ProjectlessHomeSection` | full |
+| `projectless` | `ProjectlessModule`: the projectless sessions (see "Session modules") | 1 |
 | `workspaces` | `WorkspaceList` | full |
 | `projects` | `ProjectList` | full |
 | `attention` | `AttentionModule`: sessions waiting for the user (see "Session modules") | 1 |
@@ -126,7 +126,7 @@ home cannot collide with a home a user already created.
 ### Session modules
 
 - One base, `HomeSessionListModule`: the sidebar's own list component,
-  `SessionList`, for "All projects", with the sidebar's list settings (compact
+  `SessionList`, for "All projects" (or one project: `projectId`), with the sidebar's list settings (compact
   rows, "Show as tree", provider icons; no archived session or project). Rows,
   sections, date separators, tree, title scrolling and the row look are the
   sidebar's: nothing is redrawn. A module only gives `sessionFilter`
@@ -144,6 +144,10 @@ home cannot collide with a home a user already created.
   ends, the wheel goes on with the home (`overscroll-behavior: auto`; the
   sidebar keeps `contain`). The
   list stays mounted when empty, to count its sessions (`sessionCount`).
+- `limit`: the list keeps that many sessions of the natural block at most.
+  Once it holds that many, the module's `end` slot shows after the last row
+  (`SessionList` `end` slot, `VirtualScroller` `after` slot): a "view all"
+  link (`HomeViewAllLink`, shared with the timeline module).
 - `recent`: the 10 last touched sessions (`mtime`) of the sidebar's list,
   without drafts. The title leads to the "All projects" sessions list.
   It loads the first page of "All projects" when nobody did (the sidebar's
@@ -156,6 +160,11 @@ home cannot collide with a home a user already created.
   Independent of the composer's "Drafts" menu, which lists the same drafts.
   No title link (no page lists the drafts). No load: every draft lives in the
   store (IndexedDB of the browser). Empty: the module renders nothing.
+- `projectless`: the sessions of the projectless project, all of them, in the
+  sidebar's order, without the project column, at most 30. Past 30: "View all
+  projectless sessions", which leads to that project's sessions list, as the
+  title does. It loads the first page of the projectless project when nobody
+  did. Empty: the module renders nothing.
 
 ### Adding a module
 

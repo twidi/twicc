@@ -1,7 +1,8 @@
 <script setup>
 // HomeSessionListModule.vue - Base of the home modules that list sessions
-// ("Recent sessions", "Needs your attention", "Drafts"). The list is the
-// sidebar's own `SessionList` for "All projects", with the sidebar's settings
+// ("Recent sessions", "Needs your attention", "Drafts", "Projectless
+// sessions"). The list is the sidebar's own `SessionList` for "All projects"
+// (or the module's `projectId`), with the sidebar's settings
 // (compact rows, tree, provider icons, projectless sessions in "All projects"),
 // embedded (see its prop: no next page, no selection or drag; the rows keep
 // their actions menu). A module only
@@ -9,6 +10,10 @@
 //
 // A click opens the session. Without sessions, `emptyText` shows; without
 // `emptyText`, the module is hidden and the grid gives it no room.
+//
+// With `limit`, the list keeps that many sessions of the natural block at most.
+// Once the list holds `limit` rows, the `end` slot (a "view all" link) shows
+// after its last row.
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ALL_PROJECTS_ID } from '../../stores/data'
@@ -17,8 +22,14 @@ import { sessionRouteLocation } from '../../utils/sessionRoute'
 import SessionList from '../session/list/SessionList.vue'
 import HomeModuleHeader from './HomeModuleHeader.vue'
 
-defineProps({
+const props = defineProps({
     label: { type: String, required: true },
+    /** The scope of the list: "All projects", or one project. */
+    projectId: { type: String, default: ALL_PROJECTS_ID },
+    /** Show each row's project (pointless when every row has the same one). */
+    showProjectName: { type: Boolean, default: true },
+    /** At most this many sessions of the natural block, or null for all of them. */
+    limit: { type: Number, default: null },
     /** The route the label leads to (see HomeModuleHeader), or null. */
     to: { type: [Object, String], default: null },
     /** `(sessions) => sessions`: the sessions the module keeps (see SessionList). */
@@ -33,7 +44,15 @@ const settingsStore = useSettingsStore()
 
 // The list stays mounted to count its sessions: an empty module is only hidden.
 const listRef = ref(null)
-const isEmpty = computed(() => (listRef.value?.sessionCount ?? 0) === 0)
+const sessionCount = computed(() => listRef.value?.sessionCount ?? 0)
+const isEmpty = computed(() => sessionCount.value === 0)
+const full = computed(() => props.limit !== null && sessionCount.value >= props.limit)
+
+// A new function only when the filter or the limit changes: the list reruns its filter stage on a new one.
+const limitedFilter = computed(() => {
+    const { sessionFilter, limit } = props
+    return limit === null ? sessionFilter : (sessions) => sessionFilter(sessions).slice(0, limit)
+})
 
 function openSession(session) {
     router.push(sessionRouteLocation(session, route))
@@ -47,17 +66,19 @@ function openSession(session) {
         <div v-show="!isEmpty" class="home-session-list">
             <SessionList
                 ref="listRef"
-                :project-id="ALL_PROJECTS_ID"
-                show-project-name
+                :project-id="projectId"
+                :show-project-name="showProjectName"
                 :show-archived="false"
                 :show-archived-projects="false"
                 :compact-view="settingsStore.isCompactSessionList"
                 :show-as-tree="settingsStore.isShowSessionsAsTree"
                 :show-provider-icons="settingsStore.isShowProviderIcons"
-                :session-filter="sessionFilter"
+                :session-filter="limitedFilter"
                 embedded
                 @select="openSession"
-            />
+            >
+                <template v-if="full && $slots.end" #end><slot name="end" /></template>
+            </SessionList>
         </div>
     </div>
 </template>
@@ -84,8 +105,8 @@ function openSession(session) {
     --sidebar-separator-inset: var(--wa-space-xs);
 }
 
-/* No room above the list's first separator: the card's top edge is close enough. The list
-   holds a few rows only, all rendered: its first item is the first session. */
+/* No room above the list's first separator: the card's top edge is close enough. The
+   item right after the top spacer is the first session while the list's top is rendered. */
 .home-session-list :deep(.virtual-scroller-spacer-before + .virtual-scroller-item > .sidebar-list-separator:first-child) {
     margin-top: 0;
 }

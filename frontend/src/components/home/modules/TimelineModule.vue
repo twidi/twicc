@@ -17,6 +17,7 @@ import { createRailScopeNavigation } from '../../../utils/railScopeNavigation.js
 import TimelinePanel from '../../timeline/TimelinePanel.vue'
 import TimelineSpeechControls from '../../timeline/TimelineSpeechControls.vue'
 import HomeModuleHeader from '../HomeModuleHeader.vue'
+import HomeViewAllLink from '../HomeViewAllLink.vue'
 
 /** The number of events of the short list (one column): about 3 heights of the box on a phone, and within the
  *  feed's first page (50 events, `DEFAULT_LIMIT` of the timeline feed), so the list never waits for a next page. */
@@ -27,18 +28,10 @@ const navigateTimelineScope = createRailScopeNavigation(router, () => {})
 const openTimeline = () => navigateTimelineScope('all-projects')
 
 const timelineRoute = { name: 'projects-all' }
-const timelineHref = computed(() => router.resolve(timelineRoute).href)
 
 // Outside a grid (no provider): the full list.
 const columns = inject(HOME_GRID_COLUMNS, computed(() => 2))
 const short = computed(() => columns.value === 1)
-
-/** The "view the whole timeline" link: a plain click navigates as the title does; a modified click keeps the browser's. */
-function onViewAllClick(event) {
-    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-    event.preventDefault()
-    openTimeline()
-}
 </script>
 
 <template>
@@ -49,10 +42,8 @@ function onViewAllClick(event) {
         <div v-if="columns !== null" class="timeline-module-panel">
             <TimelinePanel :project-id="ALL_PROJECTS_ID" :filterable="false" :max-events="short ? SHORT_LIST_EVENTS : null">
                 <template #end>
-                    <a :href="timelineHref" class="timeline-module-view-all" @click="onViewAllClick">
-                        {{ $t('home.modules.timeline.viewAll') }}
-                        <wa-icon name="arrow-right" aria-hidden="true"></wa-icon>
-                    </a>
+                    <!-- A plain click navigates as the title does. -->
+                    <HomeViewAllLink :to="timelineRoute" :navigate="openTimeline">{{ $t('home.modules.timeline.viewAll') }}</HomeViewAllLink>
                 </template>
             </TimelinePanel>
         </div>
@@ -86,24 +77,5 @@ function onViewAllClick(event) {
    day separator adds no gap of its own on top of it. */
 .timeline-module-panel :deep(.timeline-day--first) {
     margin-top: 0;
-}
-
-.timeline-module-view-all {
-    display: flex;
-    align-items: center;
-    gap: var(--wa-space-xs);
-    width: fit-content;
-    margin: var(--wa-space-m) auto var(--wa-space-s);
-    font-size: var(--wa-font-size-s);
-    color: var(--wa-color-text-link);
-    text-decoration: none;
-    border-radius: var(--wa-border-radius-s);
-}
-.timeline-module-view-all:hover {
-    text-decoration: underline;
-}
-.timeline-module-view-all:focus-visible {
-    outline: var(--wa-focus-ring);
-    outline-offset: var(--wa-focus-ring-offset);
 }
 </style>

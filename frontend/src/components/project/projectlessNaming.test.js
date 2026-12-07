@@ -45,23 +45,9 @@ test('the home shows the projectless block before the workspaces, not in the pro
     assert.doesNotMatch(list, /projectless/i)
 
     const module = read('../home/modules/ProjectlessModule.vue')
-    // No block title outside the tile: the tile names the group itself.
-    assert.doesNotMatch(module, /HomeModuleHeader|HelpIconButton|\$t\(/)
-    assert.match(read('../home/HomeProjectTile.vue'), /<ProjectBadge :project-id="projectId" :trust="false" class="home-tile-name" \/>/)
-    assert.match(module, /<HomeProjectTile v-if="projectlessProject" :project-id="projectlessProject\.id" @select="handleSelect" \/>/)
-})
-
-test('the home block shows only once the projectless project holds a session', () => {
-    const section = read('../home/modules/ProjectlessModule.vue')
-    const code = section.match(/const projectlessProject = computed\([^]*?\n\}\)\n/)?.[0]
-    assert.ok(code)
-    const store = { projectlessProject: null }
-    const run = () => runInNewContext(`${code}; projectlessProject`, { computed, store }).value
-    assert.equal(run(), null)
-    store.projectlessProject = { id: 'projectless', sessions_count: 0 }
-    assert.equal(run(), null)
-    store.projectlessProject = { id: 'projectless', sessions_count: 2 }
-    assert.equal(run()?.id, 'projectless')
+    // The module names the group in its title, with the projectless label.
+    assert.match(module, /:label="t\('home\.modules\.projectless\.label'\)"/)
+    assert.equal(catalog('en')['home.modules.projectless.label'], 'Projectless sessions')
 })
 
 test('a badge always reads the display name: no group variant', () => {

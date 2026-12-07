@@ -34,7 +34,7 @@ export const HOME_MODULE_TYPES = [
         type: 'projectless',
         icon: 'comment-dots',
         spans: ALL_SPANS,
-        defaultSpan: FULL_SPAN,
+        defaultSpan: 1,
         load: () => import('../components/home/modules/ProjectlessModule.vue'),
     },
     {

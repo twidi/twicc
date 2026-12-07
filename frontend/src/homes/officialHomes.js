@@ -42,7 +42,7 @@ export const OFFICIAL_HOMES = [
             { key: 'attention', type: 'attention', span: 1 },
             { key: 'drafts', type: 'drafts', span: 1 },
             { key: 'recent', type: 'recent', span: 1 },
-            { key: 'projectless', type: 'projectless', span: FULL_SPAN },
+            { key: 'projectless', type: 'projectless', span: 1 },
             { key: 'projects', type: 'projects', span: 2 },
             { key: 'timeline', type: 'timeline', span: 1 },
             { key: 'workspaces', type: 'workspaces', span: 2 },

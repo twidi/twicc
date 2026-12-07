@@ -1088,6 +1088,8 @@ defineExpose({
             @keydown="handleListKeydown"
         >
             <template #before="{ rendered }"><span ref="inkRef" class="glide-ink" :class="inkClass(rendered)" aria-hidden="true"></span></template>
+            <!-- Content after the last row (the home's "view all" link). -->
+            <template v-if="$slots.end" #after><slot name="end" /></template>
             <template #default="{ item: session, index }">
                 <SidebarListSeparator
                     v-if="separatorBeforeIds.has(session.id)"
