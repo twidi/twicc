@@ -172,6 +172,8 @@ folder, unless the folder was used by another session.
 - A failed deletion is logged. The folder stays in the list and stays refused
   to creations. TwiCC tries again at the end of any later ephemeral run, and at
   the next startup. The same applies to a folder kept after the bounded delay.
+  A retry at a run end waits 600 s after the failed deletion or the timed-out
+  check; the startup pass ignores this delay.
 
 **Restart.** TwiCC keeps the list of temporary folders on disk, outside the
 folders. A backend stop kills every ephemeral run (ephemeral design §4.7).

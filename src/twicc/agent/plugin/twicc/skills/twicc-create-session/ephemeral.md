@@ -21,7 +21,7 @@ Use it for a one-off answer that you read once.
 ### Rules
 
 - A non-interactive permission mode is required: Claude Code `bypassPermissions`/`dontAsk`, Codex `yolo`/`strict`. Alias `safe` (or `min`) gives `dontAsk` / `strict` in every folder.
-- **Untrusted folder or project** (a new session folder is untrusted unless the user setting "Trust new projectless sessions" is on): pass `--permission-mode safe` (or Claude Code `dontAsk`, Codex `strict`). Another mode (`open` included, and the `strict` alias on Claude Code) is clamped to the untrusted default mode, a user setting (`default` / `read_only` out of the box); the creation is then refused (`hidden_requires_non_interactive`) unless that mode is non-interactive.
+- **Untrusted folder or project** (a new session folder is untrusted unless the user setting "Trust new projectless sessions" is on): pass `--permission-mode safe` (or Claude Code `dontAsk`, Codex `strict`). Another mode (the permissive aliases `open`/`full`/`yolo`/`bypass` included, and the `strict` alias on Claude Code) is clamped to the untrusted default mode, a user setting (`default` / `read_only` out of the box); the creation is then refused (`hidden_requires_non_interactive`) unless that mode is non-interactive.
 - The question widget is off by force. An explicit `--question-widget` is refused.
 - Refused options: `--hidden`, `--mute-on-user-turn`, `--tree-detached`, `--title`, `--annotation`, `--annotations-file`, and the worktree options. Attachments are allowed.
 - No spawner is recorded: `sessions --spawned-by` and `topology` do not list the run.

@@ -46,11 +46,12 @@ PERMISSION_ALIAS_HINT = (
 # Appended after PERMISSION_ALIAS_HINT by the session commands only. In an
 # untrusted project the aliases resolve through ``permission_mode_if_untrusted``,
 # which has ``min``/``safe`` for both providers but no Claude Code ``strict``
-# and no ``open``: those two are clamped to the untrusted default. Not for
-# ``update-project settings``, whose ``--permission-mode`` is the trusted default.
+# and none of the permissive aliases (``open``/``full``/``yolo``/``bypass``):
+# those are clamped to the untrusted default. Not for ``update-project
+# settings``, whose ``--permission-mode`` is the trusted default.
 PERMISSION_UNTRUSTED_HINT = (
     " In an untrusted project, use 'safe' (or 'min') for the most-locked mode: "
-    "'open', and 'strict' on Claude Code, are clamped to the untrusted default."
+    "'open'/'full'/'yolo'/'bypass', and 'strict' on Claude Code, are clamped to the untrusted default."
 )
 
 # ``@@`` include-marker help, shared verbatim by the commands that expand

@@ -29,7 +29,7 @@ By default, questions from the agent surface as an interactive UI widget: the us
 
 Creates the session invisible in every user-facing listing, search, and broadcast (still counted in cost aggregates).
 
-- Requires a non-interactive `--permission-mode`: Claude Code `bypassPermissions`/`dontAsk`; Codex `yolo`/`strict`. Alias `safe` for the read-only pair, in every project. Alias `open` for the permissive pair, in a trusted project only: an untrusted project has no permissive non-interactive mode, and the Claude Code `strict` alias does not resolve there (the mode is clamped, then refused).
+- Requires a non-interactive `--permission-mode`: Claude Code `bypassPermissions`/`dontAsk`; Codex `yolo`/`strict`. Alias `safe` for the read-only pair, in every project. Alias `open` (or `full`/`yolo`/`bypass`) for the permissive pair, in a trusted project only: an untrusted project has no permissive non-interactive mode, so these aliases and the Claude Code `strict` alias are clamped there (then refused).
 - Forces `question_widget=False` automatically: passing `--question-widget` alongside is rejected.
 
 **Restrictive modes (`dontAsk` / `strict`) are heavily sandboxed.** A hidden child in one of them can read project files but typically **cannot**:

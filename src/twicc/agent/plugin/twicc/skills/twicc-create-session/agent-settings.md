@@ -35,7 +35,7 @@ Provider-agnostic values, resolved to each provider's concrete value — for cro
 
 In a project whose trust is *untrusted* — or not yet decided (unknown counts as untrusted) — `permission_mode` is restricted to a safe subset: `bypassPermissions` (Claude Code) / `yolo` (Codex) are unavailable.
 
-- `--permission-mode` resolves against that subset: `min`/`safe`/`max` still work, `max` → the most permissive *allowed* mode (Claude Code `acceptEdits`, Codex `auto_review`). The Claude Code `strict` alias and `open` do not resolve there: they are clamped (next bullet). For the read-only mode, use `safe`.
+- `--permission-mode` resolves against that subset: `min`/`safe`/`max` still work, `max` → the most permissive *allowed* mode (Claude Code `acceptEdits`, Codex `auto_review`). The Claude Code `strict` alias and the permissive aliases (`open`/`full`/`yolo`/`bypass`) do not resolve there: they are clamped (next bullet). For the read-only mode, use `safe`.
 - An out-of-subset value (e.g. `bypass`) is clamped to the project's untrusted default, with a note on stderr.
 - `--permission-mode` omitted: the session seeds from the project chain's `permission_mode_if_untrusted` default, then the global untrusted default.
 - `twicc info agent-settings` → `permission_mode_if_untrusted` lists the subset + its aliases.
