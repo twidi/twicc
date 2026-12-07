@@ -205,7 +205,7 @@ function handleDialogHide(event) {
             <div class="bulk-archive-scope">
                 <div class="bulk-archive-scope-main">
                     <span class="bulk-archive-scope-label">{{ $t('session.bulkArchive.scope') }}</span>
-                    <ProjectBadge v-if="scope.type === 'project'" :project-id="scope.id" group />
+                    <ProjectBadge v-if="scope.type === 'project'" :project-id="scope.id" />
                     <template v-else-if="scope.type === 'workspace' && workspace">
                         <wa-icon
                             name="layer-group"

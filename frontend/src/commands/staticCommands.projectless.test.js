@@ -45,20 +45,16 @@ test('the archive pickers read the projects through paletteProjects', () => {
     }
 })
 
-test('nav.project and create.session-in add one explicit projectless row', () => {
-    for (const id of ['nav.project', 'create.session-in']) {
-        assert.match(commandBlock(id), /projectlessPickerEntry\(/, id)
-    }
+test('nav.project adds one explicit projectless row, named as the group', () => {
+    assert.match(commandBlock('nav.project'), /projectlessPickerEntry\(/)
     assert.match(functionBody('projectlessPickerEntry'), /PROJECTLESS_PROJECT_ID/)
+    // The row takes the display name: "Projectless sessions".
+    assert.match(functionBody('projectlessPickerEntry'), /return toProjectItem\(project, action, /)
 })
 
-test('the projectless row names the group to go to it, one session to create one', () => {
-    // nav.project goes to the group page: "Projectless sessions".
-    assert.match(commandBlock('nav.project'), /activityMap,\s*'project\.projectless\.sessions',\s*\)/)
-    // create.session-in creates one session: "Projectless session".
-    assert.match(commandBlock('create.session-in'),
-        /projectlessPickerEntry\(createIn\(PROJECTLESS_PROJECT_ID\), activityMap, 'project\.projectless\.session'\)/)
-    assert.match(functionBody('projectlessPickerEntry'), /label: i18n\.global\.t\(labelKey\)/)
+test('create.session-in lists the projects only: "New Projectless Session" is its own command', () => {
+    const block = commandBlock('create.session-in')
+    assert.doesNotMatch(block, /projectlessPickerEntry|PROJECTLESS_PROJECT_ID/)
 })
 
 test('create.session-projectless creates a projectless draft from anywhere', () => {
@@ -84,8 +80,9 @@ test('the session creation pickers use sessionTargetProjects', () => {
     assert.equal(worktree.match(/sessionTargetProjects\(pickerEntries\(\)\)/g)?.length, 2)
 })
 
-test('create.session is hidden when the route project is not a session target', () => {
+test('create.session is hidden when the route project is not a session target, or is the projectless one', () => {
     assert.match(whenGuard('create.session'), /data\.isSessionTargetProject\(/)
+    assert.match(whenGuard('create.session'), /!isProjectlessProjectId\(routeProjectId\(\)\)/)
 })
 
 test('the current-project edit and archive commands are hidden on the projectless project', () => {

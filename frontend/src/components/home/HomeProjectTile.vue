@@ -53,7 +53,7 @@ useHomeCardEntrance(tileRef)
             <ActivitySparkline stretch :id-suffix="`tile-${projectId}`" :data="activity" />
         </div>
         <div class="home-tile-row">
-            <ProjectBadge :project-id="projectId" group :trust="false" class="home-tile-name" />
+            <ProjectBadge :project-id="projectId" :trust="false" class="home-tile-name" />
             <wa-icon v-if="project?.archived" name="box-archive" class="home-tile-archived" :label="$t('common.status.archived')" :title="$t('common.status.archived')"></wa-icon>
             <CodeCommentsIndicator :project-ids="projectIds" />
             <AggregatedProcessIndicator :project-ids="projectIds" size="small" />

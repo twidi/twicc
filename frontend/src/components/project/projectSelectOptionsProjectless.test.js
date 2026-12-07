@@ -18,10 +18,9 @@ const PROJECTLESS_ICON_SRC = 'test:projectless-icon'
 
 const { descriptor } = parse(readFileSync(new URL('./ProjectSelectOptions.vue', import.meta.url), 'utf8'))
 const project = (id, fields = {}) => ({ id, name: id, directory: `/dev/${id}`, archived: false, stale: false, ...fields })
-// The option names the group of the projectless sessions: the long name.
-const names = { [PROJECTLESS_PROJECT_ID]: 'Projectless' }
-const groupNames = { [PROJECTLESS_PROJECT_ID]: 'Projectless sessions' }
-const store = { getProjectDisplayName: id => names[id] ?? id, getProjectGroupName: id => groupNames[id] ?? names[id] ?? id }
+// The projectless option takes its display name: "Projectless sessions".
+const names = { [PROJECTLESS_PROJECT_ID]: 'Projectless sessions' }
+const store = { getProjectDisplayName: id => names[id] ?? id }
 
 function setup(props) {
     const bindings = [...descriptor.scriptSetup.content.matchAll(/^(?:const|function) (\w+)/gm)].map(match => match[1])

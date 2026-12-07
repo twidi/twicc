@@ -1676,7 +1676,6 @@
     "project.missingDirectory.title": "Verzeichnis nicht gefunden",
     "project.missingDirectory.tooltip": "Verzeichnis auf dem Datenträger nicht gefunden. TwiCC hat dies bei der letzten Prüfung erfasst; ein wiederhergestellter Ordner wird nicht live erkannt.",
     "project.picker.workspaceProjects": "Projekte von {workspace}",
-    "project.projectless.name": "Ohne Projekt",
     "project.projectless.session": "Sitzung ohne Projekt",
     "project.projectless.sessions": "Sitzungen ohne Projekt",
     "project.roots.directory": "Verzeichnis",

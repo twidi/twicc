@@ -103,7 +103,7 @@ const allProjects = computed(() => store.getProjects)
 const displayName = computed(() => {
     if (isAllProjectsMode.value) return t('project.scope.all')
     if (isWorkspaceMode.value) return workspace.value?.name || t('project.scope.workspace')
-    return store.getProjectGroupName(props.projectId)
+    return store.getProjectDisplayName(props.projectId)
 })
 
 // Directory (single project only)
@@ -229,7 +229,7 @@ function handleUnarchive() {
 
                 <!-- Single project mode -->
                 <template v-if="isSingleProjectMode">
-                    <ProjectBadge :project-id="projectId" parent-link group class="detail-title" />
+                    <ProjectBadge :project-id="projectId" parent-link class="detail-title" />
                 </template>
                 <!-- Workspace or All Projects mode -->
                 <template v-else>

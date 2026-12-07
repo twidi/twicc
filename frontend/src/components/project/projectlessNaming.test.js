@@ -1,8 +1,7 @@
-// The projectless project has three names (see getProjectGroupName in stores/data.js):
-// - short "Projectless" where the label is an attribute of one session;
-// - long "Projectless sessions" where the label names the group of these sessions;
-// - singular "Projectless session" where the user creates one.
-// These tests match the SFC sources (scalar assertions only).
+// The projectless project is, for the user, the group of the sessions without a
+// project. It has one name everywhere, "Projectless sessions" (getProjectDisplayName
+// in stores/data.js), and the singular "Projectless session" where the user
+// creates one. These tests match the SFC sources (scalar assertions only).
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -12,20 +11,20 @@ import { computed } from 'vue'
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
 const catalog = (locale) => JSON.parse(read(`../../i18n/locales/${locale}.json`))
 
-test('the catalogs hold the three names in every locale', () => {
+test('the catalogs hold the two names in every locale, and no short name', () => {
     const expected = {
-        en: ['Projectless', 'Projectless sessions', 'Projectless session'],
-        fr: ['Hors projet', 'Sessions hors projet', 'Session hors projet'],
+        en: ['Projectless sessions', 'Projectless session'],
+        fr: ['Sessions hors projet', 'Session hors projet'],
     }
-    for (const [locale, [name, sessions, session]] of Object.entries(expected)) {
+    for (const [locale, [sessions, session]] of Object.entries(expected)) {
         const messages = catalog(locale)
-        assert.equal(messages['project.projectless.name'], name)
         assert.equal(messages['project.projectless.sessions'], sessions)
         assert.equal(messages['project.projectless.session'], session)
     }
-    for (const locale of ['de', 'es', 'pt-BR']) {
+    for (const locale of ['en', 'fr', 'de', 'es', 'pt-BR']) {
         const messages = catalog(locale)
-        for (const key of ['project.projectless.name', 'project.projectless.sessions', 'project.projectless.session',
+        assert.equal(messages['project.projectless.name'], undefined, locale)
+        for (const key of ['project.projectless.sessions', 'project.projectless.session',
             'navigation.commands.newProjectlessSession']) {
             assert.equal(typeof messages[key], 'string', `${locale} ${key}`)
         }
@@ -48,7 +47,7 @@ test('the home shows the projectless block before the workspaces, not in the pro
     const module = read('../home/modules/ProjectlessModule.vue')
     // No block title outside the tile: the tile names the group itself.
     assert.doesNotMatch(module, /HomeModuleHeader|HelpIconButton|\$t\(/)
-    assert.match(read('../home/HomeProjectTile.vue'), /<ProjectBadge :project-id="projectId" group :trust="false" class="home-tile-name" \/>/)
+    assert.match(read('../home/HomeProjectTile.vue'), /<ProjectBadge :project-id="projectId" :trust="false" class="home-tile-name" \/>/)
     assert.match(module, /<HomeProjectTile v-if="projectlessProject" :project-id="projectlessProject\.id" @select="handleSelect" \/>/)
 })
 
@@ -65,35 +64,22 @@ test('the home block shows only once the projectless project holds a session', (
     assert.equal(run()?.id, 'projectless')
 })
 
-test('a group badge reads the group name; any other badge the display name', () => {
+test('a badge always reads the display name: no group variant', () => {
     const badge = read('./ProjectBadge.vue')
-    assert.match(badge, /return props\.group \? store\.getProjectGroupName\(props\.projectId\) : store\.getProjectDisplayName\(props\.projectId\)/)
+    assert.match(badge, /return store\.getProjectDisplayName\(props\.projectId\)\n\}\)/)
+    assert.doesNotMatch(badge, /getProjectGroupName|\bgroup: \{/)
 })
 
-test('the places that name the group use the long name', () => {
-    const group = [
-        ['./ProjectCard.vue', /<ProjectBadge :project-id="project\.id" group class="project-title" \/>/],
-        ['./ProjectDetailHeader.vue', /<ProjectBadge :project-id="projectId" parent-link group class="detail-title" \/>/],
-        ['./ProjectDetailHeader.vue', /return store\.getProjectGroupName\(props\.projectId\)/],
-        ['./ProjectDetailNavList.vue', /<ProjectBadge :project-id="item\.id"[^>]* group /],
-        ['../../views/ProjectView.vue', /class="project-selector-label"><ProjectBadge [^>]* group \/>/],
-        ['../sidebar/BulkArchiveConfirmDialog.vue', /<ProjectBadge v-if="scope\.type === 'project'" :project-id="scope\.id" group \/>/],
-        ['../../stores/timelineSpeech.js', /: dataStore\.getProjectGroupName\(pageId\)/],
-        ['../../stores/timelineSpeech.js', /: dataStore\.getProjectGroupName\(store\.activePageId\)/],
-    ]
-    for (const [path, pattern] of group) assert.match(read(path), pattern, path)
-    const options = read('./ProjectSelectOptions.vue')
-    assert.equal(options.match(/store\.getProjectGroupName\(PROJECTLESS_PROJECT_ID\)/g)?.length, 2)
-    assert.doesNotMatch(options, /getProjectDisplayName\(PROJECTLESS_PROJECT_ID\)/)
-})
-
-test('the places that show one session keep the short name', () => {
-    for (const path of ['../session/detail/SessionHeader.vue', '../session/list/SessionListItem.vue',
-        '../session/SessionMoveDialog.vue', '../timeline/TimelineEventRow.vue', '../app/SearchOverlay.vue',
-        '../artifacts/ArtifactBookmarkList.vue', '../artifacts/ArtifactBookmarkTree.vue', '../terminal/TerminalPanel.vue']) {
+test('no place asks for a separate group name', () => {
+    for (const path of ['./ProjectCard.vue', './ProjectDetailHeader.vue', './ProjectDetailNavList.vue',
+        './ProjectSelectOptions.vue', '../../views/ProjectView.vue', '../sidebar/BulkArchiveConfirmDialog.vue',
+        '../home/HomeProjectTile.vue', '../../stores/timelineSpeech.js', '../../stores/data.js',
+        '../session/detail/SessionHeader.vue', '../session/list/SessionListItem.vue']) {
         const source = read(path)
         assert.doesNotMatch(source, /getProjectGroupName|<ProjectBadge [^>]*\bgroup\b/, path)
     }
+    const options = read('./ProjectSelectOptions.vue')
+    assert.equal(options.match(/store\.getProjectDisplayName\(PROJECTLESS_PROJECT_ID\)/g)?.length, 2)
 })
 
 test('the New session menu creates a "Projectless session"', () => {

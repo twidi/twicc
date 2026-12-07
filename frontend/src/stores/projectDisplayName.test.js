@@ -17,7 +17,7 @@ assert.ok(getterStart >= 0 && getterEnd > getterStart)
 assert.ok(actionStart >= 0 && actionEnd > actionStart)
 // A private i18n instance: the getter reads `i18n.global.t` like the store does.
 const i18n = createAppI18n('en')
-i18n.global.setLocaleMessage('fr', { 'project.projectless.name': 'Hors projet', 'project.projectless.sessions': 'Sessions hors projet' })
+i18n.global.setLocaleMessage('fr', { 'project.projectless.sessions': 'Sessions hors projet' })
 const useProjects = defineStore('project-display-name-test', {
     state: () => ({ projects: {}, localState: { projectDisplayNames: {} } }),
     getters: new Function('computeProjectDisplayName', 'isProjectlessProjectId', 'i18n', `return { ${source.slice(getterStart, getterEnd)} }`)(
@@ -97,32 +97,16 @@ test('the projectless name comes from the catalog, follows the locale and is nev
     store.updateProject({ id: 'projectless', name: null, directory: null, mtime: 1 })
     const name = computed(() => store.getProjectDisplayName('projectless'))
     try {
-        assert.equal(name.value, 'Projectless')
+        assert.equal(name.value, 'Projectless sessions')
         assert.equal(store.localState.projectDisplayNames.projectless, undefined)
         i18n.global.locale.value = 'fr'
         await nextTick()
-        assert.equal(name.value, 'Hors projet')
-        assert.equal(store.getProjectDisplayName('projectless'), 'Hors projet')
+        assert.equal(name.value, 'Sessions hors projet')
+        assert.equal(store.getProjectDisplayName('projectless'), 'Sessions hors projet')
         assert.equal(store.localState.projectDisplayNames.projectless, undefined)
         // A stale cache entry is never read for the projectless id.
         store.localState.projectDisplayNames.projectless = 'Stale'
-        assert.equal(store.getProjectDisplayName('projectless'), 'Hors projet')
-    } finally {
-        i18n.global.locale.value = 'en'
-    }
-})
-
-test('the group name is the long projectless name, and the display name for any other project', async () => {
-    const store = makeStore()
-    store.updateProject({ id: 'projectless', name: null, directory: null, mtime: 1 })
-    try {
-        assert.equal(store.getProjectGroupName('projectless'), 'Projectless sessions')
-        assert.equal(store.getProjectDisplayName('projectless'), 'Projectless')
-        assert.equal(store.getProjectGroupName(project.id), 'Fixture')
-        i18n.global.locale.value = 'fr'
-        await nextTick()
-        assert.equal(store.getProjectGroupName('projectless'), 'Sessions hors projet')
-        assert.equal(store.getProjectDisplayName('projectless'), 'Hors projet')
+        assert.equal(store.getProjectDisplayName('projectless'), 'Sessions hors projet')
     } finally {
         i18n.global.locale.value = 'en'
     }

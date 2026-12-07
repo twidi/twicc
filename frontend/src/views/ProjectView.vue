@@ -1871,7 +1871,7 @@ function openPeerInbox() {
                             />
                             <span v-if="isWorkspaceMode" class="project-selector-label"><wa-icon name="layer-group" auto-width :style="activeWorkspace?.color ? { color: activeWorkspace.color } : null"></wa-icon> {{ activeWorkspace?.name }}</span>
                             <span v-else-if="isAllProjectsMode" class="project-selector-label"><wa-icon name="cubes" auto-width></wa-icon> {{ $t('project.selector.allProjects') }}</span>
-                            <span v-else class="project-selector-label"><ProjectBadge :project-id="projectId" :dot="false" gap="var(--wa-space-2xs)" group /></span>
+                            <span v-else class="project-selector-label"><ProjectBadge :project-id="projectId" :dot="false" gap="var(--wa-space-2xs)" /></span>
 
                             <wa-icon slot="end" name="chevron-down" class="project-selector-caret"></wa-icon>
                         </wa-button>

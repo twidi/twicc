@@ -5094,13 +5094,13 @@
         ],
         "numberFormats": {}
       },
-      "project.projectless.name": {
+      "project.projectless.sessions": {
         "forms": [
           {
             "tokens": [
               {
                 "type": "text",
-                "value": "Projectless"
+                "value": "Projectless sessions"
               }
             ],
             "parameters": []
@@ -10191,13 +10191,13 @@
         ],
         "numberFormats": {}
       },
-      "project.projectless.name": {
+      "project.projectless.sessions": {
         "forms": [
           {
             "tokens": [
               {
                 "type": "text",
-                "value": "Ohne Projekt"
+                "value": "Sitzungen ohne Projekt"
               }
             ],
             "parameters": []
@@ -15328,13 +15328,13 @@
         ],
         "numberFormats": {}
       },
-      "project.projectless.name": {
+      "project.projectless.sessions": {
         "forms": [
           {
             "tokens": [
               {
                 "type": "text",
-                "value": "Sin proyecto"
+                "value": "Sesiones sin proyecto"
               }
             ],
             "parameters": []
@@ -20433,13 +20433,13 @@
         ],
         "numberFormats": {}
       },
-      "project.projectless.name": {
+      "project.projectless.sessions": {
         "forms": [
           {
             "tokens": [
               {
                 "type": "text",
-                "value": "Hors projet"
+                "value": "Sessions hors projet"
               }
             ],
             "parameters": []
@@ -25546,13 +25546,13 @@
         ],
         "numberFormats": {}
       },
-      "project.projectless.name": {
+      "project.projectless.sessions": {
         "forms": [
           {
             "tokens": [
               {
                 "type": "text",
-                "value": "Sem projeto"
+                "value": "Sessões sem projeto"
               }
             ],
             "parameters": []

@@ -5096,13 +5096,13 @@
           ],
           "numberFormats": {}
         },
-        "project.projectless.name": {
+        "project.projectless.sessions": {
           "forms": [
             {
               "tokens": [
                 {
                   "type": "text",
-                  "value": "Projectless"
+                  "value": "Projectless sessions"
                 }
               ],
               "parameters": []
@@ -10440,13 +10440,13 @@
           ],
           "numberFormats": {}
         },
-        "project.projectless.name": {
+        "project.projectless.sessions": {
           "forms": [
             {
               "tokens": [
                 {
                   "type": "text",
-                  "value": "Ohne Projekt"
+                  "value": "Sitzungen ohne Projekt"
                 }
               ],
               "parameters": []
@@ -15824,13 +15824,13 @@
           ],
           "numberFormats": {}
         },
-        "project.projectless.name": {
+        "project.projectless.sessions": {
           "forms": [
             {
               "tokens": [
                 {
                   "type": "text",
-                  "value": "Sin proyecto"
+                  "value": "Sesiones sin proyecto"
                 }
               ],
               "parameters": []
@@ -21176,13 +21176,13 @@
           ],
           "numberFormats": {}
         },
-        "project.projectless.name": {
+        "project.projectless.sessions": {
           "forms": [
             {
               "tokens": [
                 {
                   "type": "text",
-                  "value": "Hors projet"
+                  "value": "Sessions hors projet"
                 }
               ],
               "parameters": []
@@ -26536,13 +26536,13 @@
           ],
           "numberFormats": {}
         },
-        "project.projectless.name": {
+        "project.projectless.sessions": {
           "forms": [
             {
               "tokens": [
                 {
                   "type": "text",
-                  "value": "Sem projeto"
+                  "value": "Sessões sem projeto"
                 }
               ],
               "parameters": []
@@ -29444,10 +29444,10 @@
     {
       "locale": "en",
       "message": {
-        "key": "project.projectless.name",
+        "key": "project.projectless.sessions",
         "params": {}
       },
-      "expected": "Projectless"
+      "expected": "Projectless sessions"
     },
     {
       "locale": "en",
@@ -32270,10 +32270,10 @@
     {
       "locale": "de",
       "message": {
-        "key": "project.projectless.name",
+        "key": "project.projectless.sessions",
         "params": {}
       },
-      "expected": "Ohne Projekt"
+      "expected": "Sitzungen ohne Projekt"
     },
     {
       "locale": "de",
@@ -35096,10 +35096,10 @@
     {
       "locale": "es",
       "message": {
-        "key": "project.projectless.name",
+        "key": "project.projectless.sessions",
         "params": {}
       },
-      "expected": "Sin proyecto"
+      "expected": "Sesiones sin proyecto"
     },
     {
       "locale": "es",
@@ -38234,10 +38234,10 @@
     {
       "locale": "fr",
       "message": {
-        "key": "project.projectless.name",
+        "key": "project.projectless.sessions",
         "params": {}
       },
-      "expected": "Hors projet"
+      "expected": "Sessions hors projet"
     },
     {
       "locale": "fr",
@@ -41196,10 +41196,10 @@
     {
       "locale": "pt-BR",
       "message": {
-        "key": "project.projectless.name",
+        "key": "project.projectless.sessions",
         "params": {}
       },
-      "expected": "Sem projeto"
+      "expected": "Sessões sem projeto"
     },
     {
       "locale": "pt-BR",

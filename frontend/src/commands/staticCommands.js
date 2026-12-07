@@ -443,17 +443,13 @@ export function initStaticCommands(router) {
         return paletteProjects(data.getProjects).filter(p => settings.isShowArchivedProjects || !p.archived)
     }
 
-    /** The explicit projectless row of a palette picker, with its symbol and
-     *  aggregated activity. The store row may still be missing before the home
-     *  data loads: the id alone is enough to build the row. `labelKey` names the
-     *  row: the group ("Projectless sessions") to go to it, one session
-     *  ("Projectless session") to create one. */
-    function projectlessPickerEntry(action, activityMap, labelKey) {
+    /** The explicit projectless row of a palette picker ("Projectless
+     *  sessions"), with its symbol and aggregated activity. The store row may
+     *  still be missing before the home data loads: the id alone is enough to
+     *  build the row. */
+    function projectlessPickerEntry(action, activityMap) {
         const project = data.projectlessProject ?? { id: PROJECTLESS_PROJECT_ID }
-        return {
-            ...toProjectItem(project, action, aggregateProjectActivity(activityMap, data, PROJECTLESS_PROJECT_ID)),
-            label: i18n.global.t(labelKey),
-        }
+        return toProjectItem(project, action, aggregateProjectActivity(activityMap, data, PROJECTLESS_PROJECT_ID))
     }
 
     /** Create a draft in `projectId` behind the trust gate, and open it in the
@@ -587,7 +583,6 @@ export function initStaticCommands(router) {
                     projectlessPickerEntry(
                         () => router.push({ name: 'project', params: { projectId: PROJECTLESS_PROJECT_ID } }),
                         activityMap,
-                        'project.projectless.sessions',
                     ),
                     ...pickerEntries().map(p => toPickerItem(p,
                         () => router.push({ name: 'project', params: { projectId: p.id } }),
@@ -1073,8 +1068,10 @@ export function initStaticCommands(router) {
             labelKey: 'navigation.commands.newCurrentSession',
             icon: 'plus',
             category: 'creation',
-            // Hidden on the read-only project at the projectless root.
-            when: () => !!routeProjectId() && data.isSessionTargetProject(data.getProject(routeProjectId())),
+            // Hidden on the read-only project at the projectless root, and on the
+            // projectless project: "New Projectless Session" covers it.
+            when: () => !!routeProjectId() && !isProjectlessProjectId(routeProjectId())
+                && data.isSessionTargetProject(data.getProject(routeProjectId())),
             // Render the current project as a project/worktree badge (colored dot +
             // name, or parent + code-branch + folder) with its directory as
             // helptext — the same display as the "New Session in…" picker rows.
@@ -1127,11 +1124,9 @@ export function initStaticCommands(router) {
             items: () => {
                 const activityMap = buildProjectActivityMap(data)
                 const createIn = projectId => () => createSessionIn(projectId)
-                return [
-                    projectlessPickerEntry(createIn(PROJECTLESS_PROJECT_ID), activityMap, 'project.projectless.session'),
-                    ...sessionTargetProjects(pickerEntries()).map(p => toPickerItem(p, createIn(p.id),
-                        aggregateProjectActivity(activityMap, data, p.id))),
-                ]
+                // Projects only: "New Projectless Session" is its own command.
+                return sessionTargetProjects(pickerEntries()).map(p => toPickerItem(p, createIn(p.id),
+                    aggregateProjectActivity(activityMap, data, p.id)))
             },
         },
         {

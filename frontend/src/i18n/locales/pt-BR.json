@@ -1676,7 +1676,6 @@
     "project.missingDirectory.title": "Diretório não encontrado",
     "project.missingDirectory.tooltip": "Diretório não encontrado no disco. O TwiCC registrou isso na última verificação; uma pasta restaurada não é detectada em tempo real.",
     "project.picker.workspaceProjects": "Projetos de {workspace}",
-    "project.projectless.name": "Sem projeto",
     "project.projectless.session": "Sessão sem projeto",
     "project.projectless.sessions": "Sessões sem projeto",
     "project.roots.directory": "Diretório",

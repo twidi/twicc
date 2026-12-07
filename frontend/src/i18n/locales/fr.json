@@ -1676,7 +1676,6 @@
     "project.missingDirectory.title": "Répertoire introuvable",
     "project.missingDirectory.tooltip": "Répertoire introuvable sur le disque. TwiCC l'a noté lors de sa dernière vérification ; un dossier restauré n'est pas détecté en direct.",
     "project.picker.workspaceProjects": "Projets de {workspace}",
-    "project.projectless.name": "Hors projet",
     "project.projectless.session": "Session hors projet",
     "project.projectless.sessions": "Sessions hors projet",
     "project.roots.directory": "Répertoire",

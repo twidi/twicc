@@ -90,7 +90,7 @@ def test_projectless_project_name_is_localized_on_the_device():
     from twicc.android_push.messages import agent_messages, peer_message_messages
     from twicc.external_notifications import PeerRouting
 
-    projectless = ui_message('project.projectless.name')
+    projectless = ui_message('project.projectless.sessions')
     pair = agent_messages('user_turn', info(project_id='projectless'), 'S', 'Projectless', None)
     assert pair[1]['params']['project'] == projectless
     assert_catalog_messages(pair)

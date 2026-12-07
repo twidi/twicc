@@ -31,7 +31,7 @@ _PARAMETERS = {
     'session.notifications.peerRequestFrom': ('peer',),
     'session.notifications.instance': (),
     'common.labels.unknown': (),
-    'project.projectless.name': (),
+    'project.projectless.sessions': (),
     'android.push.genericTitle': (),
     'android.push.genericBody': (),
     'android.push.finishedWithShells': ('finished', 'shells'),
@@ -77,9 +77,10 @@ def _name(value):
 
 
 def _project(name, parent, project_id=None):
-    # The projectless project has no stored name: the device localizes it.
+    # The projectless project has no stored name: the device localizes it, as
+    # the group of the sessions without a project ("Projectless sessions").
     if is_projectless(project_id):
-        return ui_message('project.projectless.name')
+        return ui_message('project.projectless.sessions')
     if parent:
         return ui_message('android.push.projectWithParent', {'parent': parent, 'project': _name(name)})
     return _name(name)

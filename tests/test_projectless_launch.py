@@ -468,8 +468,8 @@ def test_context_block_names_folder(session, folder):
         session_id=SESSION_ID, projectless_folder=folder,
     )
     [line] = [line for line in block.splitlines() if line.startswith("- project:")]
-    assert line == f"- project: projectless (name: Projectless) — {folder}"
+    assert line == f"- project: projectless (name: Projectless sessions) — {folder}"
 
     # The per-turn reconciliation states the same value: no spurious re-injection.
     fields = asyncio.run(mutable_context_fields_for_session(SESSION_ID))
-    assert fields["project"] == f"projectless (name: Projectless) — {folder}"
+    assert fields["project"] == f"projectless (name: Projectless sessions) — {folder}"

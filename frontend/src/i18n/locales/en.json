@@ -1676,7 +1676,6 @@
     "project.missingDirectory.title": "Directory not found",
     "project.missingDirectory.tooltip": "Directory not found on disk. TwiCC recorded this at its last check; a restored folder is not detected live.",
     "project.picker.workspaceProjects": "{workspace} projects",
-    "project.projectless.name": "Projectless",
     "project.projectless.session": "Projectless session",
     "project.projectless.sessions": "Projectless sessions",
     "project.roots.directory": "Directory",

@@ -43,10 +43,10 @@ export function createProjectActivityComparator(activityById) {
  * Display name of a project, the single rule shared by the UI and the
  * alphabetical order: user-defined name, else last directory segment, else
  * the last dash-separated part of the id. The projectless project always
- * takes its localized name.
+ * takes its localized group name ("Projectless sessions").
  */
 export function computeProjectDisplayName(project) {
-    if (isProjectlessProjectId(project.id)) return i18n.global.t('project.projectless.name')
+    if (isProjectlessProjectId(project.id)) return i18n.global.t('project.projectless.sessions')
     if (project.name) return project.name
     if (project.directory) {
         const parts = project.directory.split('/')

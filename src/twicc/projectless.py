@@ -31,8 +31,9 @@ from twicc.paths import (
 
 PROJECTLESS_PROJECT_ID = "projectless"
 # English name for logs, CLI and non-localized notifications. The interface
-# takes the name from the localization catalogs.
-PROJECTLESS_DISPLAY_NAME = "Projectless"
+# takes the name from the localization catalogs. For the user, this project is
+# the group of the sessions without a project: it is named as that group.
+PROJECTLESS_DISPLAY_NAME = "Projectless sessions"
 FOLDER_NAME_LENGTH = 6
 # Lowercase only: some file systems ignore case.
 FOLDER_NAME_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"

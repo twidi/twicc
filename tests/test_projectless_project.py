@@ -160,6 +160,6 @@ def test_serializers(folder):
 
 def test_backend_display_name():
     special = ensure_projectless_project_sync()
-    assert _get_project_display_name(special) == "Projectless"
+    assert _get_project_display_name(special) == "Projectless sessions"
     special.name = "Renamed"
-    assert _get_project_display_name(special) == "Projectless"
+    assert _get_project_display_name(special) == "Projectless sessions"

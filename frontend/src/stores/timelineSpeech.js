@@ -138,7 +138,7 @@ function createNativeCoordinator(store, { dataStore, workspacesStore, eventTarge
             if (scope.state !== 'ready') return
             const id = scope.kind === 'global' ? null : scope.kind === 'workspace' ? extractWorkspaceId(pageId) : scope.projectId
             const label = scope.kind === 'global' ? i18n.global.t('session.timelineSpeech.allProjects') : scope.kind === 'workspace'
-                ? workspacesStore.getWorkspaceById(id)?.name ?? '' : dataStore.getProjectGroupName(pageId)
+                ? workspacesStore.getWorkspaceById(id)?.name ?? '' : dataStore.getProjectDisplayName(pageId)
             // The backend has no translations: the native app keeps this text with the activation.
             const accepted = await client.listen({ pageId, scope: { kind: scope.kind, id, label },
                 includeMuted: filters.filtersFor(pageId).includeMuted, boundary: wireTime(store._now()),
@@ -183,7 +183,7 @@ function createCoordinator(store, { dataStore, workspacesStore, connectionStatus
         const members = scope.kind === 'global' ? Object.keys(dataStore.projects) : scope.projectIds
         const label = scope.kind === 'global' ? i18n.global.t('session.timelineSpeech.allProjects')
             : scope.kind === 'workspace' ? workspacesStore.getWorkspaceById(extractWorkspaceId(store.activePageId))?.name ?? ''
-                : dataStore.getProjectGroupName(store.activePageId)
+                : dataStore.getProjectDisplayName(store.activePageId)
         return { ...scope, members, label }
     }
 
