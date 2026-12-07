@@ -1,15 +1,17 @@
 <script setup>
-// Home module: the projects as compact tiles (named projects first, then the
-// others), with a "new project" button. Archived projects are left out; the
-// details live on each project's page. Each tile's menu edits (dialog owned
-// here, one for every tile) or archives its project; its "New session" entry is
-// the tile's own. The create dialog belongs to the home page: the module asks
-// for it with the window event the command palette also uses.
+// Home module: the named projects as compact tiles, then the others as a tree
+// of their folders (HomeProjectTree), with a "new project" button. Archived
+// projects are left out; the details live on each project's page. Each
+// project's menu (tile or tree row) edits (dialog owned here, one for all) or
+// archives its project; its "New session" entry is the menu's own. The create
+// dialog belongs to the home page: the module asks for it with the window
+// event the command palette also uses.
 import { computed, ref, useId } from 'vue'
 import { useRouter } from 'vue-router'
 import { useDataStore } from '../../../stores/data'
 import HomeModuleHeader from '../HomeModuleHeader.vue'
 import HomeProjectTile from '../HomeProjectTile.vue'
+import HomeProjectTree from '../HomeProjectTree.vue'
 import HelpIconButton from '../../help/HelpIconButton.vue'
 import AppTooltip from '../../ui/AppTooltip.vue'
 import ProjectEditDialog from '../../project/ProjectEditDialog.vue'
@@ -61,12 +63,22 @@ function handleCreate() {
             <HomeProjectTile v-for="project in namedProjects" :key="project.id" :project-id="project.id" @select="handleSelect" @menu-select="handleMenuSelect" />
         </div>
 
-        <template v-if="otherProjects.length">
-            <div v-if="namedProjects.length" class="home-tile-subheader">{{ $t('project.list.otherSection') }}</div>
-            <div class="home-tile-grid">
-                <HomeProjectTile v-for="project in otherProjects" :key="project.id" :project-id="project.id" @select="handleSelect" @menu-select="handleMenuSelect" />
-            </div>
-        </template>
+        <!-- Only unnamed projects: no "Other projects" title, the hint to name them instead. -->
+        <wa-callout v-if="!namedProjects.length && otherProjects.length" variant="brand" size="small" class="projects-naming-hint">
+            <wa-icon slot="icon" name="lightbulb"></wa-icon>
+            <i18n-t keypath="project.list.namingHint" scope="global">
+                <template #menuIcon><wa-icon name="ellipsis-v" auto-width></wa-icon></template>
+            </i18n-t>
+        </wa-callout>
+
+        <HomeProjectTree
+            v-if="otherProjects.length"
+            :projects="otherProjects"
+            :title="namedProjects.length ? $t('project.list.otherSection') : null"
+            :class="{ 'projects-tree--after-tiles': namedProjects.length }"
+            @select="handleSelect"
+            @menu-select="handleMenuSelect"
+        />
 
         <div v-if="!activeProjects.length" class="home-tile-empty">{{ $t('project.list.empty') }}</div>
 
@@ -95,11 +107,12 @@ function handleCreate() {
     }
 }
 
-.home-tile-subheader {
-    margin: var(--wa-space-m) 0 var(--wa-space-xs);
-    font-size: var(--wa-font-size-s);
-    font-weight: 600;
-    color: var(--wa-color-text-quiet);
+.projects-tree--after-tiles {
+    margin-top: var(--wa-space-m);
+}
+
+.projects-naming-hint {
+    margin-bottom: var(--wa-space-s);
 }
 
 .home-tile-empty {

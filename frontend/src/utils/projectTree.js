@@ -42,12 +42,21 @@ function createTrieNode(segment) {
 }
 
 /**
+ * Split a directory path into its non-empty segments.
+ * @param {string} path
+ * @returns {Array<string>}
+ */
+function splitPath(path) {
+    return path.split('/').filter(s => s !== '')
+}
+
+/**
  * Insert a project into the trie based on its directory path.
  * @param {{ segment: string, children: Map, project: Object|null }} root - Trie root
  * @param {Object} project - Project object with a `directory` string field
+ * @param {Array<string>} [segments] - Path segments from the root (default: the project's directory)
  */
-function insertIntoTrie(root, project) {
-    const segments = project.directory.split('/').filter(s => s !== '')
+function insertIntoTrie(root, project, segments = splitPath(project.directory)) {
     let node = root
 
     for (const seg of segments) {
@@ -242,4 +251,111 @@ export function flattenProjectTree(roots) {
     }
 
     return items
+}
+
+// =============================================================================
+// Home groups
+// =============================================================================
+
+/**
+ * @typedef {Object} ProjectGroupNode
+ * @property {string} segment - Display label (several folders joined with "/" after compression)
+ * @property {string} path - Absolute directory of the node
+ * @property {Object|null} project - The project at this directory, or null for a folder
+ * @property {Array<ProjectGroupNode>} children - Sorted alphabetically by segment
+ * @property {Array<string>} projectIds - Ids of every project of the node, its own included
+ */
+
+/**
+ * @typedef {Object} ProjectGroup
+ * @property {string} path - Absolute directory of the group
+ * @property {string} label - Displayed path: the home directory shown as "~"
+ * @property {Object|null} project - The project at the group's directory, or null
+ * @property {Array<ProjectGroupNode>} children - The group's tree
+ * @property {Array<string>} projectIds - Ids of every project of the group
+ */
+
+/**
+ * Convert a compressed trie node into a ProjectGroupNode below `parentPath`.
+ * @returns {ProjectGroupNode}
+ */
+function trieNodeToGroupNode(trieNode, parentPath) {
+    const path = `${parentPath}/${trieNode.segment}`
+    const children = Array.from(trieNode.children.values())
+        .map(child => trieNodeToGroupNode(child, path))
+        .sort((a, b) => a.segment.localeCompare(b.segment))
+    const projectIds = trieNode.project ? [trieNode.project.id] : []
+    for (const child of children) projectIds.push(...child.projectIds)
+    return { segment: trieNode.segment, path, project: trieNode.project, children, projectIds }
+}
+
+// Order of the groups: the home directory's folders, then its hidden ones, then the others.
+function groupRank(label) {
+    if (label === '~' || (label.startsWith('~/') && !label.startsWith('~/.'))) return 0
+    if (label.startsWith('~/.')) return 1
+    return 2
+}
+
+/**
+ * Split projects into groups, one per top-level folder, each holding a tree of
+ * its projects.
+ *
+ * - Under the home directory, a group is a folder of the home directory
+ *   ("~/dev", "~/.config"); a project at the home directory itself is the "~"
+ *   group. Elsewhere, a group is a folder of the root ("/srv", "/tmp").
+ * - Inside a group, the tree is compressed as `buildProjectTree` does: chains
+ *   of folders merge, and the merge stops before a project.
+ * - A group without a project of its own whose tree is one folder takes that
+ *   folder into its label ("/srv" + "infra" -> "/srv/infra").
+ * - Groups are ordered "~" folders first, then "~/." folders, then the others,
+ *   alphabetically in each. Projects without a directory are left out.
+ *
+ * @param {Array<Object>} projects - Project objects with a `directory` field
+ * @param {string|null} homeDir - The home directory, or null when unknown
+ * @returns {Array<ProjectGroup>}
+ */
+export function buildProjectGroups(projects, homeDir) {
+    const homeSegments = homeDir ? splitPath(homeDir) : null
+    const groups = new Map()
+
+    for (const project of projects || []) {
+        if (!project.directory) continue
+        const segments = splitPath(project.directory)
+        const inHome = !!homeSegments?.length
+            && segments.length >= homeSegments.length
+            && homeSegments.every((segment, index) => segments[index] === segment)
+        const base = inHome ? homeSegments.length : 0
+        // A project at the home directory is the "~" group; at the root, the "/" group.
+        const groupLength = segments.length > base ? base + 1 : base
+        const groupSegments = segments.slice(0, groupLength)
+        const key = '/' + groupSegments.join('/')
+        if (!groups.has(key)) {
+            const label = inHome
+                ? ['~', ...groupSegments.slice(base)].join('/')
+                : key
+            groups.set(key, { path: key === '/' ? '' : key, label, root: createTrieNode('') })
+        }
+        insertIntoTrie(groups.get(key).root, project, segments.slice(groupLength))
+    }
+
+    const result = []
+    for (const { path: groupPath, label: groupLabel, root } of groups.values()) {
+        let path = groupPath
+        let label = groupLabel
+        let children = Array.from(root.children.values())
+            .map(child => trieNodeToGroupNode(compressNode(child), path))
+            .sort((a, b) => a.segment.localeCompare(b.segment))
+        // A group made of one folder only: the folder joins the group's label.
+        while (!root.project && children.length === 1 && !children[0].project) {
+            const [only] = children
+            path = only.path
+            label = `${label}/${only.segment}`
+            children = only.children
+        }
+        const projectIds = root.project ? [root.project.id] : []
+        for (const child of children) projectIds.push(...child.projectIds)
+        result.push({ path: path || '/', label, project: root.project, children, projectIds })
+    }
+
+    return result.sort((a, b) => groupRank(a.label) - groupRank(b.label) || a.label.localeCompare(b.label))
 }
