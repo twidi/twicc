@@ -64,8 +64,9 @@ _TIMESTAMP_MARGIN_SECONDS = 60.0
 # Deepest directory level the deletion enters (one open fd per level): deeper
 # content stays and the folder is kept.
 _MAX_TREE_DEPTH = 128
-# Lines of a Claude Code transcript read between two checks of the scan bound.
-_LINES_PER_CHECK = 4096
+# Bytes read between two checks of the scan bound in a forward read (a line
+# can be several MiB: the read goes by chunks, not by lines).
+_FORWARD_CHUNK_SIZE = 1024 * 1024
 # Backward read size of a Codex rollout.
 _TAIL_CHUNK_SIZE = 64 * 1024
 # A leftover file larger than this is not read for a proof (leftovers are small).
@@ -155,6 +156,34 @@ def _in_folder(value: object, folder: str) -> bool:
     return isinstance(value, str) and session_folder_of(value) == folder
 
 
+def _lines_forward(file: BinaryIO, scan_stop: _ScanStop) -> Iterator[bytes]:
+    """Yield the lines of ``file`` in order, read by chunks; checks ``scan_stop`` before each chunk.
+
+    The check interval is bounded in bytes, whatever the line lengths
+    (``InterruptedError`` when the bound passes).
+    """
+    # Pieces of the line being completed, in order.
+    pieces: list[bytes] = []
+    while True:
+        _check_scan(scan_stop)
+        chunk = file.read(_FORWARD_CHUNK_SIZE)
+        if not chunk:
+            break
+        cut = chunk.find(b"\n")
+        if cut < 0:
+            pieces.append(chunk)
+            continue
+        pieces.append(chunk[:cut])
+        yield b"".join(pieces)
+        segments = chunk[cut + 1:].split(b"\n")
+        yield from segments[:-1]
+        pieces = [segments[-1]]
+    # A last line without a newline; nothing after a final newline.
+    last = b"".join(pieces)
+    if last:
+        yield last
+
+
 def _claude_transcript_in_folder(path: str, folder: str, needle: bytes, scan_stop: _ScanStop) -> bool:
     """Return whether one line of a Claude Code transcript states a cwd in ``folder``.
 
@@ -163,9 +192,7 @@ def _claude_transcript_in_folder(path: str, folder: str, needle: bytes, scan_sto
     ``InterruptedError`` when the scan bound passes during the read.
     """
     with open(path, "rb") as file:
-        for number, line in enumerate(file, 1):
-            if number % _LINES_PER_CHECK == 0:
-                _check_scan(scan_stop)
+        for line in _lines_forward(file, scan_stop):
             if needle not in line:
                 continue
             try:
@@ -263,12 +290,7 @@ def _codex_rollout_in_folder(
     if path.endswith(".zst"):
         # ``prepare_rollout`` checks ``scan_stop`` during the decode.
         with prepare_rollout(Path(path), stop=scan_stop) as source, open(source.read_path, "rb") as file:
-            for number, line in enumerate(file, 1):
-                if number % _LINES_PER_CHECK == 0:
-                    _check_scan(scan_stop)
-                if _codex_line_in_folder(line, folder, needle):
-                    return True
-            return False
+            return any(_codex_line_in_folder(line, folder, needle) for line in _lines_forward(file, scan_stop))
     cutoff = scanned_from - _TIMESTAMP_MARGIN_SECONDS
     with open(path, "rb") as file:
         for line in _lines_backward(file, scan_stop):
@@ -284,29 +306,33 @@ def list_codex_candidates(since: float, *, deadline: float, stop: threading.Even
     """Return ``(path, st_mtime)`` of the Codex rollouts changed since ``since``.
 
     One walk of every day directory of ``codex_sessions_dir()`` (Codex appends
-    to a rollout in the day directory of its creation). Links are followed,
-    each directory is walked once. The caller passes ``since`` with its clock
+    to a rollout in the day directory of its creation). Links are followed;
+    only the directories reached through a link (and the root) cost a
+    ``stat``, to walk each of them once: every cycle goes through a link. The caller passes ``since`` with its clock
     margin. None when ``deadline`` (monotonic) passes, when ``stop`` is set
     (both checked between directories), or when a directory cannot be read.
     A missing sessions directory lists nothing.
     """
     candidates: list[tuple[str, float]] = []
-    pending = [str(codex_sessions_dir())]
+    root = str(codex_sessions_dir())
+    # (path, reached through a link)
+    pending = [(root, True)]
     visited: set[tuple[int, int]] = set()
     while pending:
         if stop.is_set() or _monotonic() > deadline:
             return None
-        directory = pending.pop()
+        directory, through_link = pending.pop()
         try:
-            directory_stat = os.stat(directory)
-            identity = (directory_stat.st_dev, directory_stat.st_ino)
-            if identity in visited:
-                continue
-            visited.add(identity)
+            if through_link:
+                directory_stat = os.stat(directory)
+                identity = (directory_stat.st_dev, directory_stat.st_ino)
+                if identity in visited:
+                    continue
+                visited.add(identity)
             with os.scandir(directory) as entries:
                 for entry in entries:
                     if entry.is_dir():
-                        pending.append(entry.path)
+                        pending.append((entry.path, entry.is_symlink()))
                     elif is_rollout_path(Path(entry.name)):
                         try:
                             mtime = entry.stat().st_mtime
@@ -555,17 +581,24 @@ def remove_provider_leftovers(folder: str, run_id: str | None) -> None:
         except OSError:
             logger.warning("Cannot remove the provider leftover %s", directory, exc_info=True)
     exact_dir = os.path.join(claude_projects_dir(), exact)
-    if _canonical_uuid(run_id):
-        try:
-            _rmtree_without_transcript(os.path.join(exact_dir, run_id))
-        except OSError:
-            logger.warning("Cannot remove the run directory %s of %s", run_id, folder, exc_info=True)
-    # Removes only empty directories: no proof needed.
-    for empty in (os.path.join(exact_dir, "memory"), exact_dir):
-        try:
-            os.rmdir(empty)
-        except OSError:
-            pass
+    try:
+        exact_is_directory = stat.S_ISDIR(os.lstat(exact_dir).st_mode)
+    except OSError:
+        exact_is_directory = False
+    # A link in place of the exact directory is never followed: the paths below
+    # would resolve through it.
+    if exact_is_directory:
+        if _canonical_uuid(run_id):
+            try:
+                _rmtree_without_transcript(os.path.join(exact_dir, run_id))
+            except OSError:
+                logger.warning("Cannot remove the run directory %s of %s", run_id, folder, exc_info=True)
+        # Removes only empty directories: no proof needed.
+        for empty in (os.path.join(exact_dir, "memory"), exact_dir):
+            try:
+                os.rmdir(empty)
+            except OSError:
+                pass
     try:
         claude_trust.remove_project_entries_under(folder)
     except OSError:

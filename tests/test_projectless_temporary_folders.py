@@ -1350,3 +1350,86 @@ def test_claude_directory_link_is_read_not_removed(tmp_path, provider_home):
     cleanup.remove_provider_leftovers(folder, None)
     assert (projects / exact_name(folder)).is_symlink()
     assert len(list(target.iterdir())) == 1
+
+
+def test_codex_listing_stats_only_linked_directories(monkeypatch, provider_home):
+    for day in ("2026/11/30", "2026/12/01", "2026/12/07"):
+        write_rollout(provider_home, [rollout_line(time.time(), "session_meta", {"cwd": "/x"})], day=day)
+    stats = []
+    real_stat = os.stat
+
+    def counting(path, *args, **kwargs):
+        stats.append(str(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", counting)
+    candidates = cleanup.list_codex_candidates(0.0, deadline=time.monotonic() + 30, stop=threading.Event())
+
+    assert len(candidates) == 3
+    # The root only: no directory here is reached through a link.
+    assert stats == [str(provider_home.codex / "sessions")]
+
+
+def test_scan_checks_are_bounded_in_bytes(monkeypatch, provider_home):
+    folder = folder_path()
+    long_line = {"type": "user", "cwd": "/elsewhere", "text": "x" * (3 * 1024 * 1024)}
+    write_transcript(claude_projects(provider_home) / (prefix_name(folder) + "sub"),
+                     [long_line, {"type": "user", "cwd": folder + "/sub"}])
+    checks = []
+    real_check = cleanup._check_scan
+
+    def counting(scan_stop):
+        checks.append(True)
+        real_check(scan_stop)
+
+    monkeypatch.setattr(cleanup, "_check_scan", counting)
+    assert scan(folder) is True
+    # One 3 MiB line: checked at least once per MiB read.
+    assert len(checks) >= 4
+
+    # A bound that passes inside the long line stops the read.
+    checks.clear()
+    stop = threading.Event()
+
+    def stopping(scan_stop):
+        checks.append(True)
+        if len(checks) == 2:
+            stop.set()
+        real_check(scan_stop)
+
+    monkeypatch.setattr(cleanup, "_check_scan", stopping)
+    assert cleanup.folder_used(folder, 0.0, deadline=time.monotonic() + 30, codex_candidates=[], stop=stop) is None
+    assert len(checks) == 2
+
+
+def test_forward_line_reader_matches_split(monkeypatch):
+    import io
+    import random
+
+    for size in (1, 2, 3, 7, 64):
+        monkeypatch.setattr(cleanup, "_FORWARD_CHUNK_SIZE", size)
+        for _ in range(200):
+            data = bytes(random.choice(b"ab\n") for _ in range(random.randint(0, 20)))
+            expected = data.split(b"\n")
+            if data.endswith(b"\n") or not data:
+                expected = expected[:-1]
+            stop = cleanup._ScanStop(threading.Event(), time.monotonic() + 30)
+            assert list(cleanup._lines_forward(io.BytesIO(data), stop)) == expected, (size, data)
+
+
+def test_leftovers_are_not_removed_through_a_linked_exact_directory(tmp_path, provider_home):
+    folder = folder_path()
+    run_id = str(uuid.uuid4())
+    outside = tmp_path / "outside-exact"
+    (outside / run_id / "subagents").mkdir(parents=True)
+    (outside / run_id / "subagents" / "agent-x.meta.json").write_bytes(b"{}")
+    (outside / "memory").mkdir()
+    projects = claude_projects(provider_home)
+    projects.mkdir(parents=True)
+    os.symlink(outside, projects / exact_name(folder))
+
+    cleanup.remove_provider_leftovers(folder, run_id)
+
+    assert (projects / exact_name(folder)).is_symlink()
+    assert (outside / run_id / "subagents" / "agent-x.meta.json").is_file()
+    assert (outside / "memory").is_dir()
