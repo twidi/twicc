@@ -17,8 +17,11 @@ $TWICC update-session '<SESSION_ID>' unhide
 
 ## Errors
 
-- Local (exit 1): `hidden_constraint_violation` — non-interactive permission_mode or question_widget constraint not met.
-- Server (exit 3): the local code above, re-checked server-side.
+Server (exit 3), for `hide`:
+
+- `hidden_requires_non_interactive` — the session's `permission_mode` is interactive.
+- `hidden_incompatible_with_question_widget` — the session's `question_widget` is on.
+- `hidden_unsupported_provider` — the provider has no non-interactive permission mode.
 
 ## Examples
 

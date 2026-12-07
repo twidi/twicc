@@ -13,6 +13,14 @@ $TWICC session <SESSION_ID|self> stop [--timeout N] [--force]
 - Idempotent: an already-stopped session reports `stopped`.
 - The way to stop your own session (`session self stop`): `sessions stop` never does.
 
+### An ephemeral id
+
+The id of an ephemeral run created by an agent (skill: `twicc-create-session`, section "Ephemeral runs") has no session row, but `stop` accepts it while TwiCC keeps the run:
+
+- A live run is stopped and answers `stopped`. Its kept result becomes `outcome: ended` for `wait-reply` (file: `wait-reply.md`).
+- An ended run answers `stopped`, as a session with no live agent does, for 1 hour after its end.
+- After that, after a backend restart, or for the id of an ephemeral session started from the UI: exit `1` with `session_not_found`.
+
 ## Examples
 
 ```bash

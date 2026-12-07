@@ -61,6 +61,17 @@ The agent stays blocked until someone clears it. Read it with `$TWICC session <S
 
 For the same input after an ordinary timeout, prefer `$TWICC session <SESSION_ID> wait-reply --wait-token <TOKEN>` with the create result's token. If no token is available, resume with `$TWICC session <SESSION_ID> wait-reply --from-line <CURSOR>` (skill: `twicc-session`). To wait past a consumed or ignored answer, omit the old token. Pass the `line_num` when the ending consumed a line (`replied`, `provider_error`), the `since_line_num` otherwise. To resume a wait that had `--wait-background`, pass the flag again, and pass the ignored final message's `line_num` when the ending carries one: a wait resumed from `since_line_num` after the work ended counts that message.
 
+### An ephemeral run
+
+With `--ephemeral` (`SKILL.md`, section "Ephemeral runs"), the wait reads the result that TwiCC keeps in memory. There is no transcript.
+
+- The create result has no `wait_token` and no `last_line`. The `reply` has `line_num: null` and `since_line_num: null`.
+- `outcome` is `replied` (a final text), `ended` (no text, a stopped run, or a result lost during the wait), `provider_error` (the message is in `error`, not `text`), `timeout`, `backend_gone` or `wait_failed`. Never `awaiting_user_input`: TwiCC resolves every request of the run at once.
+- `--wait-background` has no effect: the result always comes after the background work of the run.
+- `--no-reply-text` drops `text`. Read it later with `$TWICC session <SESSION_ID> wait-reply`, within 1 hour after the run ends. That wait ignores the token and cursor options.
+- After a `timeout`, the run keeps working: wait again with `$TWICC session <SESSION_ID> wait-reply`.
+- The "Following up" steps below do not apply: no `send-message`, no `messages`, no row. Only `wait-reply` and `stop` know the id.
+
 ## Following up
 
 A `created` status only means the session started and the prompt was handed to the agent; it keeps working in the background.

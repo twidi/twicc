@@ -277,7 +277,8 @@ def create_session_cmd(
             "without root activity, pending delivery, or assistant holds. Return the "
             "last relevant indexed answer. A pending request takes priority over "
             "intermediate text. For a later wait, prefer `session <ID> wait-reply "
-            "--wait-token <TOKEN>` with the returned wait_token. "
+            "--wait-token <TOKEN>` with the returned wait_token (--ephemeral "
+            "has none: omit --wait-token). "
             "Adds a `reply` block to the result with the answer's text, "
             "its `line_num`, and an `outcome` saying what ended the wait: "
             "'replied' (the message closing the turn), 'awaiting_user_input' "
@@ -352,6 +353,9 @@ def create_session_cmd(
     token and use its line_num as --from-line.
     With --wait-background, a final read during background work does not
     count.
+    An --ephemeral run returns no wait_token and no last_line: read its result
+    with `session <ID> wait-reply`, with no token or cursor, within 1 hour
+    after the run ends.
     """
     # Lazy imports to keep --help fast (no Django setup until we need it).
     import os

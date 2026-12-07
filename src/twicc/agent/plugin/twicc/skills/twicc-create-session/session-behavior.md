@@ -8,6 +8,8 @@ Hide the session, turn off question widgets, mute its notifications, detach it f
 $TWICC create-session [--hidden] [--question-widget|--no-question-widget] [--mute-on-user-turn] [--tree-detached] [--annotation KEY=VALUE]... [--annotations-file PATH] [--attach VALUE]... '<PROMPT>'
 ```
 
+With `--ephemeral`, only `--attach` and `--no-question-widget` apply: the question widget is off by force, and the other options of this file are refused (`ephemeral_option_unsupported`, or `hidden_incompatible_with_question_widget` for `--question-widget`). See `SKILL.md`, section "Ephemeral runs".
+
 ### `--mute-on-user-turn`
 
 Suppresses this session's finished-working notifications (toast, sound, browser notification, and Apprise user-turn event) and its unread state (unread icon, project/workspace badges, favicon). Choose it when a controlling agent will read and handle the result, or when the user may open the session but needs no alert when it ends. Questions and approvals still notify. Independent of `--hidden`; does not change global notification settings.
@@ -56,7 +58,9 @@ Use these modes for pure "analyst" workers (read code, return a synthesis as tex
 
 Local (exit 1):
 
-- `hidden_constraint_violation` — `--hidden` used with an interactive permission mode or `--question-widget`.
+- `hidden_requires_non_interactive` — `--hidden` used with an interactive permission mode.
+- `hidden_incompatible_with_question_widget` — `--hidden` used with `--question-widget`.
+- `hidden_unsupported_provider` — the provider has no non-interactive permission mode.
 - `invalid_annotation` — `--annotation` must use `key=value`.
 - `invalid_annotation_path` — dotted annotation keys cannot contain empty segments.
 - `annotation_path_conflict` — an annotation path conflicts with an existing scalar or object.

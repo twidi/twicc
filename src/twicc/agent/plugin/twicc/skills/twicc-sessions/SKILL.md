@@ -31,6 +31,7 @@ Then run `$TWICC <args>` — **never quote `$TWICC`** (use `$TWICC args`, never 
 ## Common to all sub-commands
 
 - The listing, `wait-reply` and `stop` select sessions with the same filters (`--project`, `--spawned-by`, `--annotation`...). Their full description is in `list.md`, section "Filters"; `wait-reply.md` and `stop.md` give which ones each accepts and what each refuses or forces.
+- **Ephemeral id.** An ephemeral run created by an agent has no row: no filter selects it, and only `wait-reply` and `stop` accept its id when you name it (files: `wait-reply.md`, `stop.md`).
 - You are in TwiCC — link to a session: `[link text](/project/{project_id}/session/{session_id})`.
 
 ## Sub-commands
