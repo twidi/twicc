@@ -30,9 +30,16 @@ the ephemeral projectless sessions plan (docs/plans/2026-12-06-projectless-ephem
   that names the folder. The scan covers the Codex home only (the app-server writes its own
   temporary files in ``<codex home>/tmp``): the process ``TMPDIR`` and the real ``HOME`` are not
   scanned.
+
+The ``test_case_*``, ``test_agent_created_*`` and ``test_recorded_session_*`` cases run end to
+end through the creation service (scenarios 1, 2, 12, 49 of the design), with the TwiCC hooks
+in place: the creation lists and creates the temporary folder, and the folder decision runs
+after the run. A recorded session started from the run's shell is ``codex exec`` with the
+bundled binary, in the folder.
 """
 
 import os
+import shlex
 import threading
 import tomllib
 import uuid
@@ -45,19 +52,31 @@ import pytest
 
 from tests.ephemeral_projectless_helpers import (
     CHILD_MARKER,
+    CLI_REFUSAL_CODE,
     FILE_CONTENT,
     MARKER_COMMAND,
+    NESTED_MARKER,
+    NESTED_PROMPT,
     PARENT_MARKER,
     Outcome,
+    check_folder_deleted,
+    check_folder_normal,
     marker_report,
     patch_folder_hooks,
     run_both,
+    run_created,
     run_single,
     serve_model,
+    set_trust_by_default,
     trust_cases,
+    twicc_cli_command,
 )
 from twicc import provider_homes
-from twicc.agent import AgentState
+from twicc.agent import AgentState, ephemeral_results
+from twicc.core.enums import Provider
+from twicc.paths import path_to_project_id
+from twicc.projectless import PROJECTLESS_PROJECT_ID
+from twicc.providers.codex.bin import resolve_bundled_binary
 from twicc.providers.codex.constants import UNTRUSTED_PERMISSION_MODES
 from twicc.providers.codex.runtime import is_runtime_ready
 
@@ -85,6 +104,11 @@ class LocalModel:
     :data:`WRITE_OK`, so a refused tool changes the final text. A reviewer request (its output
     schema has an ``outcome``) gets ``allow``. With ``marker`` set, the shell call runs
     :data:`MARKER_COMMAND`, and the final text reports the marker values it printed.
+
+    With ``nested_command`` set, the root's shell call runs that command (it starts a recorded
+    session with :data:`NESTED_PROMPT`). That session's conversation holds :data:`NESTED_MARKER`
+    only: it answers at once, or first runs ``nested_tool`` in a shell. Each shell output of a
+    nested conversation is kept in ``nested_outputs``.
     """
 
     def __init__(self):
@@ -92,6 +116,9 @@ class LocalModel:
         self.subagent = False
         self.escalate = False
         self.marker = False
+        self.nested_command: str | None = None
+        self.nested_tool: str | None = None
+        self.nested_outputs: list[str] = []
         self.reviews = 0
         # Set once the child's shell write has run: the root turn ends only after it.
         self.child_wrote = threading.Event()
@@ -105,7 +132,12 @@ class LocalModel:
 
     def _write(self, name: str) -> dict:
         command = MARKER_COMMAND if self.marker else f"printf {FILE_CONTENT} > {name} && echo {WRITE_OK}"
+        return self._shell(command)
+
+    def _shell(self, command: str, *, wait_ms: int | None = None) -> dict:
         arguments = {"cmd": command, "workdir": self.folder}
+        if wait_ms is not None:
+            arguments["yield_time_ms"] = wait_ms
         if self.escalate:
             arguments.update(sandbox_permissions="require_escalated", justification="Write the requested file.")
         return {
@@ -134,6 +166,12 @@ class LocalModel:
         text = orjson.dumps(items).decode()
         outputs = [item for item in items if item.get("type") == "function_call_output"]
         is_child = CHILD_MARKER in text and PARENT_MARKER not in text
+        if NESTED_MARKER in text and PARENT_MARKER not in text:
+            if outputs:
+                self.nested_outputs.append(_output_text(outputs[-1].get("output")))
+            elif self.nested_tool is not None:
+                return [self._shell(self.nested_tool, wait_ms=30000)]
+            return [self._message("NESTED_FINAL")]
         if outputs:
             if is_child:
                 self.child_wrote.set()
@@ -149,6 +187,9 @@ class LocalModel:
             return [self._write("sub.txt")]
         if PARENT_MARKER not in text:
             return [self._message("OK")]
+        if self.nested_command is not None:
+            # The recorded session runs for seconds: the call waits for its end.
+            return [self._shell(self.nested_command, wait_ms=30000)]
         if not self.subagent:
             return [self._write("out.txt")]
         return [
@@ -237,9 +278,14 @@ wire_api = "responses"
 requires_openai_auth = false
 supports_websockets = false
 """)
-    patch_folder_hooks(monkeypatch)
     yield Homes(codex, config)
     provider_homes.reset_cache()
+
+
+@pytest.fixture
+def raw_folder(monkeypatch):
+    """The provider facts without TwiCC: no folder row, no trust entry written for the folder."""
+    patch_folder_hooks(monkeypatch)
 
 
 def _add_trust_entry(homes: Homes, folder: str) -> None:
@@ -291,6 +337,7 @@ def _run_both(homes, local_model, trusted, mode) -> tuple[Outcome, Outcome, list
 
 
 @pytest.mark.parametrize(("trusted", "mode"), TOOL_CASES, ids=TOOL_CASE_IDS)
+@pytest.mark.usefixtures("raw_folder")
 def test_codex_tool_run_without_trust_entry(homes, local_model, trusted, mode):
     without, with_entry, leftovers = _run_both(homes, local_model, trusted, mode)
     # Needs an entry: the run without one fails, refuses the tool, or asks for trust.
@@ -304,6 +351,7 @@ def test_codex_tool_run_without_trust_entry(homes, local_model, trusted, mode):
         assert not _rollouts(homes)
 
 
+@pytest.mark.usefixtures("raw_folder")
 def test_codex_subagent_run_without_trust_entry(homes, local_model):
     local_model.subagent = True
     without, with_entry, leftovers = _run_both(homes, local_model, True, "yolo")
@@ -328,6 +376,7 @@ def test_codex_subagent_run_without_trust_entry(homes, local_model):
     ],
     ids=["default-policy", "inherit-core", "inherit-none", "include-only", "filters-include"],
 )
+@pytest.mark.usefixtures("raw_folder")
 def test_shell_command_sees_the_marker(homes, local_model, monkeypatch, policy):
     """The run's shell, and a process two shells deeper, see ``TWICC_EPHEMERAL_RUN=1`` (design §4.4).
 
@@ -347,3 +396,98 @@ def test_shell_command_sees_the_marker(homes, local_model, monkeypatch, policy):
     outcome = run_single(CodexAgentManager, local_model, "yolo", allow={"decision": "accept"})
     assert outcome.state == AgentState.USER_TURN
     assert outcome.final_text == "FINAL direct=1 nested=1"
+
+
+# --- end to end, through the creation service ------------------------------------------------
+
+# Case A of the design: the interface creates a projectless ephemeral session (a new temporary folder).
+CASE_A = {"project_id": PROJECTLESS_PROJECT_ID, "permission_mode": "yolo"}
+
+
+def _recorded_session_command() -> str:
+    """The run's shell command that starts a recorded session in its working directory (the folder).
+
+    ``--skip-git-repo-check``: the folder is not in a git repository.
+    """
+    return shlex.join([
+        str(resolve_bundled_binary()), "exec", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check",
+        NESTED_PROMPT,
+    ])
+
+
+def _create(monkeypatch, local_model, payload: dict, *, agent_creation: bool = False):
+    return run_created(
+        monkeypatch, Provider.CODEX, local_model, payload, agent_creation=agent_creation, allow={"decision": "accept"},
+    )
+
+
+def _run_case_a(monkeypatch, local_model):
+    set_trust_by_default(True)
+    created = _create(monkeypatch, local_model, CASE_A)
+    assert created.state == AgentState.USER_TURN, created
+    assert created.folder is not None, "The creation reserved no folder"
+    return created
+
+
+def _rollouts_in(homes: Homes, folder: str) -> list[Path]:
+    return [path for path in _rollouts(homes) if folder.encode() in path.read_bytes()]
+
+
+def test_case_a_deletes_the_folder(homes, local_model, monkeypatch):
+    """Scenarios 1, 2: a run with a tool call that writes a file leaves nothing behind."""
+    created = _run_case_a(monkeypatch, local_model)
+    assert created.final_text == "FINAL write_ok=True"
+    check_folder_deleted(created.folder)
+    # No trust entry, no rollout, no other file of the Codex home that names the folder.
+    assert _leftovers(homes, created.folder, created.session_id) == []
+
+
+def test_case_a_with_a_recorded_session_keeps_the_folder(homes, local_model, monkeypatch):
+    """Scenario 12: the run starts a recorded session in its folder; the folder becomes normal."""
+    local_model.nested_command = _recorded_session_command()
+    created = _run_case_a(monkeypatch, local_model)
+    assert created.final_text == "FINAL write_ok=False"
+    assert _rollouts_in(homes, created.folder), "The recorded session wrote no rollout"
+    check_folder_normal(created.folder)
+
+
+def test_case_a_subagent_leaves_nothing(homes, local_model, monkeypatch):
+    """Scenarios 1, 2 with a subagent that writes a file: no Codex leftover."""
+    local_model.subagent = True
+    created = _run_case_a(monkeypatch, local_model)
+    assert created.final_text == "FINAL write_ok=False"
+    assert local_model.child_wrote.is_set(), "No subagent wrote"
+    assert not local_model.child_wait_timed_out, "The root turn waited 10 s for its child"
+    check_folder_deleted(created.folder)
+    assert _leftovers(homes, created.folder, created.session_id) == []
+    assert not _rollouts(homes)
+
+
+def test_agent_created_run_answers(homes, local_model, monkeypatch, tmp_path):
+    """An agent-created run in a project, in a non-interactive mode, keeps its answer."""
+    from twicc.core.models import Project
+
+    directory = tmp_path / "project"
+    directory.mkdir()
+    project_id = path_to_project_id(str(directory))
+    Project.objects.create(id=project_id, directory=str(directory))
+    local_model.start_run(str(directory))
+    created = _create(monkeypatch, local_model, {"project_id": project_id, "permission_mode": "strict"},
+                      agent_creation=True)
+    assert created.folder is None
+    result = ephemeral_results.result(created.session_id)
+    assert result is not None, "No result kept for the run"
+    assert result.outcome == "replied", result
+    assert result.text.startswith("FINAL write_ok="), result
+    assert directory.is_dir()
+
+
+def test_recorded_session_from_the_run_cannot_use_the_cli(homes, local_model, monkeypatch):
+    """Scenario 49: a recorded session started by the run inherits the marker; the TwiCC CLI refuses it."""
+    monkeypatch.delenv("TWICC_EPHEMERAL_RUN", raising=False)
+    local_model.nested_command = _recorded_session_command()
+    local_model.nested_tool = twicc_cli_command()
+    created = _run_case_a(monkeypatch, local_model)
+    assert len(local_model.nested_outputs) == 1, local_model.nested_outputs
+    assert CLI_REFUSAL_CODE in local_model.nested_outputs[0], local_model.nested_outputs[0]
+    check_folder_normal(created.folder)

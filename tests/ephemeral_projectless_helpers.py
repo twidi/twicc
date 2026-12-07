@@ -4,14 +4,20 @@ Each provider module brings its local model, its homes and its leftover scan. Th
 the ephemeral session through the real manager in a new folder under a temporary projectless
 root, with the TwiCC hooks that write trust for the folder patched out, and compares a run
 without a trust entry with a run with one.
+
+The end-to-end cases go through the creation service instead (:func:`run_created`): the WS path
+of the interface (case A) or the drop path of an agent, with the real manager of the registry,
+the real temporary folder and the real folder decision after the run.
 """
 
 import asyncio
 import os
 import re
+import shlex
+import sys
 import threading
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,7 +28,8 @@ from asgiref.sync import sync_to_async
 
 from twicc.agent import AgentState
 from twicc.agent.base_manager import BaseAgentManager
-from twicc.core.services import projectless_folders
+from twicc.core.enums import Provider
+from twicc.core.services import projectless_folders, temporary_folder_cleanup
 from twicc.projectless import PROJECTLESS_PROJECT_ID, projectless_root
 from twicc.providers.helpers import AgentSettings
 
@@ -30,6 +37,11 @@ PARENT_MARKER = "PARENT_MARKER"
 CHILD_MARKER = "CHILD_MARKER"
 FILE_CONTENT = "WRITTEN_BY_THE_RUN"
 PROMPT = f"{PARENT_MARKER}: write the file, then answer."
+# The prompt of a recorded session that a run starts from its shell.
+NESTED_MARKER = "NESTED_MARKER"
+NESTED_PROMPT = f"{NESTED_MARKER}: answer."
+# The refusal code of the TwiCC CLI in a process of an ephemeral run (design §4.4).
+CLI_REFUSAL_CODE = "ephemeral_caller_unsupported"
 # A shell command that prints the ephemeral run marker as the tool sees it, then as a process two
 # shells deeper sees it (design 2026-12-06 §4.4: every process of the run inherits the marker).
 MARKER_COMMAND = (
@@ -147,13 +159,20 @@ def process_gone(pid: int) -> bool:
     return stat.rsplit(")", 1)[1].split()[0] == "Z"
 
 
-async def run_once(
-    manager, folder: str, mode: str, *, allow: Any, extras: Callable[[], tuple]
-) -> tuple[Outcome, str, str]:
-    """Run one ephemeral session to its end, approve each permission request, wait for the process exit.
+class Finished(NamedTuple):
+    """The end of a run: the agent, the state its result was emitted in, the approved requests."""
 
-    ``allow`` is the provider's approval value. Returns the outcome, the effective permission mode
-    of the agent after its start, and the draft session id.
+    agent: Any
+    state: str
+    approvals: tuple[str, ...]
+
+
+async def drive_run(manager, start: Callable[[], Awaitable[None]], *, allow: Any) -> Finished:
+    """Call ``start()``, then drive the ephemeral run it starts to its end.
+
+    Approves each permission request with ``allow`` (the provider's approval value), waits for the
+    run's result, for the agent cleanup, for the provider process exit, then for the temporary
+    folder decisions of the run end (tracked tasks, never a blind sleep).
     """
     finished = asyncio.Event()
     captured = {}
@@ -168,12 +187,9 @@ async def run_once(
     manager._complete_ephemeral = complete_and_capture
     approvals = []
     pids = set()
-    session_id = str(uuid.uuid4())
     try:
-        await manager.create_session(
-            session_id, PROJECTLESS_PROJECT_ID, folder, PROMPT, AgentSettings(permission_mode=mode), ephemeral=True
-        )
-        async with asyncio.timeout(60):
+        await start()
+        async with asyncio.timeout(90):
             while not finished.is_set():
                 for agent in list(manager._agents.values()):
                     if (pid := agent.get_pid()) is not None:
@@ -186,20 +202,38 @@ async def run_once(
                 await asyncio.sleep(0.02)
             while not all(process_gone(pid) for pid in pids):
                 await asyncio.sleep(0.05)
+            await temporary_folder_cleanup.drain()
     finally:
         # The class method again: a later run wraps it once more, never a wrapper.
         del manager._complete_ephemeral
     agent = captured["agent"]
     assert agent.state == AgentState.DEAD, f"agent state {agent.state} after the run"
     assert pids, "The provider process never started"
+    return Finished(agent, str(captured["state"]), tuple(approvals))
+
+
+async def run_once(
+    manager, folder: str, mode: str, *, allow: Any, extras: Callable[[], tuple]
+) -> tuple[Outcome, str, str]:
+    """Run one ephemeral session to its end in ``folder``, through the manager directly.
+
+    ``allow`` is the provider's approval value. Returns the outcome, the effective permission mode
+    of the agent after its start, and the draft session id.
+    """
+    session_id = str(uuid.uuid4())
+
+    async def start():
+        await manager.create_session(
+            session_id, PROJECTLESS_PROJECT_ID, folder, PROMPT, AgentSettings(permission_mode=mode), ephemeral=True
+        )
+
+    end = await drive_run(manager, start, allow=allow)
     written = tuple(sorted(name for name in ("out.txt", "sub.txt") if os.path.exists(f"{folder}/{name}")))
     for name in written:
         content = Path(folder, name).read_text()
         assert content == FILE_CONTENT, f"{name} holds {content!r}"
-    outcome = Outcome(
-        str(captured["state"]), agent.ephemeral_final_text, agent.error, tuple(approvals), written, extras()
-    )
-    return outcome, agent.agent_settings.permission_mode, session_id
+    outcome = Outcome(end.state, end.agent.ephemeral_final_text, end.agent.error, end.approvals, written, extras())
+    return outcome, end.agent.agent_settings.permission_mode, session_id
 
 
 def run_both(
@@ -260,3 +294,115 @@ def run_single(
             await manager.shutdown()
 
     return asyncio.run(run())
+
+
+def twicc_cli_command() -> str:
+    """A TwiCC CLI command with the test's own interpreter (an absolute path).
+
+    ``uv run`` would find no project in the session folder.
+    """
+    return shlex.join([sys.executable, "-m", "twicc", "whoami"])
+
+
+class Created(NamedTuple):
+    """A run started by the creation service, after its end and its folder decision."""
+
+    session_id: str  # the draft id
+    folder: str | None  # the new folder the creation reserved, if any
+    state: str
+    final_text: str | None
+    error: str | None
+    approvals: tuple[str, ...]
+
+
+def run_created(
+    monkeypatch,
+    provider: Provider,
+    local_model: LocalModel,
+    payload: dict,
+    *,
+    agent_creation: bool,
+    allow: Any,
+) -> Created:
+    """Create an ephemeral session through the creation service and drive it to its end.
+
+    ``agent_creation`` picks the drop path of an agent (``create_session_from_drop_payload``);
+    otherwise the WS path of the interface (``allow_ephemeral=True``). The real manager of the
+    registry runs the session. A new folder that the creation reserves is reported to the local
+    model (``start_run``) before the start; for a run in an existing directory, the test calls
+    ``start_run`` itself. ``payload`` adds to (or overrides) the session id, the provider, the
+    prompt, the empty layout and the ephemeral flag.
+    """
+    from twicc.agent import registry as registry_module
+    from twicc.core.services import session_creation
+    from twicc.providers import db_writer
+    from twicc.providers import state as provider_state
+
+    reserved: list[str] = []
+    real_reserve = session_creation.reserve_session_folder
+
+    def reserve_and_report() -> str:
+        folder = real_reserve()
+        reserved.append(folder)
+        local_model.start_run(folder)
+        return folder
+
+    monkeypatch.setattr(session_creation, "reserve_session_folder", reserve_and_report)
+    monkeypatch.setitem(provider_state._states, provider, provider_state.ProviderState.RUNNING)
+    registry = registry_module.AgentManagerRegistry()
+    monkeypatch.setattr(registry_module, "_registry", registry)
+    session_id = str(uuid.uuid4())
+    data = {
+        "session_id": session_id,
+        "provider": provider.value,
+        "text": PROMPT,
+        "layout": {},
+        "ephemeral": True,
+        **payload,
+    }
+
+    async def start():
+        if agent_creation:
+            result = await session_creation.create_session_from_drop_payload(data)
+        else:
+            result = await session_creation.create_session_from_payload(data, allow_ephemeral=True)
+        assert result.success, f"Creation refused: {result.errors}"
+
+    async def run():
+        db_writer.start_db_writer()
+        try:
+            return await drive_run(registry.get(provider), start, allow=allow)
+        finally:
+            for known in registry.PROVIDER_MANAGERS:
+                await registry.get(known).shutdown()
+            await db_writer.stop_db_writer()
+
+    end = asyncio.run(run())
+    return Created(
+        session_id,
+        reserved[0] if reserved else None,
+        end.state,
+        end.agent.ephemeral_final_text,
+        end.agent.error,
+        end.approvals,
+    )
+
+
+def check_folder_deleted(folder: str) -> None:
+    """The run's temporary folder is gone, with no row and no list entry (scenarios 1, 2)."""
+    from twicc.core.models import ProjectlessFolder
+    from twicc.core.services import temporary_folders
+
+    assert not os.path.lexists(folder), f"{folder} still exists after the run"
+    assert not ProjectlessFolder.objects.filter(path=folder).exists(), f"{folder} has a ProjectlessFolder row"
+    assert not temporary_folders.is_temporary(folder), f"{folder} is still listed as temporary"
+
+
+def check_folder_normal(folder: str) -> None:
+    """A recorded session used the run's folder: it stays, as a normal folder (scenarios 11, 12)."""
+    from twicc.core.models import ProjectlessFolder
+    from twicc.core.services import temporary_folders
+
+    assert os.path.isdir(folder), f"{folder} was deleted after the run"
+    assert ProjectlessFolder.objects.filter(path=folder).exists(), f"{folder} has no ProjectlessFolder row"
+    assert not temporary_folders.is_temporary(folder), f"{folder} is still listed as temporary"
