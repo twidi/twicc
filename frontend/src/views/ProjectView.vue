@@ -58,7 +58,8 @@ import ShareTargetDialog from '../components/share/ShareTargetDialog.vue'
 import { getSessionGrantsForBookmark } from '../artifact-broker/host'
 import BulkArchiveConfirmDialog from '../components/sidebar/BulkArchiveConfirmDialog.vue'
 import { getUsageRingColor, formatBurnChip, formatExtraUsageAmount, formatResetTime } from '../utils/usage'
-import { buildProjectTree, flattenProjectTree } from '../utils/projectTree'
+import { flatProjectGroups } from '../utils/projectTree'
+import { useHomeDirectory } from '../composables/useHomeDirectory'
 import { sessionRouteLocation } from '../utils/sessionRoute'
 import { artifactBookmarkRouteLocation } from '../utils/artifactBookmark'
 import AppTooltip, { hideAllTooltips } from '../components/ui/AppTooltip.vue'
@@ -75,6 +76,7 @@ const route = useRoute()
 const router = useRouter()
 const navigateRailScope = createRailScopeNavigation(router)
 const store = useDataStore()
+const homeDirectory = useHomeDirectory()
 const settingsStore = useSettingsStore()
 const sharesStore = useSharesStore()
 const peersStore = usePeersStore()
@@ -658,7 +660,7 @@ const selectorNamedProjects = computed(() =>
 )
 const selectorFlatTree = computed(() => {
     const unnamed = allProjects.value.filter(p => p.name === null)
-    return flattenProjectTree(buildProjectTree(unnamed))
+    return flatProjectGroups(unnamed, homeDirectory.value)
 })
 const otherNamedProjects = computed(() =>
     otherProjectsOutsideWorkspace.value.filter(p => p.name !== null)
@@ -666,7 +668,7 @@ const otherNamedProjects = computed(() =>
 const otherFlatTree = computed(() => {
     const unnamed = otherProjectsOutsideWorkspace.value.filter(p => p.name === null)
     if (!unnamed.length) return []
-    return flattenProjectTree(buildProjectTree(unnamed))
+    return flatProjectGroups(unnamed, homeDirectory.value)
 })
 
 // Whether the sidebar shows the projectless project (single-project mode).
@@ -1963,7 +1965,7 @@ function openPeerInbox() {
                                         </span>
                                     </wa-dropdown-item>
                                     <template v-else>
-                                        <ProjectSelectorRow :project-id="item.project.id" :depth="item.depth" :current-project-id="projectId" :is-all-projects-mode="isAllProjectsMode" />
+                                        <ProjectSelectorRow :project-id="item.project.id" :depth="item.depth" :label="item.label" :current-project-id="projectId" :is-all-projects-mode="isAllProjectsMode" />
                                         <WorktreeSelectorRows
                                             :parent-id="item.project.id"
                                             :worktrees="visibleWorktreesOf(item.project.id)"
@@ -2089,7 +2091,7 @@ function openPeerInbox() {
                                         </span>
                                     </wa-dropdown-item>
                                     <template v-else>
-                                        <ProjectSelectorRow :project-id="item.project.id" :depth="item.depth" :current-project-id="projectId" :is-all-projects-mode="isAllProjectsMode" />
+                                        <ProjectSelectorRow :project-id="item.project.id" :depth="item.depth" :label="item.label" :current-project-id="projectId" :is-all-projects-mode="isAllProjectsMode" />
                                         <WorktreeSelectorRows
                                             :parent-id="item.project.id"
                                             :worktrees="visibleWorktreesOf(item.project.id)"

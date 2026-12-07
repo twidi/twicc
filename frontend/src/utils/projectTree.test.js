@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildProjectGroups, buildProjectTree } from './projectTree.js'
+import { buildProjectGroups, buildProjectTree, flattenProjectGroups } from './projectTree.js'
 
 const HOME = '/home/me'
 const p = (id, directory) => ({ id, directory })
@@ -90,4 +90,22 @@ test('buildProjectTree still compresses folder chains and roots the paths', () =
     const roots = buildProjectTree([p('a', '/home/me/dev/a'), p('b', '/srv/b')])
     assert.deepEqual(roots.map(shape), [['/home/me/dev', ['a*']], ['/srv', ['b*']]])
     assert.equal(roots[0].children[0].path, '/home/me/dev/a')
+})
+
+test('flattenProjectGroups lists each group at depth 0, its tree below', () => {
+    const items = flattenProjectGroups(buildProjectGroups([
+        p('dev', '/home/me/dev'),
+        p('a', '/home/me/dev/web/front/a'),
+        p('b', '/srv/infra/b'),
+    ], HOME))
+    assert.deepEqual(items.map(item => [item.segment, item.depth, item.isFolder, item.key, item.path]), [
+        ['~/dev', 0, false, 'dev', '/home/me/dev'],
+        ['web/front', 1, true, '__folder:/home/me/dev/web/front', '/home/me/dev/web/front'],
+        ['a', 2, false, 'a', '/home/me/dev/web/front/a'],
+        ['/srv/infra', 0, true, '__folder:/srv/infra', '/srv/infra'],
+        ['b', 1, false, 'b', '/srv/infra/b'],
+    ])
+    assert.equal(items[2].project.id, 'a')
+    // Only a project heading its group takes the group's label.
+    assert.deepEqual(items.map(item => item.label), ['~/dev', null, null, null, null])
 })

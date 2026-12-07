@@ -6,7 +6,7 @@ import * as Vue from 'vue'
 import { createAppI18n } from '../../i18n/index.js'
 import { computeProjectDisplayName, createProjectNameComparator } from '../../utils/projectActivity.js'
 import { splitProjectsByPriority } from '../../utils/projectSort.js'
-import { buildProjectTree, flattenProjectTree } from '../../utils/projectTree.js'
+import { flatProjectGroups } from '../../utils/projectTree.js'
 import { worktreeLabel } from '../../utils/worktree.js'
 import { moveProjectOptions, resolveMoveTrust } from './sessionMoveOptions.js'
 
@@ -83,7 +83,7 @@ function picker(projectsById, props) {
     })
     const ProjectBadge = { props: ['projectId'], render() { return Vue.h('span', this.projectId) } }
     const ProjectSelectOptions = component('./ProjectSelectOptions.vue', {
-        useDataStore, splitProjectsByPriority, buildProjectTree, flattenProjectTree, ProjectBadge,
+        useDataStore, splitProjectsByPriority, flatProjectGroups, useHomeDirectory: () => Vue.ref(null), ProjectBadge,
         WorktreeSelectOptions: component('./WorktreeSelectOptions.vue', { useDataStore, worktreeLabel, ProjectBadge }),
         AggregatedProcessIndicator: { render: () => null }, CodeCommentsIndicator: { render: () => null },
         ProjectMark: { render: () => null }, PROJECTLESS_PROJECT_ID: 'projectless', PROJECTLESS_ICON_SRC: 'test:projectless-icon',

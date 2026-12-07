@@ -26,6 +26,9 @@ const props = defineProps({
     // Forwarded to ProjectBadge: a worktree listed under its main repository
     // shows only its own folder.
     hideParent: { type: Boolean, default: false },
+    // Forwarded to ProjectBadge: the name shown in place of the project's own
+    // (a project heading its tree group shows the group's path, "~/dev").
+    label: { type: String, default: null },
 })
 
 const store = useDataStore()
@@ -82,7 +85,7 @@ function onRowMenuSelect(event) {
                  gone directory is otherwise invisible. The mark is enough here —
                  selecting the row leads to the project home, which spells it
                  out. -->
-            <ProjectBadge :project-id="projectId" :hide-parent="hideParent" :dot="false" flag-missing-directory />
+            <ProjectBadge :project-id="projectId" :hide-parent="hideParent" :label="label" :dot="false" flag-missing-directory />
             <span class="selector-item-indicators">
                 <CodeCommentsIndicator :project-ids="[projectId]" />
                 <AggregatedProcessIndicator :project-ids="[projectId]" size="small" />

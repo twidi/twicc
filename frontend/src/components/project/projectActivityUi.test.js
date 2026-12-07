@@ -12,7 +12,7 @@ import {
     createProjectActivityComparator,
     createProjectListComparator,
 } from '../../utils/projectActivity.js'
-import { buildProjectTree, flattenProjectTree } from '../../utils/projectTree.js'
+import { buildProjectTree, flattenProjectTree, flatProjectGroups } from '../../utils/projectTree.js'
 import { splitProjectsByPriority } from '../../utils/projectSort.js'
 import { isWorkspaceProjectId, extractWorkspaceId } from '../../utils/workspaceIds.js'
 import { getArchivedProjectIds, getWorktreeIdsByParent } from '../../utils/projectScopes.js'
@@ -49,7 +49,7 @@ function fixture() {
 function setup(file, fixture, bindings, props = {}, extras = {}) {
     const { descriptor } = parse(read(file))
     return runInNewContext(`${descriptor.scriptSetup.content.replace(/^import .*$/gm, '')}; ({ ${bindings} })`, {
-        useI18n: () => createAppI18n().global, ...Vue, buildProjectTree, flattenProjectTree, splitProjectsByPriority, isWorkspaceProjectId, extractWorkspaceId,
+        useI18n: () => createAppI18n().global, ...Vue, buildProjectTree, flattenProjectTree, flatProjectGroups, useHomeDirectory: () => Vue.ref(null), splitProjectsByPriority, isWorkspaceProjectId, extractWorkspaceId,
         ALL_PROJECTS_ID: '__all__', PROJECTLESS_PROJECT_ID: 'projectless', isProjectlessProjectId, defineProps: () => props, defineEmits: () => () => {}, defineOptions: () => {},
         useDataStore: () => fixture.data, useSettingsStore: () => fixture.settings,
         useWorkspacesStore: () => fixture.workspaces, useRoute: () => ({ query: {} }),

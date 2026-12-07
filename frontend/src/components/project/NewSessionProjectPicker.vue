@@ -6,7 +6,8 @@ import { useDataStore } from '../../stores/data'
 import { useSettingsStore } from '../../stores/settings'
 import { useWorkspacesStore } from '../../stores/workspaces'
 import { splitProjectsByPriority } from '../../utils/projectSort'
-import { buildProjectTree, flattenProjectTree } from '../../utils/projectTree'
+import { flatProjectGroups } from '../../utils/projectTree'
+import { useHomeDirectory } from '../../composables/useHomeDirectory'
 import { useDeferredBody } from '../../composables/useDeferredBody'
 import { PROJECTLESS_PROJECT_ID } from '../../constants'
 import { PROJECTLESS_ICON_SRC } from '../../utils/projectlessIcon'
@@ -28,6 +29,7 @@ const props = defineProps({
 const emit = defineEmits(['select-project', 'create-project', 'create-worktree'])
 const isMove = computed(() => props.moveOptions != null)
 const store = useDataStore()
+const homeDirectory = useHomeDirectory()
 const settingsStore = useSettingsStore()
 const workspacesStore = useWorkspacesStore()
 const route = useRoute()
@@ -93,7 +95,7 @@ const workspaceSplit = computed(() => {
     return splitProjectsByPriority(visibleProjects.value, activeWorkspace.value?.projectIds, visibleIds)
 })
 const splitFlatTree = computed(() => {
-    const flatten = projects => flattenProjectTree(buildProjectTree(projects.filter(project => project.name === null)))
+    const flatten = projects => flatProjectGroups(projects.filter(project => project.name === null), homeDirectory.value)
     return { prioritized: flatten(workspaceSplit.value.prioritized), others: flatten(workspaceSplit.value.others) }
 })
 const splitNamedProjects = computed(() => {
@@ -259,7 +261,7 @@ function focusWorktreeAction(event) {
                             @keydown="focusWorktreeAction"
                         >
                             <span v-if="index >= section.treeStart" :style="{ paddingLeft: `${row.depth * 12}px` }">
-                                <ProjectBadge :project-id="row.project.id" />
+                                <ProjectBadge :project-id="row.project.id" :label="row.label ?? null" />
                             </span>
                             <ProjectBadge v-else :project-id="row.project.id" />
                             <WorktreeButton

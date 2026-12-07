@@ -359,3 +359,54 @@ export function buildProjectGroups(projects, homeDir) {
 
     return result.sort((a, b) => groupRank(a.label) - groupRank(b.label) || a.label.localeCompare(b.label))
 }
+
+/**
+ * Flatten project groups into a flat array for menus and `<wa-select>`
+ * dropdowns, with the same item shape as `flattenProjectTree`.
+ *
+ * Each group is a depth-0 item whose `segment` is the group's label ("~/dev",
+ * "/srv/infra"); its tree follows, depth-first, one level deeper. Items also
+ * carry `label`: the group's label for a project heading its group (to show in
+ * place of the project's name), else null.
+ *
+ * @param {Array<ProjectGroup>} groups - Groups from `buildProjectGroups()`
+ * @returns {Array<FlatProjectTreeItem>} Flat array in display order
+ */
+export function flattenProjectGroups(groups) {
+    const items = []
+
+    function walk(node, segment, depth) {
+        const isFolder = node.project === null
+        items.push({
+            isFolder,
+            segment,
+            path: node.path,
+            project: node.project,
+            depth,
+            key: isFolder ? `__folder:${node.path}` : node.project.id,
+            // A project heading its group is named by the group's label ("~/dev").
+            label: !isFolder && depth === 0 ? segment : null,
+        })
+        for (const child of node.children) {
+            walk(child, child.segment, depth + 1)
+        }
+    }
+
+    for (const group of groups) {
+        walk(group, group.label, 0)
+    }
+
+    return items
+}
+
+/**
+ * The projects as flat groups (`buildProjectGroups` then `flattenProjectGroups`):
+ * the shape every project menu and dropdown renders.
+ *
+ * @param {Array<Object>} projects - Project objects with a `directory` field
+ * @param {string|null} homeDir - The home directory, or null when unknown
+ * @returns {Array<FlatProjectTreeItem>}
+ */
+export function flatProjectGroups(projects, homeDir) {
+    return flattenProjectGroups(buildProjectGroups(projects, homeDir))
+}

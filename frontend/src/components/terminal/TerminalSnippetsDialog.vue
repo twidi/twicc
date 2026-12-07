@@ -12,7 +12,8 @@ import { useWorkspacesStore } from '../../stores/workspaces'
 import ProjectBadge from '../project/ProjectBadge.vue'
 import ProjectMark from '../project/ProjectMark.vue'
 import TerminalSnippetTextEditor from './TerminalSnippetTextEditor.vue'
-import { buildProjectTree, flattenProjectTree } from '../../utils/projectTree'
+import { flatProjectGroups } from '../../utils/projectTree'
+import { useHomeDirectory } from '../../composables/useHomeDirectory'
 import { splitProjectsByPriority } from '../../utils/projectSort'
 import { isProjectlessProjectId } from '../../utils/projectless.js'
 import { extractPlaceholders } from '../../utils/snippetPlaceholders'
@@ -29,6 +30,7 @@ const route = useRoute()
 const { t } = useI18n()
 const terminalConfigStore = useTerminalConfigStore()
 const dataStore = useDataStore()
+const homeDirectory = useHomeDirectory()
 const workspacesStore = useWorkspacesStore()
 
 // ── Dialog refs ──────────────────────────────────────────────────────
@@ -75,8 +77,7 @@ const namedProjects = computed(() =>
 /** Unnamed active projects as flattened directory tree (same as sidebar/new-session). */
 const unnamedFlatTree = computed(() => {
     const unnamed = activeProjects.value.filter(p => p.name === null)
-    const roots = buildProjectTree(unnamed)
-    return flattenProjectTree(roots)
+    return flatProjectGroups(unnamed, homeDirectory.value)
 })
 
 /** Active workspace project IDs (ordered), or null when no workspace is active. */
@@ -107,29 +108,30 @@ const unnamedSplit = computed(() => {
 /** Prioritized unnamed projects as a flat tree (for the scope selector). */
 const prioritizedUnnamedFlatTree = computed(() => {
     if (!unnamedSplit.value.prioritized.length) return []
-    const roots = buildProjectTree(unnamedSplit.value.prioritized)
-    return flattenProjectTree(roots)
+    return flatProjectGroups(unnamedSplit.value.prioritized, homeDirectory.value)
 })
 
 /** Non-prioritized unnamed projects as a flat tree (for the scope selector). */
 const othersUnnamedFlatTree = computed(() => {
     if (!activeWsProjectIds.value) return unnamedFlatTree.value
     if (!unnamedSplit.value.others.length) return []
-    const roots = buildProjectTree(unnamedSplit.value.others)
-    return flattenProjectTree(roots)
+    return flatProjectGroups(unnamedSplit.value.others, homeDirectory.value)
 })
 
 /**
- * Project IDs in display order: named projects in store order, then unnamed sorted by directory.
- * Used to order scope groups in the list view.
+ * Project IDs in display order: named projects in store order, then unnamed in
+ * the order of their tree (the project groups), then any unnamed project the
+ * tree leaves out (no directory). Used to order scope groups in the list view.
  */
-const orderedProjectIds = computed(() => [
-    ...namedProjects.value.map(p => p.id),
-    ...activeProjects.value
-        .filter(p => p.name === null)
-        .sort((a, b) => (a.directory || '').localeCompare(b.directory || ''))
-        .map(p => p.id),
-])
+const orderedProjectIds = computed(() => {
+    const treeIds = unnamedFlatTree.value.filter(item => !item.isFolder).map(item => item.project.id)
+    const inTree = new Set(treeIds)
+    return [
+        ...namedProjects.value.map(p => p.id),
+        ...treeIds,
+        ...activeProjects.value.filter(p => p.name === null && !inTree.has(p.id)).map(p => p.id),
+    ]
+})
 
 /** Active workspace ID from the route. */
 const activeWorkspaceId = computed(() => route.query.workspace || null)
@@ -590,10 +592,10 @@ defineExpose({ open, close })
                             <wa-option
                                 v-else
                                 :value="`project:${item.project.id}`"
-                                :label="dataStore.getProjectDisplayName(item.project.id)"
+                                :label="item.label ?? dataStore.getProjectDisplayName(item.project.id)"
                             >
                                 <span :style="{ paddingLeft: `${item.depth * 12}px` }">
-                                    <ProjectBadge :project-id="item.project.id" />
+                                    <ProjectBadge :project-id="item.project.id" :label="item.label" />
                                 </span>
                             </wa-option>
                         </template>
@@ -627,10 +629,10 @@ defineExpose({ open, close })
                             <wa-option
                                 v-else
                                 :value="`project:${item.project.id}`"
-                                :label="dataStore.getProjectDisplayName(item.project.id)"
+                                :label="item.label ?? dataStore.getProjectDisplayName(item.project.id)"
                             >
                                 <span :style="{ paddingLeft: `${item.depth * 12}px` }">
-                                    <ProjectBadge :project-id="item.project.id" />
+                                    <ProjectBadge :project-id="item.project.id" :label="item.label" />
                                 </span>
                             </wa-option>
                         </template>

@@ -10,7 +10,7 @@ import * as Vue from 'vue'
 import { renderToString } from '@vue/server-renderer'
 import { parse, compileTemplate } from '@vue/compiler-sfc'
 import { createAppI18n } from '../../i18n/index.js'
-import { buildProjectTree, flattenProjectTree } from '../../utils/projectTree.js'
+import { flatProjectGroups } from '../../utils/projectTree.js'
 import { splitProjectsByPriority } from '../../utils/projectSort.js'
 import { PROJECTLESS_PROJECT_ID } from '../../constants.js'
 // projectlessIcon.js resolves a public asset URL through a Vite-only import: inject a stand-in.
@@ -26,7 +26,7 @@ const store = { getProjectDisplayName: id => names[id] ?? id, getProjectGroupNam
 function setup(props) {
     const bindings = [...descriptor.scriptSetup.content.matchAll(/^(?:const|function) (\w+)/gm)].map(match => match[1])
     return runInNewContext(`${descriptor.scriptSetup.content.replace(/^import .*$/gm, '')}; ({ ${bindings.join(', ')} })`, {
-        ...Vue, buildProjectTree, flattenProjectTree, splitProjectsByPriority, PROJECTLESS_PROJECT_ID, PROJECTLESS_ICON_SRC,
+        ...Vue, flatProjectGroups, useHomeDirectory: () => Vue.ref(null), splitProjectsByPriority, PROJECTLESS_PROJECT_ID, PROJECTLESS_ICON_SRC,
         defineProps: () => props, useDataStore: () => store,
     })
 }

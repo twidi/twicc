@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm'
 import { computed, ref, reactive } from 'vue'
 import { parse, compileScript, compileTemplate, compileStyle } from '@vue/compiler-sfc'
 import { splitProjectsByPriority } from '../../utils/projectSort.js'
-import { buildProjectTree, flattenProjectTree } from '../../utils/projectTree.js'
+import { flatProjectGroups } from '../../utils/projectTree.js'
 import { PROJECTLESS_PROJECT_ID } from '../../constants.js'
 // projectlessIcon.js resolves a public asset URL through a Vite-only import: inject a stand-in.
 const PROJECTLESS_ICON_SRC = 'test:projectless-icon'
@@ -27,7 +27,7 @@ function setup({ workspace = null, moveWorkspace = null, moveOptions = null, pro
         finishMoveAction, guardPendingMoveClick, focusWorktreeAction, canSelectParent, canCreateWorktree, isMove, sections, activeWorkspace,
         PROJECTLESS_PROJECT_ID, PROJECTLESS_ICON_SRC,
     })`, {
-        useI18n: () => createAppI18n().global, computed, ref, onBeforeUnmount: () => {}, splitProjectsByPriority, buildProjectTree, flattenProjectTree,
+        useI18n: () => createAppI18n().global, computed, ref, onBeforeUnmount: () => {}, splitProjectsByPriority, flatProjectGroups, useHomeDirectory: () => ref(null),
         PROJECTLESS_PROJECT_ID, PROJECTLESS_ICON_SRC,
         defineOptions: () => {}, defineProps: () => ({ moveWorkspace, moveOptions }), defineEmits: () => (...args) => emitted.push(args),
         useDataStore: () => ({ getListableProjects: projects, getProject: id => worktrees.find(p => p.id === id), getWorktreesOf: id => worktrees.filter(p => !p.worktree_of || p.worktree_of === id),

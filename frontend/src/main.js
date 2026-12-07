@@ -114,6 +114,7 @@ import { setUpdateInstructions } from './utils/updateInstructions.js'
 import { applyDefaultSettings, initSettings } from './stores/settings'
 import { setTwiccLaunchPrefix } from './utils/twiccLaunch'
 import { setProjectlessRoot } from './providers/utils/path'
+import { setHomeDirectory } from './composables/useHomeDirectory'
 import { useAuthStore } from './stores/auth'
 import { initDataStore, useDataStore } from './stores/data'
 import { useCodeCommentsStore } from './stores/codeComments'
@@ -279,6 +280,8 @@ async function initializeApp() {
                 // The projectless root, fixed for the page life: tool summaries
                 // show `projectless/<folder>/…` for the paths inside it.
                 setProjectlessRoot(bootstrapData.projectless_root)
+                // The home directory, shown as "~" in project paths (project trees, pickers).
+                setHomeDirectory(bootstrapData.home_directory)
                 setUpdateInstructions(bootstrapData.update_instructions)
                 applyDefaultSettings(default_settings, settings, dev_mode, uvx_mode, settings_version, disabledProvidersPresent, disabledProviders, claudeHybridEnabled)
                 // Seed the data store's provider lifecycle map.

@@ -4585,6 +4585,8 @@ async def bootstrap(request):
         "disabledProviders": disabled_providers,
         "providerStates": provider_states,
         "projectless_root": projectless_root(),
+        # Shown as "~" in project paths (project trees, pickers).
+        "home_directory": os.path.expanduser("~"),
     })
 
 

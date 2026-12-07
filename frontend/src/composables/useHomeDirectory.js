@@ -1,19 +1,25 @@
-// The server's home directory, fetched once for the whole app: a ref holding
-// its path, null until known (or when the request fails).
+// The server's home directory, shown as "~" in project paths: a ref shared by
+// the whole app, holding its path or null while unknown. `main.js` seeds it
+// from `/api/bootstrap/` (`home_directory`) before the app mounts; without
+// that seed (a page with no bootstrap), the first caller fetches it once.
 import { ref } from 'vue'
 import { apiFetch } from '../utils/api'
 
-let homeDirectory = null
+const homeDirectory = ref(null)
+let fetched = false
+
+/** Seed the home directory (from the bootstrap data). */
+export function setHomeDirectory(path) {
+    if (path) homeDirectory.value = path
+}
 
 /** The home directory as a ref shared by every caller: its path, or null until known. */
 export function useHomeDirectory() {
-    if (!homeDirectory) {
-        homeDirectory = ref(null)
+    if (!homeDirectory.value && !fetched) {
+        fetched = true
         apiFetch('/api/home-directory/')
             .then(res => (res.ok ? res.json() : null))
-            .then(data => {
-                if (data?.path) homeDirectory.value = data.path
-            })
+            .then(data => setHomeDirectory(data?.path))
             .catch(() => {
                 // Unknown home directory: paths stay absolute.
             })

@@ -19,7 +19,8 @@ import { useDataStore } from '../../stores/data'
 import { PROJECTLESS_PROJECT_ID } from '../../constants'
 import { PROJECTLESS_ICON_SRC } from '../../utils/projectlessIcon'
 import { splitProjectsByPriority } from '../../utils/projectSort'
-import { buildProjectTree, flattenProjectTree } from '../../utils/projectTree'
+import { flatProjectGroups } from '../../utils/projectTree'
+import { useHomeDirectory } from '../../composables/useHomeDirectory'
 import ProjectBadge from './ProjectBadge.vue'
 import ProjectMark from './ProjectMark.vue'
 import WorktreeSelectOptions from './WorktreeSelectOptions.vue'
@@ -80,6 +81,7 @@ const props = defineProps({
 })
 
 const store = useDataStore()
+const homeDirectory = useHomeDirectory()
 
 // When priorityProjectIds is provided, split projects into prioritized (workspace) and others
 const hasPriority = computed(() => props.priorityProjectIds?.length > 0)
@@ -96,8 +98,7 @@ const projectsForDefaultSplit = computed(() =>
 
 const flatTree = computed(() => {
     const unnamed = projectsForDefaultSplit.value.filter(p => p.name === null)
-    const roots = buildProjectTree(unnamed)
-    return flattenProjectTree(roots)
+    return flatProjectGroups(unnamed, homeDirectory.value)
 })
 
 const namedProjects = computed(() => {
@@ -199,11 +200,11 @@ const hasProjectOptions = computed(() => props.projects.length > 0)
         <template v-else>
             <wa-option
                 :value="item.project.id"
-                :label="store.getProjectDisplayName(item.project.id)"
+                :label="item.label ?? store.getProjectDisplayName(item.project.id)"
                 :disabled="disabledProjectIds?.has(item.project.id)"
             >
                 <span class="project-option" :style="{ paddingLeft: `${item.depth * 12}px` }">
-                    <ProjectBadge :project-id="item.project.id" />
+                    <ProjectBadge :project-id="item.project.id" :label="item.label" />
                     <span class="project-option-indicators">
                         <CodeCommentsIndicator :project-ids="[item.project.id]" :show-tooltip="false" />
                         <AggregatedProcessIndicator v-if="showProcessIndicator" :project-ids="[item.project.id]" size="small" />
