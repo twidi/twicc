@@ -116,7 +116,7 @@ def test_release_of_a_provisional_collision_frees_both_ids():
 
 
 def test_a_running_claim_blocks_creation_but_allows_followup_until_dead():
-    admission = ephemeral_runs.reserve("normal", "claude_code", "p", ephemeral=False)
+    admission = claim("normal", "claude_code")
     ephemeral_runs.bind(admission, "canonical-normal")
     ephemeral_runs.mark_registered("canonical-normal")
     ephemeral_runs.settle(admission)
@@ -332,20 +332,29 @@ def test_ws_reserves_before_lookup_and_settles_failed_validation():
 
 
 def test_ws_send_to_an_existing_row_releases_its_claim():
+    """The claim goes as soon as the row is found, before the rest of the send (not at its end)."""
     from twicc.agent.exceptions import SessionUnavailableError
 
     async def scenario():
         consumer = WSConsumer()
         consumer.send_json = AsyncMock()
         unavailable = SessionUnavailableError("gone", session_id="existing", reason="missing")
+        claimed_at_check = []
+
+        async def ensure_available(session_id):
+            # The next step after the row lookup: the claim must already be gone here.
+            claimed_at_check.append(session_id in ephemeral_runs._claims)
+            raise unavailable
+
         with (
             patch("twicc.asgi.get_session_provider_and_project_id", new=AsyncMock(return_value=("claude_code", "p"))),
-            patch("twicc.asgi.aensure_session_id_available", new=AsyncMock(side_effect=unavailable)),
+            patch("twicc.asgi.aensure_session_id_available", new=ensure_available),
         ):
             await _send_and_wait(
                 consumer, {"session_id": "existing", "project_id": "p", "provider": "claude_code", "text": "go"},
             )
-        assert consumer.send_json.call_args.args[0]["type"] == "error"
+        assert claimed_at_check == [False]
+        assert consumer.send_json.call_args.args[0]["code"] == unavailable.code
         assert ephemeral_runs._claims == {}
 
     asyncio.run(scenario())
@@ -353,7 +362,7 @@ def test_ws_send_to_an_existing_row_releases_its_claim():
 
 def test_ws_followup_does_not_conflict_with_a_registered_claim():
     async def scenario():
-        admission = ephemeral_runs.reserve("normal", "claude_code", "p", ephemeral=False)
+        admission = claim("normal", "claude_code")
         ephemeral_runs.mark_registered("normal")
         ephemeral_runs.settle(admission)
         consumer = WSConsumer()
