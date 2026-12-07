@@ -11,7 +11,7 @@ $TWICC update-sessions settings [SESSION_ID...] [FLAGS] [--spawned-by X|--descen
 - Same flags as `update-session settings` (skill: `twicc-update-session`): `--preset`, `--model`, `--effort`, `--permission-mode`, `--thinking`, `--claude-in-chrome`, `--fast-mode`, `--question-widget`, `--context-max`, `--unset <field>`.
 - Patch by default; `--preset` switches to replace mode. At least one flag or `--unset` is required.
 - Resolution is **per session against its own provider**, so a mixed-provider batch is trivial:
-  - Provider-agnostic aliases resolve to each provider's concrete value: `--model max`, `--effort max`, `--permission-mode open`, `--context-max max` (and `min`, `strict`, `auto`, ...; full list in `twicc-create-session`).
+  - Provider-agnostic aliases resolve to each provider's concrete value: `--model max`, `--effort max`, `--permission-mode open`, `--context-max max` (and `min`, `safe`, `auto`, ...; full list in `twicc-create-session`).
   - A flag the session's provider does not support (e.g. `--thinking` on Codex) is silently ignored for that session, no error. With nothing left to apply, the session reports `noop`.
   - A genuinely invalid value on a supported field (e.g. `--model opus` on a Codex session) yields a per-id `validation_error` (`invalid_choice` / `invalid_format` / `invalid_preset`); the other sessions proceed.
 

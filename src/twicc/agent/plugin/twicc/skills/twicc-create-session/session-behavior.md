@@ -29,7 +29,7 @@ By default, questions from the agent surface as an interactive UI widget: the us
 
 Creates the session invisible in every user-facing listing, search, and broadcast (still counted in cost aggregates).
 
-- Requires a non-interactive `--permission-mode`: Claude Code `bypassPermissions`/`dontAsk`; Codex `yolo`/`strict`. Alias `open` for the permissive pair, `strict` for the read-only pair.
+- Requires a non-interactive `--permission-mode`: Claude Code `bypassPermissions`/`dontAsk`; Codex `yolo`/`strict`. Alias `safe` for the read-only pair, in every project. Alias `open` for the permissive pair, in a trusted project only: an untrusted project has no permissive non-interactive mode, and the Claude Code `strict` alias does not resolve there (the mode is clamped, then refused).
 - Forces `question_widget=False` automatically: passing `--question-widget` alongside is rejected.
 
 **Restrictive modes (`dontAsk` / `strict`) are heavily sandboxed.** A hidden child in one of them can read project files but typically **cannot**:
@@ -82,7 +82,7 @@ Server (exit 3):
 ```bash
 $TWICC create-session --provider claude_code --no-question-widget 'Resize images — ask me before overwriting'
 $TWICC create-session --mute-on-user-turn --no-question-widget 'Review the patch and report the risks'
-$TWICC create-session --hidden --permission-mode strict --wait-reply 'Summarize the architecture of src/'
+$TWICC create-session --hidden --permission-mode safe --wait-reply 'Summarize the architecture of src/'
 $TWICC create-session --annotation role=reviewer --annotation task.priority=2 'Review this change'
 $TWICC create-session --annotations-file /home/twidi/session-annotations.json 'Run the annotated task'
 $TWICC create-session --provider claude_code --attach /home/twidi/screenshot.png --attach /home/twidi/report.pdf 'What do you think?'
