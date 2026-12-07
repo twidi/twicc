@@ -1,4 +1,10 @@
-"""Real Claude SDK control paths against an isolated, local Anthropic endpoint."""
+"""Real Claude SDK control paths of a normal agent, against an isolated, local Anthropic endpoint.
+
+Opt-in: ``TWICC_CLAUDE_INTEGRATION=1``. The bundled CLI runs in a throwaway ``HOME`` /
+``CLAUDE_CONFIG_DIR`` and talks to a local HTTP model: no account, no remote call. The
+agent is a normal one: built by the real manager factory, registered by the real
+manager, with a ``Session`` row, a transcript, a ``ProcessRun`` and a completion journal.
+"""
 
 import asyncio
 import base64
@@ -14,7 +20,10 @@ import orjson
 import pytest
 from claude_agent_sdk import PermissionResultAllow
 
+from tests.agent_helpers import assert_ending_confirmed_after_delay
 from twicc.agent import AgentState
+from twicc.core.enums import Provider
+from twicc.core.models import LogicalTurn, Project, Session
 from twicc.providers.claude_code.agent.agent import ClaudeCodeAgent
 from twicc.providers.helpers import AgentSettings
 
@@ -25,19 +34,36 @@ pytestmark = [
     pytest.mark.django_db(transaction=True),
 ]
 
+PROJECT_ID = "claude-runtime-project"
+
+
+def transcript_paths(config_dir, session_id):
+    return list((config_dir / "projects").rglob(f"{session_id}.jsonl"))
+
+
+async def watch_transcript(watcher, config_dir, session_id):
+    """Sync the session transcript through the real Claude watcher."""
+    from channels.layers import get_channel_layer
+    from watchfiles import Change
+
+    (path,) = transcript_paths(config_dir, session_id)
+    parsed = await watcher.parse_session_file(path)
+    assert parsed is not None and parsed.session_id == session_id, path
+    await watcher.sync_and_broadcast(path, parsed, Change.modified, get_channel_layer())
+
 
 @pytest.mark.parametrize("mode", ["image", "approval", "stop", "error"])
-def test_claude_ephemeral_sdk_scenario(tmp_path, monkeypatch, caplog, mode):
+def test_claude_agent_sdk_scenario(tmp_path, provider_home, monkeypatch, caplog, mode):
     home = tmp_path / "home"
     home.mkdir()
     cwd = home / "project"
     cwd.mkdir()
     output_path = home / "approved.txt"
     # The SDK copies os.environ for the CLI. An inherited CLAUDE_CODE_CHILD_SESSION alone stops
-    # the CLI from writing transcripts, so the "no transcript" check below would pass for the
-    # wrong reason.
+    # the CLI from writing transcripts, and the other inherited keys could reach a real account.
+    # ``CLAUDE_CONFIG_DIR`` stays: ``provider_home`` points it at this test's own home.
     for key in list(os.environ):
-        if key.startswith(("CLAUDE", "ANTHROPIC", "AI_AGENT")):
+        if key.startswith(("CLAUDE", "ANTHROPIC", "AI_AGENT")) and key != "CLAUDE_CONFIG_DIR":
             monkeypatch.delenv(key)
     requests = []
     release = threading.Event()
@@ -94,10 +120,10 @@ def test_claude_ephemeral_sdk_scenario(tmp_path, monkeypatch, caplog, mode):
                 "stop_sequence": None,
                 "usage": {"input_tokens": 20, "output_tokens": 10},
             }
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream" if body.get("stream") else "application/json")
-            self.end_headers()
             try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream" if body.get("stream") else "application/json")
+                self.end_headers()
                 if not body.get("stream"):
                     self.wfile.write(orjson.dumps(result))
                     return
@@ -134,16 +160,16 @@ def test_claude_ephemeral_sdk_scenario(tmp_path, monkeypatch, caplog, mode):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
-    from twicc import provider_homes
+    from twicc import mcp, provider_homes
     from twicc.core.services import trust
-    from twicc.providers.claude_code import sessions_watcher
+    from twicc.providers.claude_code import sessions_watcher, title_publication
 
     monkeypatch.setattr(
         provider_homes,
         "provider_env_overlay",
         lambda: {
             "HOME": str(home),
-            "CLAUDE_CONFIG_DIR": str(home / "config"),
+            "CLAUDE_CONFIG_DIR": str(provider_home.claude),
             "CLAUDE_SECURESTORAGE_CONFIG_DIR": str(home / "secure"),
             "ANTHROPIC_API_KEY": "local-test-key",
             "ANTHROPIC_AUTH_TOKEN": "",
@@ -155,30 +181,40 @@ def test_claude_ephemeral_sdk_scenario(tmp_path, monkeypatch, caplog, mode):
         },
     )
     monkeypatch.setattr(trust, "project_is_untrusted", lambda project_id, directory=None: False)
-    monkeypatch.setattr(
-        sessions_watcher, "get_watcher", lambda: type("Watcher", (), {"request_fast_poll": lambda self: None})()
-    )
+    # The backend's watcher, not started: the test syncs the transcript itself.
+    watcher = sessions_watcher.ClaudeCodeSessionsWatcher()
+    monkeypatch.setattr(sessions_watcher, "get_watcher", lambda: watcher)
+    # No TwiCC backend serves the MCP endpoint here: the CLI would wait for it in vain.
+    monkeypatch.setattr(mcp, "mcp_enabled", lambda: False)
+    # The manager configures the title worker on this test's event loop, as the backend does at start.
+    monkeypatch.setattr(title_publication, "_worker", None)
+    session_id = str(uuid.uuid4())
 
     async def run():
-        agent = ClaudeCodeAgent(
-            str(uuid.uuid4()),
-            "local-test",
-            str(cwd),
-            AgentSettings(permission_mode="default"),
-            AsyncMock(),
-            AsyncMock(),
-            AsyncMock(),
-            ephemeral=True,
+        from twicc.providers import db_writer
+        from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
+
+        manager = ClaudeCodeAgentManager()
+        project = await asyncio.to_thread(Project.objects.create, id=PROJECT_ID, directory=str(cwd))
+        # Seeded the way the watcher creates it from the transcript: the completion journal needs it.
+        await asyncio.to_thread(Session.objects.create, id=session_id, project=project, provider=Provider.CLAUDE_CODE)
+        # The real factory of the manager builds the agent.
+        agent = await manager._create_agent(
+            session_id, PROJECT_ID, str(cwd), resume=False, settings=AgentSettings(permission_mode="default"),
         )
+        assert isinstance(agent, ClaudeCodeAgent)
         agent._reconcile_context = AsyncMock()
         agent._seed_context_baseline = AsyncMock()
         agent._broadcast_stream_event = AsyncMock()
         agent._broadcast_process_tools = AsyncMock()
-        settled = asyncio.Event()
+        loop = asyncio.get_running_loop()
 
-        async def state_change(current):
-            if current.state in (AgentState.USER_TURN, AgentState.DEAD):
-                settled.set()
+        async def wait_for_turn_end(timeout=20.0):
+            """Wait for the physical turn end: a completion candidate, or a dead agent."""
+            deadline = loop.time() + timeout
+            while agent.completion_controller.candidate() is None and agent.state != AgentState.DEAD:
+                assert loop.time() < deadline, (agent.state, agent.error, requests)
+                await asyncio.sleep(0.02)
 
         images = None
         if mode == "image":
@@ -194,33 +230,39 @@ def test_claude_ephemeral_sdk_scenario(tmp_path, monkeypatch, caplog, mode):
                     "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(png).decode()},
                 }
             ]
+        db_writer.start_db_writer()
         try:
-            await agent.start("Run the controlled local scenario.", state_change, resume=False, images=images)
+            await manager._register_and_start(agent, "Run the controlled local scenario.", resume=False, images=images)
+            # The normal start path persisted the process run.
+            assert agent.process_run is not None
             if mode == "approval":
                 while not agent._pending_requests:
-                    assert not settled.is_set(), agent.error or requests
+                    assert agent.state != AgentState.DEAD, agent.error or requests
                     await asyncio.sleep(0.02)
                 request_id = next(iter(agent._pending_requests))
                 assert agent._pending_requests[request_id].tool_name == "Write"
                 assert agent.resolve_pending_request(request_id, PermissionResultAllow())
             if mode == "stop":
                 while not requests:
-                    assert not settled.is_set(), agent.error
+                    assert agent.state != AgentState.DEAD, agent.error
                     await asyncio.sleep(0.02)
                 await agent.interrupt_or_kill("manual")
                 release.set()
                 assert agent.state == AgentState.DEAD
                 assert agent.kill_reason == "manual"
             else:
-                await settled.wait()
+                await wait_for_turn_end()
                 if mode == "error":
                     assert agent.state == AgentState.DEAD
                     assert "LOCAL_CLAUDE_FAILURE_MARKER" in agent.error
-                    assert "LOCAL_CLAUDE_FAILURE_MARKER" not in caplog.text
+                    # The agent logs the provider error.
+                    assert "LOCAL_CLAUDE_FAILURE_MARKER" in caplog.text
                 else:
                     assert agent.error is None
-                    assert agent.ephemeral_final_text == "CLAUDE_CONTROL_FINAL"
-                    assert agent.ephemeral_usage["duration_ms"] is not None
+                    # A normal agent publishes its ending once the watcher has indexed the final
+                    # message: sync the real transcript through the real watcher, as the backend does.
+                    await watch_transcript(watcher, provider_home.claude, session_id)
+                    await assert_ending_confirmed_after_delay(agent)
             if mode == "approval":
                 assert output_path.read_text() == "APPROVED_FILE_MARKER"
             if mode == "image":
@@ -233,15 +275,27 @@ def test_claude_ephemeral_sdk_scenario(tmp_path, monkeypatch, caplog, mode):
                 )
         finally:
             release.set()
-            if agent.state != AgentState.DEAD:
-                await agent.interrupt_or_kill("manual")
-            await agent._shutdown_sdk_client()
-        assert not list(home.rglob("*.jsonl"))
+            try:
+                if agent.state != AgentState.DEAD:
+                    await agent.interrupt_or_kill("manual")
+                await agent._shutdown_sdk_client()
+            finally:
+                await title_publication.close_publications()
+                await db_writer.stop_db_writer()
 
     try:
-        asyncio.run(asyncio.wait_for(run(), 35))
+        asyncio.run(asyncio.wait_for(run(), 45))
     finally:
         release.set()
         server.shutdown()
         server.server_close()
         server_thread.join()
+
+    # A normal agent writes its transcript.
+    transcripts = transcript_paths(provider_home.claude, session_id)
+    assert len(transcripts) == 1, list(tmp_path.rglob("*.jsonl"))
+    if mode in ("image", "approval"):
+        assert b"CLAUDE_CONTROL_FINAL" in transcripts[0].read_bytes()
+    # The completion journal of a normal agent records how the turn closed.
+    outcome = {"image": "normal", "approval": "normal", "stop": "ended", "error": "provider_error"}[mode]
+    assert LogicalTurn.objects.get(session_id=session_id).outcome == outcome

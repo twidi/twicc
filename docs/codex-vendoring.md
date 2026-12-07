@@ -71,12 +71,12 @@ On each Codex update, also run the other real-binary tests with the same opt-in:
 
 ```bash
 TWICC_CODEX_INTEGRATION=1 uv run pytest tests/test_codex_migration_integration.py \
-  tests/test_ephemeral_codex_runtime.py tests/test_codex_goal_steering_integration.py
+  tests/test_codex_agent_runtime_integration.py tests/test_codex_goal_steering_integration.py
 ```
 
-They check the rollout migration, the ephemeral transcript boundary, the approval
-bridge, attachments, native subagent holds, goal follow-ups and the confirmed
-turn completion. They run in temporary homes, without any remote model call.
+They check the rollout migration, the approval bridge, attachments, native
+subagent holds, goal follow-ups and the confirmed turn completion. They run in
+temporary homes, without any remote model call.
 
 ## Local patches
 
