@@ -697,3 +697,22 @@ def test_hot_disable_ends_the_temporary_folder_of_an_agent_that_did_not_die(fres
     (entry,) = temporary_folders.entries()
     assert (entry.path, entry.live) == (folder, False)
     assert os.path.isdir(folder)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_process_stop_at_the_expiry_instant(monkeypatch):
+    """The result expires between two reads of the stop: no ``TypeError``, the run reads as ended."""
+    registry = SimpleNamespace(kill_agent=AsyncMock(return_value=True), hard_kill_agent=AsyncMock(return_value=True))
+    monkeypatch.setattr("twicc.agent.registry.get_agent_manager_registry", lambda: registry)
+    ttl = ephemeral_results.RESULT_TTL_SECONDS
+    # The end, then one value per expiry check: kept at the first read, expired from the second on.
+    moments = [0.0, ttl - 1, ttl + 1]
+    monkeypatch.setattr(ephemeral_results, "_clock", lambda: moments.pop(0) if len(moments) > 1 else moments[0])
+    ephemeral_results.begin("run", provider="codex", project_id="project")
+    ephemeral_results.record("run", "done", "text", None)
+
+    status = run(lambda: execute_drop_payload({"session_id": "run"}, "process:stop"))
+
+    assert status["status"] == "stopped"
+    assert (status["session_id"], status["provider"], status["project_id"]) == ("run", "codex", "project")
+    registry.kill_agent.assert_not_awaited()

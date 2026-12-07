@@ -384,7 +384,8 @@ async def _create_session_from_payload(
             return SessionCreationResult(False, None, None, None, [refusal])
         joined = payload.get("projectless_folder")
         if joined is None:
-            projectless_folder = await asyncio.to_thread(reserve_session_folder)
+            # ORM queries: through ``sync_to_async`` (the caller's thread lane), never the default executor.
+            projectless_folder = await sync_to_async(reserve_session_folder)()
             reserved_folder = True
             temporary_folder = ephemeral
         elif isinstance(joined, str) and temporary_folders.is_temporary(joined):

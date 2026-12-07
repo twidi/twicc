@@ -2192,7 +2192,8 @@ def test_wait_for_replies_with_only_ephemeral_ids(ephemeral_server):
         "waited_seconds": 0.0, "text": "hi",
     }}
     assert ephemeral_server.requests == [{"session_ids": ["e1"], "max_wait": 5.0, "want_text": True}]
-    assert ephemeral_server.timeouts == [15]
+    # Bounded by the time left plus the answer grace, not by the 10 s margin.
+    assert ephemeral_server.timeouts == [10.0 + _wait_reply.EPHEMERAL_ANSWER_GRACE_SECONDS]
 
 
 @pytest.mark.parametrize("entry, expected", [
@@ -2230,7 +2231,7 @@ def test_ephemeral_only_wait_uses_the_slice(ephemeral_server):
     assert block["outcome"] == TIMEOUT
     assert block["line_num"] is None
     assert [request["max_wait"] for request in ephemeral_server.requests] == [5.0, 5.0, 2.0]
-    assert ephemeral_server.timeouts == [15, 15, 12]
+    assert ephemeral_server.timeouts == [left + _wait_reply.EPHEMERAL_ANSWER_GRACE_SECONDS for left in (12.0, 7.0, 2.0)]
 
 
 def test_mixed_wait_fetches_every_two_seconds(project, ephemeral_server):
@@ -2505,3 +2506,44 @@ def test_the_read_timeout_is_shared_by_its_requests(ephemeral_server, fast_loop)
     assert _wait_reply.fetch_ephemeral_states(ids, max_wait=0, want_text=False, timeout_seconds=2.0) is None
     # The first answer used the whole budget: the second request is not sent.
     assert len(ephemeral_server.requests) == 1
+
+
+def stalled_backend(monkeypatch, fast_loop):
+    """A backend that never answers: each request gives up at its own timeout, on the fake clock."""
+    from twicc.cli._drop_request import transport
+    from twicc.cli._drop_request.polling import PollOutcome
+
+    timeouts = []
+
+    def wait(submission, timeout_seconds):
+        timeouts.append(timeout_seconds)
+        fast_loop.sleep(timeout_seconds)
+        return PollOutcome(None, None, True)
+
+    monkeypatch.setattr(transport, "wait", wait)
+    return timeouts
+
+
+def test_a_stalled_backend_does_not_hold_an_ephemeral_wait_past_its_timeout(ephemeral_server, fast_loop, monkeypatch):
+    timeouts = stalled_backend(monkeypatch, fast_loop)
+
+    block = _wait_reply.wait_for_reply("e1", timeout=12.0, want_text=True, ephemeral=True)
+
+    assert block["outcome"] == TIMEOUT
+    assert timeouts == [12.0 + _wait_reply.EPHEMERAL_ANSWER_GRACE_SECONDS]
+    assert fast_loop.monotonic() == 12.0 + _wait_reply.EPHEMERAL_ANSWER_GRACE_SECONDS
+
+
+def test_a_stalled_backend_does_not_hold_a_mixed_wait_past_its_timeout(project, ephemeral_server, fast_loop,
+                                                                        monkeypatch):
+    session = make_session(project)
+    process(session, AgentState.ASSISTANT_TURN.value)
+    timeouts = stalled_backend(monkeypatch, fast_loop)
+
+    result = _wait_reply.wait_for_replies(
+        {session.id: 0}, ephemeral_ids=frozenset({"e1"}), timeout=3.0, want_text=True,
+    )
+
+    assert {sid: block["outcome"] for sid, block in result.items()} == {session.id: TIMEOUT, "e1": TIMEOUT}
+    assert timeouts and all(timeout <= 3.0 + _wait_reply.EPHEMERAL_ANSWER_GRACE_SECONDS for timeout in timeouts)
+    assert fast_loop.monotonic() <= 3.0 + _wait_reply.EPHEMERAL_ANSWER_GRACE_SECONDS + 2 * TICK_SECONDS

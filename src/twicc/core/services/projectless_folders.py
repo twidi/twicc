@@ -149,7 +149,7 @@ def reserve_session_folder() -> str:
     folder exists, when Claude Code already has a project folder for that path
     (a transcript left by an older folder), when TwiCC has a folder row for it,
     or when a session row names it. Cheapest checks first. Runs off the event
-    loop (it reads the disk and the DB).
+    loop, through ``sync_to_async`` (it reads the disk and the DB).
     """
     root = projectless_root()
     projects_dir = claude_projects_dir()

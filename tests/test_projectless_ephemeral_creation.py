@@ -793,3 +793,28 @@ def test_start_that_outlives_its_result_entry_is_stopped(manager):
     manager.kill_agent.assert_awaited_once_with("canonical-id", reason="startup-failed")
     assert ephemeral_results.state(SESSION_ID) is None
     assert ephemeral_results.state("canonical-id") is None
+
+
+def test_folder_reservation_reads_the_db_through_sync_to_async(manager, monkeypatch):
+    """The reservation runs two ORM queries: it runs where ``sync_to_async`` runs, not in the default executor."""
+    from asgiref.sync import sync_to_async
+
+    from twicc.core.services import session_creation
+
+    real_reserve = session_creation.reserve_session_folder
+    threads = []
+
+    def reserve():
+        threads.append(threading.current_thread())
+        return real_reserve()
+
+    monkeypatch.setattr(session_creation, "reserve_session_folder", reserve)
+
+    async def scenario():
+        probe = await sync_to_async(threading.current_thread)()
+        return probe, await create_session_from_payload(ephemeral_payload(), allow_ephemeral=True)
+
+    probe, result = run(scenario)
+
+    assert result.success
+    assert threads == [probe]

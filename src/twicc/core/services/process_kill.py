@@ -66,8 +66,10 @@ async def kill_session_process_from_payload(payload: dict) -> UpdateSessionResul
         ])
 
     force = bool(payload.get("force"))
-    if ephemeral_results.state(session_id) is not None:
-        return await _stop_agent_created_run(session_id, force=force)
+    # Read once: each read can expire the entry (a second read could miss it).
+    run_info = ephemeral_results.run_info(session_id)
+    if run_info is not None:
+        return await _stop_agent_created_run(session_id, run_info, force=force)
 
     session, project, provider, error = await _lookup_session_for_update(session_id)
     if error is not None:
@@ -94,13 +96,17 @@ async def kill_session_process_from_payload(payload: dict) -> UpdateSessionResul
     )
 
 
-async def _stop_agent_created_run(session_id: str, *, force: bool) -> UpdateSessionResult:
+async def _stop_agent_created_run(
+    session_id: str, run_info: tuple[str, str], *, force: bool,
+) -> UpdateSessionResult:
     """Stop a live agent-created ephemeral run; an ended one has nothing to stop.
 
-    The agent lives under its canonical id (a Codex run gets it after the
-    start): each id of the run is tried until one kill is issued.
+    ``run_info`` is the ``(provider, project_id)`` the caller read. The agent
+    lives under its canonical id (a Codex run gets it after the start): each
+    id of the run is tried until one kill is issued. A run that expires
+    meanwhile reads as ended.
     """
-    provider, project_id = ephemeral_results.run_info(session_id)
+    provider, project_id = run_info
     killed = False
     live = ephemeral_results.state(session_id) == "live"
     if live:

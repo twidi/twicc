@@ -73,6 +73,12 @@ AGENT_FLUSH_SECONDS = 5.0
 # ephemeral waiters at most once per this many seconds, with no backend wait:
 # one ``ephemeral:wait`` request per poll tick would be one drop file per tick.
 EPHEMERAL_MIXED_POLL_SECONDS = 2.0
+# How long past the time left an ``ephemeral:wait`` request of the loop is
+# awaited: the time the backend takes to see the request and write its answer.
+# A stalled backend holds the wait at most this long past its ``--wait-timeout``.
+# Shorter, the last request of a wait would give up before a healthy backend
+# answers it, and leave its status file behind until the next backend start.
+EPHEMERAL_ANSWER_GRACE_SECONDS = 2.0
 
 REPLIED = "replied"                # a final assistant message landed past the cursor
 PROVIDER_ERROR = "provider_error"  # the turn stopped on an error: a provider refusal or an agent crash
@@ -813,10 +819,10 @@ def fetch_ephemeral_states(
     failed (a backend that does not know the kind), or no answer in time.
 
     One request takes at most ``MAX_SESSION_IDS`` (100) ids: more ids take more
-    requests, and only the first one waits. ``timeout_seconds`` bounds the
-    whole read, all its requests together: a request that has no time left is
-    not sent, and the read gives ``None``. Without it, each answer is awaited
-    ``max_wait`` plus 10 s.
+    requests, and only the first one waits. Each answer is awaited at most its
+    ``max_wait`` plus 10 s. ``timeout_seconds`` also bounds the whole read, all
+    its requests together: a request that has no time left is not sent, and
+    the read gives ``None``.
     Design: docs/plans/2026-12-06-projectless-ephemeral-sessions-design.md §4.4.
     """
     import math
@@ -831,9 +837,10 @@ def fetch_ephemeral_states(
         chunk_wait = max_wait if start == 0 else 0
         request_timeout = math.ceil(chunk_wait) + 10
         if deadline is not None:
-            request_timeout = deadline - time.monotonic()
-            if request_timeout <= 0:
+            left = deadline - time.monotonic()
+            if left <= 0:
                 return None
+            request_timeout = min(request_timeout, left)
         submission = transport.submit(
             {"session_ids": session_ids[start:start + MAX_SESSION_IDS], "max_wait": chunk_wait,
              "want_text": want_text},
@@ -1031,16 +1038,21 @@ def wait_for_replies(
 
         if ephemeral:
             now = time.monotonic()
+            # A stalled backend must not hold the wait past its own deadline.
+            request_budget = max(0.0, deadline - now) + EPHEMERAL_ANSWER_GRACE_SECONDS
             states = None
             fetch = True
             if not waiting:
                 # The request holds the backend up to 5 s: it is the sleep of this tick.
                 states = fetch_ephemeral_states(
                     list(ephemeral), max_wait=min(5.0, max(0.0, deadline - now)), want_text=want_text,
+                    timeout_seconds=request_budget,
                 )
             elif now - last_fetch >= EPHEMERAL_MIXED_POLL_SECONDS:
                 last_fetch = now
-                states = fetch_ephemeral_states(list(ephemeral), max_wait=0, want_text=want_text)
+                states = fetch_ephemeral_states(
+                    list(ephemeral), max_wait=0, want_text=want_text, timeout_seconds=request_budget,
+                )
             else:
                 fetch = False
             if fetch and (states is None or any(
@@ -1051,6 +1063,9 @@ def wait_for_replies(
                 # A restarted backend has lost the results, and answers
                 # "unknown": that is not an ending of the run.
                 return gone()
+            if fetch and states is None and time.monotonic() >= deadline:
+                # The request ran out of the wait's own time: that is the wait's timeout.
+                return cut_short(TIMEOUT)
             if fetch and states is None:
                 for session_id, waiter in ephemeral.items():
                     results[session_id] = waiter.build(WAIT_FAILED) | {"error": "ephemeral:wait failed"}
