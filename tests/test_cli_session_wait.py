@@ -258,6 +258,20 @@ def test_an_unknown_session_is_refused(db, capsysbinary, monkeypatch):
     assert asked == [["nope"]]
 
 
+def test_an_invalid_cursor_combination_is_refused_for_any_id(db, capsysbinary, monkeypatch):
+    """The cursor check runs first: an unknown id gets the same refusal, and nothing is sent."""
+    submitted = []
+    monkeypatch.setattr("twicc.cli._drop_request.transport.submit",
+                        lambda payload, *, kind: submitted.append(kind))
+
+    with pytest.raises(typer.Exit) as exc:
+        cli_session.wait_reply("no-such-session", timeout=1.0, after_turn_id="x")
+
+    assert exc.value.exit_code == 1
+    assert "--after-turn-id requires --from-line" in capsysbinary.readouterr().err.decode()
+    assert submitted == []
+
+
 # ---------------------------------------------------------------------------
 # The command line
 # ---------------------------------------------------------------------------

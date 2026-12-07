@@ -255,6 +255,45 @@ def test_mcp_caller_with_reserved_id_joins(mcp_caller, folder):
     _assert_projectless(_payload(mcp_caller), folder)
 
 
+def test_mcp_external_caller_with_reserved_id_is_new_folder(transactional_db, fake_transport, monkeypatch):
+    from twicc.core.models import McpConnection, McpOAuthClient
+    from twicc.mcp.identity import ExternalCaller, external_caller
+
+    # The audit row of an external call goes through the DB writer: no background worker here.
+    monkeypatch.setattr("twicc.providers.db_writer._db_write_lock", asyncio.Lock())
+    monkeypatch.setattr("twicc.providers.db_writer._db_writer_stop_event", asyncio.Event())
+    Project.objects.create(id=PROJECTLESS_PROJECT_ID)
+    client = McpOAuthClient.objects.create(id="client")
+    connection = McpConnection.objects.create(id="connection", client=client, resource="https://mcp.example/mcp")
+    token = external_caller.set(ExternalCaller(connection.id, "Test owner"))
+    try:
+        result = asyncio.run(mcp_server.dispatch_tool(
+            "create_session", {"prompt": "hi", "project": "projectless"}, session_id=None,
+        ))
+    finally:
+        external_caller.reset(token)
+    assert result["exit_code"] == 0, result
+    _assert_projectless(_payload(fake_transport), None)
+
+
+def test_mcp_normal_caller_with_reserved_id_is_new_folder(transactional_db, fake_transport, ordinary_dir):
+    from twicc.paths import path_to_project_id
+
+    Project.objects.create(id=PROJECTLESS_PROJECT_ID)
+    project = Project.objects.create(id=path_to_project_id(ordinary_dir), directory=ordinary_dir)
+    Session.objects.create(
+        id="normal-caller", project=project, provider="claude_code", file_path="normal-caller.jsonl",
+        type=SessionType.SESSION,
+    )
+    result = asyncio.run(mcp_server.dispatch_tool(
+        "create_session", {"prompt": "hi", "project": "projectless"}, session_id="normal-caller",
+    ))
+    assert result["exit_code"] == 0, result
+    payload = _payload(fake_transport)
+    _assert_projectless(payload, None)
+    assert payload["spawned_by_session_id"] == "normal-caller"
+
+
 # --- project arguments ---------------------------------------------------------
 
 

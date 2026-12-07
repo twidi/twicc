@@ -272,6 +272,21 @@ def test_reserve_skips_existing_folder(monkeypatch):
     assert folders.reserve_session_folder() == f"{projectless_root()}/secnd2"
 
 
+def test_reserve_skips_rows_sessions_and_disk_names(monkeypatch):
+    """A name named by a folder row or a session row is taken even with no folder on disk."""
+    draw_names(monkeypatch, "aaaaaa", "bbbbbb", "cccccc", "dddddd")
+    root = projectless_root()
+    project = ensure_projectless_project_sync()
+    ProjectlessFolder.objects.create(path=f"{root}/aaaaaa", trusted=False)
+    Session.objects.create(id="s1", project=project, provider=Provider.CODEX, file_path="1.jsonl",
+                           projectless_folder=f"{root}/bbbbbb")
+    make_folder("cccccc")
+
+    assert not os.path.exists(f"{root}/aaaaaa")
+    assert not os.path.exists(f"{root}/bbbbbb")
+    assert folders.reserve_session_folder() == f"{root}/dddddd"
+
+
 @pytest.mark.django_db
 def test_first_sight_broadcasts(broadcasts, django_capture_on_commit_callbacks):
     path = f"{projectless_root()}/abc123"

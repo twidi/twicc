@@ -378,6 +378,10 @@ class TestSafeDefaultsNewMethods:
     def test_request_user_input_default(self, handler):
         assert handler._safe_default_for("toolRequestUserInput") == {"answers": {}}
 
+    def test_plan_implementation_default_stays_in_plan_mode(self, handler):
+        # A validation failure is not a "go implement".
+        assert handler._safe_default_for("planImplementation") == {"decision": "stay"}
+
 
 class TestTheToolNameGate:
     """`tool_name` must be a string, and every real one must still get through.

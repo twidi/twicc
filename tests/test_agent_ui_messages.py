@@ -108,17 +108,22 @@ def test_ephemeral_guards_keep_english_and_stable_codes_with_descriptors():
         assert str(failure.value) == "Ephemeral sessions cannot receive another message."
         assert failure.value.code == "ephemeral_readonly"
         assert failure.value.ui_message == ui_message("backend.agent.ephemeralReadOnly")
-        ephemeral.reserve("ui-test-normal", "codex", "p", ephemeral=False)
+    finally:
+        admission = ephemeral._known.get("ui-test-ephemeral") or ephemeral._claims.get("ui-test-ephemeral")
+        if admission is not None:
+            ephemeral.release(admission)
+
+
+def test_creation_claim_refusal_keeps_english_and_code():
+    admission = ephemeral.reserve("ui-test-normal", "codex", "p", ephemeral=False)
+    try:
         with pytest.raises(SendDeliveryError) as failure:
             ephemeral.check_readonly("ui-test-normal", creation=True)
         assert str(failure.value) == "A session already owns this creation id."
         assert failure.value.code == "agent_starting"
         assert failure.value.ui_message == ui_message("backend.agent.creationIdOwned")
     finally:
-        for key in ("ui-test-ephemeral", "ui-test-normal"):
-            admission = ephemeral._known.get(key) or ephemeral._claims.get(key)
-            if admission is not None:
-                ephemeral.release(admission)
+        ephemeral.release(admission)
 
 
 def test_failed_ephemeral_admission_broadcast_keeps_english_error():

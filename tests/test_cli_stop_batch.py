@@ -216,3 +216,21 @@ def test_a_found_session_is_submitted_once(project, server):
 
     assert entry["status"] == "stopped"
     assert server.submitted == ["found"]
+
+
+def test_session_stop_on_a_found_session_submits_once(project, server, monkeypatch):
+    """``session <id> stop`` (the single-session command) sends one ``process:stop`` for a known session."""
+    from typer.testing import CliRunner
+
+    from twicc.cli import app
+
+    monkeypatch.setattr("twicc.cli._drop_request.transport.ensure_server_available", lambda: None)
+    monkeypatch.setattr("twicc.cli._drop_request.transport.wait", lambda sub, timeout_seconds: sub.poll())
+    make_session(project, "found")
+    server.stopped.add("found")
+
+    result = CliRunner().invoke(app, ["session", "found", "stop"])
+
+    assert result.exit_code == 0, result.output
+    assert server.submitted == ["found"]
+    assert server.cleanups == 1

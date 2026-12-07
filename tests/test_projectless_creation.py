@@ -241,6 +241,33 @@ def test_refused_creation_leaves_nothing(manager):
     assert_nothing_created(manager)
 
 
+def test_folder_reservation_reads_the_db_through_sync_to_async(manager, monkeypatch):
+    """The reservation runs ORM queries: it runs where ``sync_to_async`` runs, not on the event loop."""
+    import threading
+
+    from asgiref.sync import sync_to_async
+
+    from twicc.core.services import session_creation
+
+    real_reserve = session_creation.reserve_session_folder
+    threads = []
+
+    def reserve():
+        threads.append(threading.current_thread())
+        return real_reserve()
+
+    monkeypatch.setattr(session_creation, "reserve_session_folder", reserve)
+
+    async def scenario():
+        probe = await sync_to_async(threading.current_thread)()
+        return probe, await create_session_from_payload(payload())
+
+    probe, result = run(scenario)
+
+    assert result.success, result.errors
+    assert threads == [probe]
+
+
 @pytest.mark.parametrize("inside", [False, True])
 def test_directory_hint_inside_root_refused(manager, inside):
     directory = os.path.join(projectless_root(), "x") if inside else projectless_root()
