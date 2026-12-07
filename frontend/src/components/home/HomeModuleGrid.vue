@@ -295,6 +295,15 @@ watch(() => props.editing, (editing) => {
     width: 100%;
 }
 
+/* Every card of the home's modules (project and workspace tiles, statistics cards) takes the colours of the block
+   cards (styles/surfaces.css: the Orchestration cards, the Timeline's session blocks), in light and dark. A rule on
+   the host beats wa-card's own :host colours; :where keeps it weak, so a card's own border (a hover glow, an
+   accent) still wins. */
+.home-module-grid :deep(:where(wa-card)) {
+    background-color: var(--block-card-bg);
+    border-color: var(--block-card-border);
+}
+
 .home-module,
 .home-module-placeholder {
     position: absolute;

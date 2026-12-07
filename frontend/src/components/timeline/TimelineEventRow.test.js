@@ -635,15 +635,15 @@ test('a session row is a part of its block card: the head opens it, the last row
     assert.equal(byClass(card, 'timeline-event-line').length, 1)
 })
 
-test('the block card CSS: the look of an outlined wa-card, drawn in parts across the rows, without a state border', () => {
+test('the block card CSS: the block-card colours, the border and radius of an outlined wa-card, drawn in parts across the rows, without a state border', () => {
     const row = readFileSync(new URL('./TimelineEventRow.vue', import.meta.url), 'utf8')
     const style = row.slice(row.indexOf('<style'))
-    // The tokens of an outlined wa-card (the home's cards): its surface, its panel border and radius. The surface is
-    // the opaque one: inside a tab panel (.panel-card) the surface token is transparent.
+    // The colours of the block cards (the Orchestration cards, the home's cards); the panel border width, style and
+    // radius of an outlined wa-card.
     assert.equal(declarationsOf(style, '.timeline-row').get('--timeline-card-border'),
-        'var(--wa-panel-border-width) var(--wa-panel-border-style) var(--wa-color-surface-border)')
+        'var(--wa-panel-border-width) var(--wa-panel-border-style) var(--block-card-border)')
     const card = declarationsOf(style, '.timeline-row--block .timeline-row-card')
-    assert.equal(card.get('background'), 'var(--surface-solid)')
+    assert.equal(card.get('background'), 'var(--block-card-bg)')
     assert.equal(card.get('border-inline'), 'var(--timeline-card-border)')
     assert.equal(card.get('padding-inline'), 'var(--timeline-card-padding)')
     const head = declarationsOf(style, '.timeline-row--head .timeline-row-card')
@@ -668,7 +668,7 @@ test('the block card CSS: the look of an outlined wa-card, drawn in parts across
     assert.equal(declarationsOf(style, '.timeline-row--instance .timeline-row-card').get('padding-inline'), 'calc(var(--timeline-card-padding) + var(--wa-panel-border-width))')
 })
 
-test('the block-card look of the Orchestration cards is declared once', () => {
+test('the block-card colours are declared once and the Orchestration cards and the home cards read them', () => {
     const surfaces = readFileSync(new URL('../../styles/surfaces.css', import.meta.url), 'utf8')
     const dark = surfaces.slice(surfaces.indexOf('.wa-dark {'))
     const light = surfaces.slice(0, surfaces.indexOf('.wa-dark {'))
@@ -679,6 +679,10 @@ test('the block-card look of the Orchestration cards is declared once', () => {
     const orchestration = readFileSync(new URL('../orchestration/OrchestrationPanel.vue', import.meta.url), 'utf8')
     assert.match(orchestration, /--orch-card-bg: var\(--block-card-bg\);\s*--orch-card-border: var\(--block-card-border\);\s*--orch-card-shadow: var\(--block-card-shadow\);/)
     assert.ok(!orchestration.includes('.wa-dark .orchestration-panel'), 'no second definition of the look')
+    const grid = readFileSync(new URL('../home/HomeModuleGrid.vue', import.meta.url), 'utf8')
+    const homeCards = declarationsOf(grid.slice(grid.indexOf('<style')), '.home-module-grid :deep(:where(wa-card))')
+    assert.equal(homeCards.get('background-color'), 'var(--block-card-bg)')
+    assert.equal(homeCards.get('border-color'), 'var(--block-card-border)')
 })
 
 test('a rename: the two titles are values of their own, the arrow an icon with a hidden text, the source tag at the end of the wording', async (t) => {

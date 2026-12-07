@@ -12,8 +12,8 @@ const { t } = useI18n()
 // under the start of the title. The time is a fixed right column; long text wraps in its own column.
 // The header shows current archived, muted and pinned state. Event lines keep their historical meaning.
 //
-// A session block is a card with the look of the home's cards (an outlined wa-card: its surface, border and radius
-// tokens), without their shadow. The scroller renders one item per event row, so each
+// A session block is a card with the colours of the block cards (styles/surfaces.css: the Orchestration cards, the
+// home's cards) and the border width and radius of an outlined wa-card, without a shadow. The scroller renders one item per event row, so each
 // row draws its part of the card: the head row its top, every row its sides, the last row its bottom. The gap
 // between two blocks is split, outside the card: half above the head row, half below the last row. An instance
 // row is no card: it is a plain line between the blocks. A project row (a project, no session: a peer message row) is
@@ -247,9 +247,9 @@ function toggleSession() {
     /* The indent of the event lines under the title: less than the title's own (provider icon + gap), so the icons of
        the events sit closer to the card edge. */
     --timeline-event-indent: 1rem;
-    /* The block card: its distance to the panel edges, its inner padding, the gap between two blocks. Its border is
-       the one of an outlined wa-card (the home's cards). */
-    --timeline-card-border: var(--wa-panel-border-width) var(--wa-panel-border-style) var(--wa-color-surface-border);
+    /* The block card: its distance to the panel edges, its inner padding, the gap between two blocks. Its border:
+       the width and style of an outlined wa-card, the colour of the block cards. */
+    --timeline-card-border: var(--wa-panel-border-width) var(--wa-panel-border-style) var(--block-card-border);
     --timeline-card-inset: var(--wa-space-m);
     --timeline-card-padding: var(--wa-space-s);
     --timeline-block-gap: var(--wa-space-m);
@@ -267,13 +267,12 @@ function toggleSession() {
     padding-block-end: calc(var(--timeline-block-gap) / 2);
 }
 
-/* The sides of the card, on every row of the block: the background, border and radius of an outlined wa-card (the
-   home's project, workspace and statistics cards). The background is the opaque page surface (--surface-solid): in
-   the tab panels the surface token itself is transparent (.panel-card). Its shadow is left out: a shadow drawn row
-   by row would show a seam at every row boundary. */
+/* The sides of the card, on every row of the block: the colours of the block cards (the Orchestration cards, the
+   home's cards), the border width and radius of an outlined wa-card. No shadow: a shadow drawn row by row would show
+   a seam at every row boundary. */
 .timeline-row--block .timeline-row-card {
     padding-inline: var(--timeline-card-padding);
-    background: var(--surface-solid);
+    background: var(--block-card-bg);
     border-inline: var(--timeline-card-border);
 }
 

@@ -625,7 +625,8 @@ onUnmounted(() => {
     height: 100%;
     min-height: 0;
     /* One card look for the node cards (.ocard) and the summary tiles (.osum-tile): the block cards of
-       styles/surfaces.css (light and dark), shared with the bands of session events in the chat. */
+       styles/surfaces.css (light and dark), shared with the Timeline's session blocks, the bands of session events
+       in the chat and the home's cards. */
     --orch-card-bg: var(--block-card-bg);
     --orch-card-border: var(--block-card-border);
     --orch-card-shadow: var(--block-card-shadow);
