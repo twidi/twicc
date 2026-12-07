@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { computed, nextTick, provide, ref, shallowRef, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useNewSessionCreation } from '../composables/useNewSessionCreation'
@@ -8,6 +8,9 @@ import { usePeersStore } from '../stores/peers'
 import { usePeerSystemConfigured } from '../composables/usePeerSystemConfigured'
 import { useCommandRegistry } from '../composables/useCommandRegistry'
 import { useStartupPolling } from '../composables/useStartupPolling'
+import { useComposerDrop } from '../composables/useComposerDrop.js'
+import { HOME_COMPOSER_DROP_TARGET } from '../utils/homeComposer.js'
+import ComposerDropOverlay from '../components/message/ComposerDropOverlay.vue'
 import { provideHomeCardCascade } from '../composables/useHomeCardCascade'
 import { useHomesStore } from '../stores/homes'
 import { getHomeModuleType, HOME_MODULE_TYPES, homeModuleLabelKey } from '../homes/moduleRegistry.js'
@@ -82,6 +85,17 @@ const shownModules = computed(() => (currentHome.value?.modules || []).filter((m
 
 const editing = ref(false)
 const nameDialogRef = ref(null)
+
+// Files and text dropped anywhere on the home go to the composer module, when
+// the home shows one (it registers itself here), as on a chat. Not while the
+// modules are being edited.
+const composerDropTarget = shallowRef(null)
+provide(HOME_COMPOSER_DROP_TARGET, composerDropTarget)
+const { dragOverType, onDragEnter, onDragLeave, onDragOver, onDrop } = useComposerDrop({
+    sessionId: () => composerDropTarget.value?.sessionId(),
+    insertText: text => composerDropTarget.value?.insertText(text),
+    enabled: () => !!composerDropTarget.value?.sessionId() && !editing.value,
+})
 
 // Edit the shown home. An official home is read-only: the user edits a copy.
 function startEditing() {
@@ -183,7 +197,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="home-page">
+    <div
+        class="home-page"
+        @dragenter="onDragEnter"
+        @dragleave="onDragLeave"
+        @dragover="onDragOver"
+        @drop="onDrop"
+    >
+        <ComposerDropOverlay v-if="dragOverType" :kind="dragOverType" fixed />
         <SidebarRail
             class="home-rail"
             mode="home"

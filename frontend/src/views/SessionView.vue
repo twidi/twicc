@@ -11,14 +11,14 @@ import { useSettingsStore } from '../stores/settings'
 import { useHelpStore } from '../stores/help'
 import { getProviderHelpers } from '../providers'
 import { useCommandRegistry } from '../composables/useCommandRegistry'
-import { requestTitleSuggestion, notifySessionViewed, forceNotifySessionViewed, markSessionReadState, cancelSessionViewedThrottle } from '../composables/useWebSocket'
+import { notifySessionViewed, forceNotifySessionViewed, markSessionReadState, cancelSessionViewedThrottle } from '../composables/useWebSocket'
 import { stopSessionProcess, hardKillSessionProcess } from '../composables/useStopSessionProcess'
 import { useDragHover } from '../composables/useDragHover'
 import { useSessionLayout } from '../composables/useSessionLayout'
 import { PROCESS_STATE } from '../constants'
 import SessionHeader from '../components/session/detail/SessionHeader.vue'
 import { isLaunchedEphemeral } from '../utils/ephemeralSessions.js'
-import { shouldRequestAutomaticTitle } from '../utils/sessionTitle.js'
+import { handleDraftNeedsTitle, takeRenameDialogRequest } from '../composables/draftTitleRequest.js'
 import SessionItemsList from '../components/session/detail/SessionItemsList.vue'
 import SessionContent from '../components/session/detail/SessionContent.vue'
 import FilesPanel from '../components/files/FilesPanel.vue'
@@ -1788,29 +1788,14 @@ watch(activeTabId, (newTabId) => {
  * suggestion. The backend titles real sessions. Otherwise, open the dialog.
  */
 function handleNeedsTitle() {
-    if (settingsStore.isTitleAutoApply && settingsStore.isTitleGenerationEnabled) {
-        if (!shouldRequestAutomaticTitle(session.value, {
-            titleAutoApply: settingsStore.isTitleAutoApply,
-            titleGenerationEnabled: settingsStore.isTitleGenerationEnabled,
-        })) return
-
-        const sid = sessionId.value
-        const pid = projectId.value
-        const prompt = store.getDraftMessage(sid)?.message?.trim()
-        if (!prompt) return
-
-        // Register before the WS request so the global watcher observes a
-        // reply that arrives in the same tick. The title remains local.
-        store.registerPendingTitleAutoApply(sid, pid)
-        // A request that never left the browser (WS down, unknown provider)
-        // gets no reply, so the intent would wait forever: drop it right away.
-        if (!requestTitleSuggestion(sid, prompt, settingsStore.getTitleSystemPrompt)) {
-            store.clearPendingTitleAutoApply(sid)
-        }
-    } else {
-        sessionHeaderRef.value?.openRenameDialog({ showHint: true })
-    }
+    handleDraftNeedsTitle(sessionId.value, projectId.value, () => sessionHeaderRef.value?.openRenameDialog({ showHint: true }))
 }
+
+// The home composer module sent this session, then navigated here: open the
+// rename dialog it asked for, once the header is mounted.
+watch([sessionId, sessionHeaderRef], ([id, header]) => {
+    if (id && header && takeRenameDialogRequest(id)) header.openRenameDialog({ showHint: true })
+}, { immediate: true })
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Command palette: contextual session commands

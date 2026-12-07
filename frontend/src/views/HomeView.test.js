@@ -35,6 +35,8 @@ function setup(storeState = {}, homesState = {}) {
     const bindings = Object.fromEntries(Object.keys(script.bindings).map(name => [name, {}]))
     Object.assign(bindings, {
         computed, ref, nextTick, watch() {},
+        shallowRef: ref, provide() {}, HOME_COMPOSER_DROP_TARGET: Symbol('drop'),
+        useComposerDrop: () => ({ dragOverType: ref(null), onDragEnter() {}, onDragLeave() {}, onDragOver() {}, onDrop() {} }),
         useI18n: () => ({ t: key => key }),
         useHomesStore: () => homes,
         getHomeModuleType: type => (['projects', 'timeline'].includes(type) ? { type } : null),

@@ -1320,8 +1320,11 @@ test('entry points: every file is accepted, the paperclip always shows, screensh
     const popover = readSource('../components/message/AgentSettingsPopover.vue')
     assert.doesNotMatch(popover, /removeNonImageAttachments|getAttachmentSupport|nonImageAttachments/)
 
-    const list = readSource('../components/session/detail/SessionItemsList.vue')
-    assert.match(list, /store\.addAttachment\(props\.sessionId, file\)/)
+    // The chat and the home composer share one drop handler.
+    assert.match(readSource('../composables/useComposerDrop.js'), /store\.addAttachment\(sessionId\(\), file\)/)
+    for (const path of ['../components/session/detail/SessionItemsList.vue', '../views/HomeView.vue']) {
+        assert.match(readSource(path), /useComposerDrop\(\{/)
+    }
     assert.match(readSource('../components/browser/BrowserPane.vue'), /store\.addAttachment\(props\.sessionId, file, options\)/)
     assert.match(readSource('../components/files/FilePane.vue'), /dataStore\.addAttachment\(sessionId, file, options\)/)
 

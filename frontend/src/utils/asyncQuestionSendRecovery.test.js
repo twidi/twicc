@@ -327,7 +327,7 @@ it('production composer sends answer-only after a staged hybrid change and keeps
     const source = readFileSync(new URL('../components/message/MessageInput.vue', import.meta.url), 'utf8')
     const start = source.indexOf('async function handleSend()')
     const end = source.indexOf('\n/**', start)
-    const frames = [], forgotten = [], records = [record('original')]
+    const frames = [], forgotten = [], records = [record('original')], emitted = []
     const ref = value => ({ value })
     const messageText = ref('')
     const store = {
@@ -364,6 +364,7 @@ it('production composer sends answer-only after a staged hybrid change and keeps
         isContextMaxForced: ref(false), attachmentCount: ref(1), settings: { providerStore: ref({ defaultModel: 'model' }) },
         generateUUID: () => 'fresh', ...attachmentDeps(records),
         sendWsMessage: payload => { frames.push(payload); return true }, textareaRef: ref(null),
+        emit: (...args) => emitted.push(args),
         toast: { error: message => assert.fail(message), warning: message => assert.fail(message) },
     }
     for (const setting of ['Model', 'PermissionMode', 'Effort', 'Thinking', 'ClaudeInChrome', 'FastMode', 'ContextMax']) {
@@ -376,6 +377,7 @@ it('production composer sends answer-only after a staged hybrid change and keeps
     assert.equal(frames[0].switch_to_hybrid, true)
     assert.equal(messageText.value, 'New typing')
     assert.deepEqual(forgotten, [['original']], 'Only the sent record is forgotten; the attachment added meanwhile stays')
+    assert.deepEqual(emitted, [['sent', { sessionId: 's', projectId: 'p' }]])
 })
 
 it('a failed question dispatch keeps the attachment records and releases nothing', async () => {
@@ -398,6 +400,7 @@ it('a failed question dispatch keeps the attachment records and releases nothing
         isContextMaxForced: ref(false), attachmentCount: ref(1), settings: { providerStore: ref({ defaultModel: 'model' }) },
         generateUUID: () => 'fresh', ...attachmentDeps([record('kept')]),
         sendWsMessage: () => assert.fail('A question send uses the staged action'), textareaRef: ref(null),
+        emit: () => assert.fail('A failed send emits nothing'),
         toast: { error: message => assert.fail(message), warning: message => assert.fail(message) },
     }
     for (const setting of ['Model', 'PermissionMode', 'Effort', 'Thinking', 'ClaudeInChrome', 'FastMode', 'ContextMax']) {
@@ -483,6 +486,7 @@ function delayedComposer({ sendWsMessage, ...overrides } = {}) {
         isContextMaxForced: ref(false), attachmentCount: ref(1), settings: { providerStore: ref({ defaultModel: 'model' }) },
         generateUUID: () => 'prepared', ...attachmentDeps(records),
         sendWsMessage: sendWsMessage || (() => assert.fail('Question sends use the staged action')), textareaRef: ref(null),
+        emit() {},
         toast: { error: message => errors.push(message), warning: message => assert.fail(message) },
     }
     const widget = readFileSync(new URL('../components/message/AsyncQuestions.vue', import.meta.url), 'utf8')

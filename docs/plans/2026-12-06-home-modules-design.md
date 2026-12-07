@@ -86,7 +86,7 @@ shows the default home. The home menu has "Make it the default home".
 | Id | Width | Modules |
 | --- | --- | --- |
 | `classic` (default) | narrow | projectless, workspaces, projects (all full width). Same page as before this change. |
-| `overview` | wide | projectless (full), projects (2), timeline (1), workspaces (2), statistics (full). |
+| `overview` | wide | composer (full), projectless (full), projects (2), timeline (1), workspaces (2), statistics (full). |
 
 Official ids never start with `custom-`. Custom ids always do. A future official
 home cannot collide with a home a user already created.
@@ -95,6 +95,7 @@ home cannot collide with a home a user already created.
 
 | Type | Component | Default span |
 | --- | --- | --- |
+| `composer` | `ComposerModule` (the chat's `MessageInput`, see below) | full |
 | `projectless` | `ProjectlessHomeSection` | full |
 | `workspaces` | `WorkspaceList` | full |
 | `projects` | `ProjectList` | full |
@@ -113,6 +114,44 @@ home cannot collide with a home a user already created.
 4. Optionally add it to an official home.
 
 `homeConfig.test.js` checks the catalog keys and the official homes.
+
+### Composer module
+
+The chat's composer (`MessageInput`, whole: snippets, agent settings,
+attachments) with a project selector (`ProjectTargetSelect`, the selector of
+every new-session flow). A later change of the composer applies to both places.
+The module has no title. One card, with the look of the home's cards
+(block-card colours, panel border and radius), holds the project selector, the
+"Drafts" menu at its right, and the composer. The card is at most 50rem wide,
+centered in the module.
+
+The module shows one draft, its slot:
+
+- Empty slot: a virtual draft (`createDraftSession(…, { virtual: true })`). It
+  lives in the store only: never stored in IndexedDB, out of the session lists
+  (`virtual` is skipped like `hidden`). It starts in the most active project,
+  read when the slot empties. Choosing another project replaces it.
+- From its first character or attachment, `materializeDraft` makes it a real
+  draft: stored and listed like any draft. Choosing another project moves it
+  (`moveDraftToProject`): text, title and attachments stay (staged uploads do
+  not depend on the project); provider, agent settings, hybrid flag and layout
+  are resolved again.
+- Send opens the session (`projects-session`). Cancel deletes the draft without
+  leaving the home (`stay-on-cancel`). "Keep as draft" (`keep-draft-action`)
+  leaves it among the drafts. Each empties the slot, as a draft sent or deleted
+  elsewhere.
+- The "Drafts" menu lists every draft, most recent first. A picked draft shows
+  in the slot; the previous one stays a draft. The count reads the root-session
+  index; the entries are built only while the menu is open.
+- The slot's draft id survives a reload (`localStorage`, per browser like the
+  drafts).
+- A draft sent without a title: `handleDraftNeedsTitle`
+  (`composables/draftTitleRequest.js`, shared with the session page). Manual
+  titles: the session page opens the rename dialog once shown
+  (`requestRenameDialog`).
+- Files and text dropped anywhere on the home go to this composer, with the
+  chat's handling (`useComposerDrop`, `ComposerDropOverlay`). Not in edit mode.
+  The home has no sidebar, so a session dragged as a link cannot reach it.
 
 ## Grid
 

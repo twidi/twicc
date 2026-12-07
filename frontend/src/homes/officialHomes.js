@@ -38,6 +38,7 @@ export const OFFICIAL_HOMES = [
         nameKey: 'home.official.overview',
         width: 'wide',
         modules: [
+            { key: 'composer', type: 'composer', span: FULL_SPAN },
             { key: 'projectless', type: 'projectless', span: FULL_SPAN },
             { key: 'projects', type: 'projects', span: 2 },
             { key: 'timeline', type: 'timeline', span: 1 },

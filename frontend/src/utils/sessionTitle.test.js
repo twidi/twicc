@@ -48,21 +48,24 @@ test('builds a trimmed title PATCH without filtering unchanged text', () => {
     assert.deepEqual(title.buildSessionTitlePatch?.('Current'), { title: 'Current' })
 })
 
+const draftTitle = read('../composables/draftTitleRequest.js')
+
 function runNeedsTitle(session, settings = enabled, sent = true) {
     const calls = []
-    const code = view.slice(view.indexOf('function handleNeedsTitle()'), view.indexOf('// ═', view.indexOf('function handleNeedsTitle()')))
-    new Function('session', 'sessionId', 'projectId', 'settingsStore', 'store', 'sessionHeaderRef',
-        'requestTitleSuggestion', 'shouldRequestAutomaticTitle', `${code}; handleNeedsTitle()`)(
-        { value: session }, { value: 's' }, { value: 'p' },
-        { isTitleAutoApply: settings.titleAutoApply, isTitleGenerationEnabled: settings.titleGenerationEnabled, getTitleSystemPrompt: 'Summarize {text}' },
-        {
+    const start = draftTitle.indexOf('export function handleDraftNeedsTitle(')
+    const code = draftTitle.slice(start, draftTitle.indexOf('\n// ', start)).replace('export function', 'function')
+    new Function('useDataStore', 'useSettingsStore', 'requestTitleSuggestion', 'shouldRequestAutomaticTitle', 'openDialog',
+        `${code}; handleDraftNeedsTitle('s', 'p', () => openDialog({ showHint: true }))`)(
+        () => ({
+            getSession: () => session,
             getDraftMessage: () => ({ message: '  Prompt  ' }),
             registerPendingTitleAutoApply: (...args) => calls.push(['register', ...args]),
             clearPendingTitleAutoApply: (...args) => calls.push(['clear', ...args]),
-        },
-        { value: { openRenameDialog: options => calls.push(['dialog', options]) } },
+        }),
+        () => ({ isTitleAutoApply: settings.titleAutoApply, isTitleGenerationEnabled: settings.titleGenerationEnabled, getTitleSystemPrompt: 'Summarize {text}' }),
         (...args) => { calls.push(['request', ...args]); return sent },
         title.shouldRequestAutomaticTitle,
+        options => calls.push(['dialog', options]),
     )
     return calls
 }
@@ -70,7 +73,9 @@ function runNeedsTitle(session, settings = enabled, sent = true) {
 test('real sessions and regular drafts leave automatic title generation to the backend', () => {
     assert.deepEqual(runNeedsTitle({ draft: false }), [])
     assert.deepEqual(runNeedsTitle({ draft: true }), [])
-    assert.match(view, /shouldRequestAutomaticTitle\(session\.value,/)
+    assert.match(draftTitle, /shouldRequestAutomaticTitle\(store\.getSession\(sessionId\),/)
+    // The session page and the home composer share this handler.
+    assert.match(view, /handleDraftNeedsTitle\(sessionId\.value, projectId\.value, \(\) => sessionHeaderRef\.value\?\.openRenameDialog\(\{ showHint: true \}\)\)/)
 })
 
 test('ephemeral suggestions register before the request and clear an unsent request', () => {

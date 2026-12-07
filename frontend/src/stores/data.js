@@ -2281,6 +2281,8 @@ export const useDataStore = defineStore('data', {
         _saveDraftToIndexedDB(sessionId) {
             const s = this.sessions[sessionId]
             if (!s?.draft && !isLaunchedEphemeral(s)) return
+            // A virtual draft (the home composer's empty slot) is never stored.
+            if (s.virtual) return
             saveDraftSession(sessionId, serializeDraftSession(s)).catch((err) =>
                 console.warn('Failed to save draft session to IndexedDB:', err),
             )
@@ -2295,11 +2297,40 @@ export const useDataStore = defineStore('data', {
          *   Authoritative over the store's local resolution when provided.
          * @param {string|null} [initialProvider] - Explicit initial provider.
          *   When absent, the project chain and global default select it.
+         * @param {Object} [options]
+         * @param {boolean} [options.virtual] - A virtual draft (the home
+         *   composer's empty slot): in the store only, never stored, out of the
+         *   session lists. `materializeDraft` makes it a real draft.
          * @returns {string} The generated session ID (UUID)
          */
-        createDraftSession(projectId, trustState = undefined, initialProvider = null) {
+        createDraftSession(projectId, trustState = undefined, initialProvider = null, { virtual = false } = {}) {
             const id = generateUUID()
             const now = Date.now() / 1000  // Unix timestamp in seconds
+            this.sessions[id] = {
+                id,
+                project_id: projectId,
+                title: null,  // null = user hasn't set a title yet, UI will display "New session"
+                mtime: now,
+                last_line: 0,
+                draft: true,
+                ...(virtual ? { virtual: true } : {}),
+                ...this._resolveDraftFields(projectId, trustState, initialProvider),
+            }
+            // Persist to IndexedDB (settings + layout included so the seeded default survives a reload)
+            this._saveDraftToIndexedDB(id)
+            return id
+        },
+
+        /**
+         * The project-dependent fields of a new draft: provider, agent settings,
+         * hybrid flag and layout, resolved from the project chain and the global
+         * defaults (a snapshot: later default changes never touch the draft).
+         * @param {string} projectId
+         * @param {boolean|null} [trustState] - see `createDraftSession`
+         * @param {string|null} [initialProvider] - see `createDraftSession`
+         * @returns {Object}
+         */
+        _resolveDraftFields(projectId, trustState = undefined, initialProvider = null) {
             // Provider preselect: an explicit caller choice, else the project's
             // inherited default provider, else the global default.
             const provider = resolveDraftProvider(
@@ -2325,21 +2356,43 @@ export const useDataStore = defineStore('data', {
             // rides the create payload and is frozen onto Session.layout. {} = single pane.
             const layoutId = resolveProjectLayoutId(projectId, this.projects, useSettingsStore().getDefaultLayoutId)
             const layout = useLayoutsStore().intentionForId(layoutId)
-            this.sessions[id] = {
-                id,
-                project_id: projectId,
-                provider,
-                title: null,  // null = user hasn't set a title yet, UI will display "New session"
-                mtime: now,
-                last_line: 0,
-                draft: true,
-                hybrid,
-                layout,
-                ...settings,
-            }
-            // Persist to IndexedDB (settings + layout included so the seeded default survives a reload)
-            this._saveDraftToIndexedDB(id)
-            return id
+            return { provider, hybrid, layout, ...settings }
+        },
+
+        /**
+         * Make a virtual draft (see `createDraftSession`) a real one: stored and
+         * listed like any draft. No-op for any other session.
+         * @param {string} sessionId
+         */
+        materializeDraft(sessionId) {
+            const session = this.sessions[sessionId]
+            if (!session?.draft || !session.virtual) return
+            delete session.virtual
+            this._saveDraftToIndexedDB(sessionId)
+        },
+
+        /**
+         * Drop a virtual draft (see `createDraftSession`): it was never stored,
+         * so only the store entry goes. No-op for any other session.
+         * @param {string} sessionId
+         */
+        discardVirtualDraft(sessionId) {
+            if (this.sessions[sessionId]?.virtual) delete this.sessions[sessionId]
+        },
+
+        /**
+         * Move a draft to another project. Its text, title and attachments stay
+         * (keyed by the session id; staged uploads do not depend on the project);
+         * its provider, agent settings, hybrid flag and layout are resolved again
+         * for the new project, as for a new draft.
+         * @param {string} sessionId
+         * @param {string} projectId
+         */
+        moveDraftToProject(sessionId, projectId) {
+            const session = this.sessions[sessionId]
+            if (!session?.draft || session.project_id === projectId) return
+            Object.assign(session, { project_id: projectId, ...this._resolveDraftFields(projectId) })
+            this._saveDraftToIndexedDB(sessionId)
         },
 
         /**

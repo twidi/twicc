@@ -1,0 +1,302 @@
+<script setup>
+// Home module: the composer of the chat (MessageInput, whole: snippets, agent
+// settings, attachments) with a project selector, to start a session from the
+// home. Any later change of the composer applies here too.
+//
+// The module shows one draft, its "slot":
+// - Empty slot: a virtual draft (store.createDraftSession `virtual`), in the
+//   store only, never stored nor listed, in the most active project. Choosing
+//   another project replaces it, at no cost.
+// - From its first character or attachment, the draft is materialized: stored
+//   and listed like any draft. Choosing another project moves it
+//   (store.moveDraftToProject), text and attachments kept.
+// - Send opens the session; Cancel deletes the draft; "Keep as draft" leaves it
+//   among the drafts. Each empties the slot. A draft sent or deleted elsewhere
+//   empties it too.
+// - The "Drafts" menu lists every draft; one picked shows in the slot (the
+//   previous one stays a draft).
+// The slot's draft id survives a reload (localStorage, per browser like the
+// drafts). Files and text dropped anywhere on the home go to this composer
+// (HomeView, useComposerDrop).
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
+import { useDataStore } from '../../../stores/data'
+import { usePickerScope } from '../../../composables/usePickerScope'
+import { handleDraftNeedsTitle, requestRenameDialog } from '../../../composables/draftTitleRequest.js'
+import { PROJECTLESS_PROJECT_ID } from '../../../constants'
+import { getSessionDisplayName } from '../../../utils/sessionTitle.js'
+import { HOME_COMPOSER_DRAFT_KEY, HOME_COMPOSER_DROP_TARGET, draftPreview, sortDraftsByRecency, userDrafts } from '../../../utils/homeComposer.js'
+import MessageInput from '../../message/MessageInput.vue'
+import ProjectBadge from '../../project/ProjectBadge.vue'
+import ProjectTargetSelect from '../../project/ProjectTargetSelect.vue'
+
+const { n } = useI18n()
+const router = useRouter()
+const store = useDataStore()
+const { newSessionProjects } = usePickerScope()
+const draftsMenuId = `home-composer-drafts-${useId()}`
+
+const draftId = ref(null)
+const session = computed(() => (draftId.value ? store.getSession(draftId.value) : null))
+const projectId = computed(() => session.value?.project_id || '')
+const composerRef = ref(null)
+
+// The most active project (the selectable projects come ordered by activity),
+// read when the slot empties: never while the user works in it.
+function defaultProjectId() {
+    return newSessionProjects.value[0]?.id || PROJECTLESS_PROJECT_ID
+}
+
+function rememberDraft(id) {
+    if (id) localStorage.setItem(HOME_COMPOSER_DRAFT_KEY, id)
+    else localStorage.removeItem(HOME_COMPOSER_DRAFT_KEY)
+}
+
+/** Leave the current draft (a virtual one goes away) and show `nextId`. */
+function showDraft(nextId) {
+    const previousId = draftId.value
+    if (previousId && previousId !== nextId) store.discardVirtualDraft(previousId)
+    draftId.value = nextId
+}
+
+/** Empty the slot: a new virtual draft in `targetProjectId` (default: the most active project). */
+function emptySlot(targetProjectId = defaultProjectId()) {
+    rememberDraft(null)
+    showDraft(store.createDraftSession(targetProjectId, undefined, null, { virtual: true }))
+}
+
+function init() {
+    const storedId = localStorage.getItem(HOME_COMPOSER_DRAFT_KEY)
+    const stored = storedId ? store.getSession(storedId) : null
+    if (stored?.draft && !stored.virtual) showDraft(storedId)
+    else emptySlot()
+}
+
+// The selectable projects arrive with the home data: wait for them, so the
+// empty slot starts in the most active project.
+let stopInitWatch = null
+onMounted(() => {
+    if (store.projectsLoaded) {
+        init()
+        return
+    }
+    stopInitWatch = watch(() => store.projectsLoaded, (loaded) => {
+        if (!loaded) return
+        stopInitWatch()
+        stopInitWatch = null
+        init()
+    })
+})
+
+onBeforeUnmount(() => {
+    stopInitWatch?.()
+    if (draftId.value) store.discardVirtualDraft(draftId.value)
+})
+
+// First character or attachment: the virtual draft becomes a real one.
+const hasContent = computed(() => !!draftId.value
+    && (!!store.getDraftMessage(draftId.value)?.message || store.getAttachmentCount(draftId.value) > 0))
+watch(hasContent, (content) => {
+    if (!content || !session.value?.virtual) return
+    store.materializeDraft(draftId.value)
+    rememberDraft(draftId.value)
+})
+
+// The draft was sent or deleted elsewhere (or by Cancel here): empty the slot.
+watch(() => !!session.value?.draft, (isDraft) => {
+    if (draftId.value && !isDraft) emptySlot()
+})
+
+function onProjectChange(nextProjectId) {
+    if (!nextProjectId || nextProjectId === projectId.value) return
+    if (session.value?.virtual) emptySlot(nextProjectId)
+    else store.moveDraftToProject(draftId.value, nextProjectId)
+}
+
+function onNeedsTitle() {
+    const id = draftId.value
+    handleDraftNeedsTitle(id, projectId.value, () => requestRenameDialog(id))
+}
+
+function onSent({ sessionId, projectId: sentProjectId }) {
+    rememberDraft(null)
+    router.push({ name: 'projects-session', params: { projectId: sentProjectId, sessionId } })
+}
+
+function onKeepDraft() {
+    emptySlot()
+}
+
+// ── Drafts menu ─────────────────────────────────────────────────────────────
+// The count reads the root-session index the sidebar already keeps; the
+// entries (sorted, with their first line) are built only while the menu is open.
+const draftCount = computed(() => userDrafts(store.rootSessions).length)
+const draftsMenuOpen = ref(false)
+const draftEntries = computed(() => {
+    if (!draftsMenuOpen.value) return []
+    return sortDraftsByRecency(userDrafts(store.rootSessions)).map(draft => ({
+        id: draft.id,
+        projectId: draft.project_id,
+        title: getSessionDisplayName(draft),
+        preview: draftPreview(store.getDraftMessage(draft.id)?.message),
+    }))
+})
+
+function onDraftSelect(event) {
+    const id = event.detail?.item?.value
+    if (!id || id === draftId.value || !store.getSession(id)?.draft) return
+    showDraft(id)
+    rememberDraft(id)
+    nextTick(() => composerRef.value?.requestFocus?.())
+}
+
+// ── Drop target ─────────────────────────────────────────────────────────────
+// Files and text dropped anywhere on the home come here (HomeView).
+const dropTarget = inject(HOME_COMPOSER_DROP_TARGET, shallowRef(null))
+const ownTarget = {
+    sessionId: () => draftId.value,
+    insertText: text => composerRef.value?.insertTextAtCursor(text),
+}
+dropTarget.value = ownTarget
+onBeforeUnmount(() => {
+    if (dropTarget.value === ownTarget) dropTarget.value = null
+})
+</script>
+
+<template>
+    <!-- No module title: the composer speaks for itself. One card, with the look
+         of the home's cards, holds the project, the drafts and the composer. -->
+    <div class="composer-module">
+        <div v-if="session" class="composer-module-card">
+            <div class="composer-module-top">
+                <ProjectTargetSelect
+                    :model-value="projectId"
+                    :projects="newSessionProjects"
+                    include-projectless
+                    class="composer-module-project"
+                    @update:model-value="onProjectChange"
+                />
+                <wa-dropdown
+                    v-if="draftCount"
+                    placement="bottom-end"
+                    class="composer-module-drafts"
+                    @wa-show.self="draftsMenuOpen = true"
+                    @wa-after-hide.self="draftsMenuOpen = false"
+                    @wa-select="onDraftSelect"
+                >
+                    <wa-button :id="draftsMenuId" slot="trigger" variant="neutral" appearance="plain" size="small" with-caret>
+                        <wa-icon slot="start" name="file-pen"></wa-icon>
+                        {{ $t('home.modules.composer.drafts', { count: n(draftCount) }, draftCount) }}
+                    </wa-button>
+                    <wa-dropdown-item v-for="draft in draftEntries" :key="draft.id" :value="draft.id" class="composer-draft-item">
+                        <span class="composer-draft">
+                            <span class="composer-draft-head">
+                                <ProjectBadge :project-id="draft.projectId" :trust="false" class="composer-draft-project" />
+                                <span class="composer-draft-title">{{ draft.title }}</span>
+                            </span>
+                            <span v-if="draft.preview" class="composer-draft-preview">{{ draft.preview }}</span>
+                        </span>
+                        <wa-icon
+                            v-if="draft.id === draftId"
+                            slot="details"
+                            name="pen"
+                            :label="$t('home.modules.composer.current')"
+                            :title="$t('home.modules.composer.current')"
+                        ></wa-icon>
+                    </wa-dropdown-item>
+                </wa-dropdown>
+            </div>
+            <!-- Keyed on the project too: a moved draft remounts the composer, which
+                 reads the agent settings resolved for its new project. -->
+            <MessageInput
+                ref="composerRef"
+                :key="`${draftId}:${projectId}`"
+                :session-id="draftId"
+                :project-id="projectId"
+                :autofocus="false"
+                stay-on-cancel
+                keep-draft-action
+                class="composer-module-input"
+                @needs-title="onNeedsTitle"
+                @sent="onSent"
+                @keep-draft="onKeepDraft"
+                @request-collapse="composerRef?.collapse()"
+                @request-expand="composerRef?.expand()"
+            />
+        </div>
+    </div>
+</template>
+
+<style scoped>
+/* The module takes the span the user chose; the card stays at a readable
+   width, centered in it. Its look is the home cards' one (block-card colours,
+   wa-card border and radius), as HomeProjectTreeGroup. */
+.composer-module-card {
+    max-width: 50rem;
+    margin-inline: auto;
+    padding-top: var(--wa-space-s);
+    background-color: var(--block-card-bg);
+    border: var(--wa-panel-border-width) var(--wa-panel-border-style) var(--block-card-border);
+    border-radius: var(--wa-panel-border-radius);
+}
+
+/* The project and the drafts, aligned with the textarea (the composer's own
+   inline padding). */
+.composer-module-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--wa-space-s);
+    padding-inline: var(--wa-space-s);
+}
+
+.composer-module-project {
+    min-width: 0;
+}
+
+.composer-module-drafts {
+    flex: none;
+}
+
+/* The card gives the background and the radius. */
+.composer-module-input {
+    background: transparent;
+    border-radius: inherit;
+}
+
+.composer-draft {
+    display: flex;
+    flex-direction: column;
+    gap: var(--wa-space-3xs);
+    min-width: 0;
+    max-width: 24rem;
+}
+
+.composer-draft-head {
+    display: flex;
+    align-items: center;
+    gap: var(--wa-space-xs);
+    min-width: 0;
+}
+
+.composer-draft-project {
+    flex: none;
+}
+
+.composer-draft-title,
+.composer-draft-preview {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.composer-draft-title {
+    color: var(--wa-color-text-quiet);
+}
+
+.composer-draft-preview {
+    font-size: var(--wa-font-size-xs);
+    color: var(--wa-color-text-quiet);
+}
+</style>

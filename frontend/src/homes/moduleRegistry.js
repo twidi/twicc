@@ -24,6 +24,13 @@ const ALL_SPANS = [1, 2, 3, FULL_SPAN]
 /** @type {HomeModuleType[]} */
 export const HOME_MODULE_TYPES = [
     {
+        type: 'composer',
+        icon: 'pen-to-square',
+        spans: ALL_SPANS,
+        defaultSpan: FULL_SPAN,
+        load: () => import('../components/home/modules/ComposerModule.vue'),
+    },
+    {
         type: 'projectless',
         icon: 'comment-dots',
         spans: ALL_SPANS,

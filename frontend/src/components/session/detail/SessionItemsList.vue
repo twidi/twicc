@@ -15,7 +15,6 @@ import { useDataStore } from '../../../stores/data'
 import { DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM } from '../../../constants'
 import { createProjectDirectoryStatus, PROJECT_DIRECTORY_STATUS } from '../../../utils/projectDirectoryStatus.js'
 import { useSettingsStore } from '../../../stores/settings'
-import { toast } from '../../../composables/useToast'
 import { apiFetch } from '../../../utils/api'
 import { captureEventScroll, planEventScrollRestore, eventStructureChanged } from '../../../utils/chatEvents/scroll.js'
 import { isSessionEvent, isTranscriptLoadCandidate } from '../../../utils/chatEvents/rows.js'
@@ -39,6 +38,7 @@ import FetchErrorPanel from '../../ui/FetchErrorPanel.vue'
 import GroupToggle from './GroupToggle.vue'
 import { useCodeCommentsStore } from '../../../stores/codeComments'
 import MessageInput from '../../message/MessageInput.vue'
+import ComposerDropOverlay from '../../message/ComposerDropOverlay.vue'
 import EphemeralActionsBar from './EphemeralActionsBar.vue'
 import { isLaunchedEphemeral } from '../../../utils/ephemeralSessions.js'
 import { isProjectlessSession } from '../../../utils/projectless.js'
@@ -64,6 +64,7 @@ import { isInTurnState, shouldNoteViewChange } from '../../../utils/chatEntrance
 import { getSessionUnavailableReason } from '../../../utils/sessionAvailability.js'
 import { getProviderLabel, getProviderHelpers } from '../../../providers'
 import { registerSessionLinkComposer, sessionLinkDrag } from '../../../composables/useSessionLinkDrag.js'
+import { useComposerDrop } from '../../../composables/useComposerDrop.js'
 import { SHORTCUT } from '../../../utils/shortcutRegistry'
 import { isShortcutEnabled } from '../../../utils/shortcutGate'
 import { chatRowClasses } from '../../../utils/chatRowClasses.js'
@@ -192,9 +193,6 @@ const LOAD_DEBOUNCE_MS = 150
 // Minimum item size for the virtual scroller (in pixels)
 const MIN_ITEM_SIZE = 50
 
-// Drag and drop state
-const dragOverType = ref(null)  // null | 'files' | 'text'
-let dragCounter = 0  // Track enter/leave events for nested elements
 const messageInputRef = ref(null)
 const pendingFormRef = ref(null)
 const hybridTerminalRef = ref(null)
@@ -1987,110 +1985,14 @@ function getScrollerElement() {
 }
 
 // =============================================================================
-// Drag and Drop Handlers
+// Drag and Drop: files or text dropped from outside the app (useComposerDrop,
+// shared with the home's composer module)
 // =============================================================================
 
-/**
- * Handle dragenter event.
- * Uses a counter to properly handle nested elements.
- */
-function onDragEnter(event) {
-    const types = event.dataTransfer?.types
-    // Only handle file or text drops (not internal browser drags like link/bookmark)
-    const hasFiles = types?.includes('Files')
-    const hasText = types?.includes('text/plain')
-    if (!hasFiles && !hasText) return
-    event.preventDefault()
-    dragCounter++
-    if (dragCounter === 1) {
-        // Files take precedence (a file drop may also carry text/plain)
-        dragOverType.value = hasFiles ? 'files' : 'text'
-        // Listen for drag cancellation (Escape key, drop outside window, etc.)
-        // dragend fires on the source element when the drag ends without a successful drop.
-        document.addEventListener('dragend', onDragEnd, true)
-    }
-}
-
-/**
- * Handle dragend event (fires when drag is cancelled, e.g. by Escape).
- * This is the only reliable way to detect drag cancellation, since the browser
- * consumes the first Escape keypress to cancel the native drag before it
- * reaches keydown listeners.
- */
-function onDragEnd() {
-    dragCounter = 0
-    dragOverType.value = null
-    document.removeEventListener('dragend', onDragEnd, true)
-}
-
-/**
- * Handle dragleave event.
- * Uses a counter to properly handle nested elements.
- */
-function onDragLeave(event) {
-    const types = event.dataTransfer?.types
-    if (!types?.includes('Files') && !types?.includes('text/plain')) return
-    event.preventDefault()
-    dragCounter--
-    if (dragCounter === 0) {
-        dragOverType.value = null
-        document.removeEventListener('dragend', onDragEnd, true)
-    }
-}
-
-/**
- * Handle dragover event - required to allow drop.
- */
-function onDragOver(event) {
-    const types = event.dataTransfer?.types
-    if (!types?.includes('Files') && !types?.includes('text/plain')) return
-    event.preventDefault()
-}
-
-/**
- * Handle drop event - process dropped files or insert dropped text.
- */
-async function onDrop(event) {
-    event.preventDefault()
-    dragCounter = 0
-    dragOverType.value = null
-    document.removeEventListener('dragend', onDragEnd, true)
-
-    const dataTransfer = event.dataTransfer
-    const hasFiles = dataTransfer?.types?.includes('Files')
-
-    if (hasFiles) {
-        const files = dataTransfer.files
-        if (!files || files.length === 0) return
-
-        // Process each file
-        for (const file of files) {
-            await processDroppedFile(file)
-        }
-    } else {
-        // Dropped text — insert into the message textarea
-        const text = dataTransfer?.getData('text/plain')
-        if (text && messageInputRef.value) {
-            messageInputRef.value.insertTextAtCursor(text)
-        }
-    }
-}
-
-/**
- * Attach a single dropped file, whatever its type or size (spec 2026-10-03
- * §9.1): ``store.addAttachment`` stages its upload and the composer shows its
- * chip. Only a local failure (the draft storage write) surfaces here as a
- * thrown ``Error``, which we toast.
- */
-async function processDroppedFile(file) {
-    try {
-        await store.addAttachment(props.sessionId, file)
-    } catch (error) {
-        toast.error(error.message || t('session.drop.processFailed'), {
-            title: t('session.drop.attachFailed')
-        })
-    }
-}
+const { dragOverType, onDragEnter, onDragLeave, onDragOver, onDrop, attachFiles } = useComposerDrop({
+    sessionId: () => props.sessionId,
+    insertText: text => messageInputRef.value?.insertTextAtCursor(text),
+})
 
 // =============================================================================
 // In-session search (Ctrl+F)
@@ -2542,9 +2444,7 @@ async function handleForwardedDrop({ files, text, sessionLink = false, input = n
         return
     }
     if (files && files.length > 0) {
-        for (const file of files) {
-            await processDroppedFile(file)
-        }
+        await attachFiles(files)
     } else if (text) {
         if (messageInputRef.value) {
             messageInputRef.value.insertTextAtCursor(text)
@@ -3139,18 +3039,8 @@ defineExpose({
         </div>
 
         <!-- Drop zone overlay -->
-        <div v-if="sessionLinkOver" class="drop-overlay" aria-hidden="true">
-            <div class="drop-overlay-content">
-                <wa-icon name="link" style="font-size: 3rem;"></wa-icon>
-                <span>{{ $t('session.drop.sessionLink') }}</span>
-            </div>
-        </div>
-        <div v-else-if="dragOverType" class="drop-overlay">
-            <div class="drop-overlay-content">
-                <wa-icon :name="dragOverType === 'files' ? 'cloud-upload' : 'text-indent-left'" style="font-size: 3rem;"></wa-icon>
-                <span>{{ dragOverType === 'files' ? $t('session.drop.files') : $t('session.drop.text') }}</span>
-            </div>
-        </div>
+        <ComposerDropOverlay v-if="sessionLinkOver" kind="sessionLink" />
+        <ComposerDropOverlay v-else-if="dragOverType" :kind="dragOverType" />
 
         <!-- Ephemeral text selection comment widget (teleported to body to avoid overflow clipping) -->
         <Teleport to="body">
@@ -3197,30 +3087,6 @@ defineExpose({
 .session-items-list.drag-over {
     outline: 3px dashed var(--wa-color-primary);
     outline-offset: -3px;
-}
-
-.drop-overlay {
-    position: absolute;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.5);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 100;
-    pointer-events: none;
-}
-
-.drop-overlay-content {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    /* A narrow chat wraps the label: keep it off the edges. */
-    padding-inline: var(--wa-space-l);
-    text-align: center;
-    gap: var(--wa-space-m);
-    color: white;
-    font-size: var(--wa-font-size-xl);
-    font-weight: 500;
 }
 
 /* The chat stage positions both the toolbar and the bottom shadow. */

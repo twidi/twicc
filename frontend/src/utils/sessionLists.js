@@ -51,7 +51,9 @@ const reader = (startup) => startup ? toRaw : (session) => session
 function createScopeList(state, { projectIds, cursorId }) {
     const inScope = projectIds ? new Set(projectIds) : null
 
-    // 1. Roots of the scope's projects, not hidden. Reads `project_id` and `hidden`.
+    // 1. Roots of the scope's projects, not hidden, not virtual (the home
+    // composer's empty slot, see `createDraftSession`). Reads `project_id`,
+    // `hidden` and `virtual`.
     const candidates = computed(previous => {
         noteStageRun('scope:candidates')
         // The phase is read from the `startupProgress` object on each run, so an
@@ -60,7 +62,7 @@ function createScopeList(state, { projectIds, cursorId }) {
         const next = []
         for (const root of getRootSessions(state)) {
             const session = read(root)
-            if ((!inScope || inScope.has(session.project_id)) && !session.hidden) next.push(session)
+            if ((!inScope || inScope.has(session.project_id)) && !session.hidden && !session.virtual) next.push(session)
         }
         return retainSessionArray(previous, next)
     })

@@ -503,8 +503,8 @@ test('10. session rows, Send icon, settings gear', () => {
     assert.equal(hoverMedia.length, 1)
     assert.equal(findRule(hoverMedia[0].children, ['.send-button:not([disabled]):hover > wa-icon']).decls.translate,
         '0 calc(-0.125rem * var(--motion-amount))')
-    const group = findRule(actions.children.filter((n) => n.type === 'rule'), ['.cancel-button', '.reset-button', '.send-button'])
-    assert.ok(!JSON.stringify(group.children).includes('translate'), 'no Send rule inside the three-button group')
+    const group = findRule(actions.children.filter((n) => n.type === 'rule'), ['.keep-draft-button', '.cancel-button', '.reset-button', '.send-button'])
+    assert.ok(!JSON.stringify(group.children).includes('translate'), 'no Send rule inside the action-button group')
 
     // Settings gear (§5.7).
     const gear = flatten(componentTree('../components/app/SettingsPopover.vue'))

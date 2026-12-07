@@ -114,6 +114,25 @@ const props = defineProps({
     terminalVisible: {
         type: Boolean,
         default: false
+    },
+    // Focus the textarea once when it shows a draft. The home composer module
+    // turns it off: the home page opens without taking the keyboard.
+    autofocus: {
+        type: Boolean,
+        default: true
+    },
+    // Cancel on a draft deletes it and emits `cancelled`, without leaving the
+    // page (the home composer module). Default: back to the project or the
+    // "All projects" page.
+    stayOnCancel: {
+        type: Boolean,
+        default: false
+    },
+    // Offer "Keep as draft" on a draft: emits `keep-draft`, the parent puts the
+    // draft aside (the home composer module).
+    keepDraftAction: {
+        type: Boolean,
+        default: false
     }
 })
 
@@ -152,11 +171,16 @@ const isAllProjectsMode = computed(() => route.name?.startsWith('projects-'))
 
 // `expand` fires when the user expands the composer, so the parent can reduce the
 // pending request (at most one of the two footer panels is expanded at a time).
-const emit = defineEmits(['needs-title', 'request-expand', 'request-collapse', 'open-terminal'])
+// `sent` fires after a message (not a settings-only update) left; `cancelled`
+// after Cancel deleted the draft with `stayOnCancel`.
+const emit = defineEmits(['needs-title', 'request-expand', 'request-collapse', 'open-terminal', 'sent', 'cancelled', 'keep-draft'])
 
 // Get session data to check if it's a draft
 const session = computed(() => store.getSession(props.sessionId))
 const isDraft = computed(() => session.value?.draft === true)
+// A virtual draft (the home composer's empty slot, see store.createDraftSession)
+// is not a draft for the user yet: nothing to cancel nor to keep.
+const isVirtualDraft = computed(() => isDraft.value && session.value?.virtual === true)
 // A projectless session runs in its own folder, with its folder trust.
 const isProjectless = computed(() => isProjectlessSession(session.value))
 // A projectless draft that joins an existing folder ("Implement in a new session" of
@@ -666,7 +690,7 @@ const hasAutoFocused = ref(false)
 
 // Watch both isDraft and textareaRef - focus when both are ready
 watch([isDraft, textareaRef], async ([isDraftSession, textarea]) => {
-    if (isDraftSession && !hasAutoFocused.value && textarea) {
+    if (props.autofocus && isDraftSession && !hasAutoFocused.value && textarea) {
         hasAutoFocused.value = true
         // Wait for Vue's next tick
         await nextTick()
@@ -1826,6 +1850,7 @@ async function handleSend() {
             if (isDraft.value) {
                 store.deleteDraftSession(props.sessionId, { keepInStore: true })
             }
+            emit('sent', { sessionId: props.sessionId, projectId: props.projectId })
 
             // Clear the textarea on successful send.
             // Force-clear the Web Component's value property directly: Vue may skip
@@ -1860,6 +1885,10 @@ function handleCancel() {
     store.clearDraftMessage(props.sessionId)
     store.deleteDraftSession(props.sessionId, { releaseAttachments: true })
 
+    if (props.stayOnCancel) {
+        emit('cancelled')
+        return
+    }
     if (isAllProjectsMode.value) {
         router.push({ name: 'projects-all', query: route.query.workspace ? { workspace: route.query.workspace } : {} })
     } else {
@@ -1932,7 +1961,7 @@ const clearMenuEntryCount = computed(() =>
 // different action. Otherwise one entry would duplicate the main button.
 const showClearMenu = computed(() => clearMenuEntryCount.value >= (isDraft.value ? 1 : 2))
 const showClearButtons = computed(() =>
-    isDraft.value || Boolean(messageText.value.trim()) || attachmentCount.value > 0 || hasDropdownsChanged.value
+    (isDraft.value && !isVirtualDraft.value) || Boolean(messageText.value.trim()) || attachmentCount.value > 0 || hasDropdownsChanged.value
 )
 
 async function handleClearTextFromMenu() {
@@ -2433,9 +2462,20 @@ defineExpose({ startSelectionCommentSend, selectionCommentSendPending, selection
                      only the text, only the attachments or only the settings. The main
                      button keeps its action: Cancel leaves the draft; "Reset" (settings
                      changed) or "Clear" (only text/attachments) clears everything. -->
+                <wa-button
+                    v-if="keepDraftAction && isDraft && !isVirtualDraft"
+                    variant="neutral"
+                    appearance="outlined"
+                    size="small"
+                    class="keep-draft-button"
+                    @click="emit('keep-draft')"
+                >
+                    <wa-icon name="floppy-disk" variant="regular"></wa-icon>
+                    <span>{{ $t('composer.actions.keepDraft') }}</span>
+                </wa-button>
                 <wa-button-group v-if="showClearButtons" :label="$t('composer.actions.clear')" class="clear-group">
                     <wa-button
-                        v-if="isDraft"
+                        v-if="isDraft && !isVirtualDraft"
                         variant="neutral"
                         appearance="outlined"
                         @click="handleCancel"
@@ -2795,7 +2835,7 @@ body.sidebar-toggle-floating .message-input-toolbar {
     align-items: center;
     justify-content: flex-end;
 
-    .cancel-button, .reset-button, .send-button {
+    .keep-draft-button, .cancel-button, .reset-button, .send-button {
         flex-shrink: 0;
         wa-icon {
             display: none;
@@ -2837,7 +2877,7 @@ body.sidebar-toggle-floating .message-input-toolbar {
     .message-input-actions {
         gap: var(--wa-space-2xs);
 
-        .cancel-button, .reset-button, .send-button {
+        .keep-draft-button, .cancel-button, .reset-button, .send-button {
             &::part(base) {
                 padding-inline: var(--wa-space-s);
             }
