@@ -39,9 +39,18 @@ _PROVIDER_LABELS = {
 # their human-facing summary, resolved to concrete values per provider.
 EFFORT_ALIAS_HINT = " Aliases (resolved per provider): 'min', 'max'."
 PERMISSION_ALIAS_HINT = (
-    " Aliases (resolved per provider): 'strict'/'safe' (most-locked, "
+    " Aliases (resolved per provider): 'safe'/'strict' (most-locked, "
     "non-interactive), 'open'/'full'/'yolo'/'bypass' (most permissive, "
     "non-interactive), 'auto' (balanced, interactive)."
+)
+# Appended after PERMISSION_ALIAS_HINT by the session commands only. In an
+# untrusted project the aliases resolve through ``permission_mode_if_untrusted``,
+# which has ``min``/``safe`` for both providers but no Claude Code ``strict``
+# and no ``open``: those two are clamped to the untrusted default. Not for
+# ``update-project settings``, whose ``--permission-mode`` is the trusted default.
+PERMISSION_UNTRUSTED_HINT = (
+    " In an untrusted project, use 'safe' (or 'min') for the most-locked mode: "
+    "'open', and 'strict' on Claude Code, are clamped to the untrusted default."
 )
 
 # ``@@`` include-marker help, shared verbatim by the commands that expand

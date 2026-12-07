@@ -16,7 +16,7 @@ Use it for a one-off answer that you read once.
 - `--projectless`: always a **new folder that TwiCC deletes when the run ends**, unless another session uses it. Put the full result in the final answer.
 - `--project projectless` (or the projectless root path): your own folder when you are a projectless session (the folder stays), else a new folder that TwiCC deletes as above.
 - A `--project` path in an existing session folder: in that folder. The folder stays.
-- Without `--project` (CLI only; MCP requires a project), the current directory applies the same rules: inside a session folder (your own one included), the run uses that folder; in a registered project, it uses that project; in another directory, it is refused (`ephemeral_project_unregistered`).
+- Without `--project` (CLI only; MCP requires a project), the current directory applies the same rules: inside a session folder (your own one included), the run uses that folder; in the directory of a registered project, it uses that project (a subdirectory is not a registered project: refused); in another directory, it is refused (`ephemeral_project_unregistered`).
 
 ### Rules
 

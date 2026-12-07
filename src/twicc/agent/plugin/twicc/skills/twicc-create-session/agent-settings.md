@@ -29,7 +29,7 @@ Provider-agnostic values, resolved to each provider's concrete value — for cro
 
 - `--model` — `max`/`strongest` → top family, `medium`/`balanced` → middle family, `min`/`fastest`/`cheapest` → lightest family.
 - `--effort`, `--context-max` — `max` → highest/largest, `min` → lowest/smallest.
-- `--permission-mode` — `min`/`strict`/`safe` → most-locked (non-interactive), `max`/`open`/`full`/`yolo`/`bypass` → most permissive (non-interactive), `auto` → balanced (interactive).
+- `--permission-mode` — `min`/`safe`/`strict` → most-locked (non-interactive), `max`/`open`/`full`/`yolo`/`bypass` → most permissive (non-interactive), `auto` → balanced (interactive).
 
 ### Untrusted projects
 

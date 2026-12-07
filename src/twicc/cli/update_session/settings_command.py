@@ -31,6 +31,7 @@ from twicc.cli._drop_request.help_context import load_help_context
 from twicc.cli._drop_request.help_strings import (
     EFFORT_ALIAS_HINT,
     PERMISSION_ALIAS_HINT,
+    PERMISSION_UNTRUSTED_HINT,
     context_max_help,
     default_suffix,
     model_help,
@@ -85,6 +86,7 @@ def update_settings_cmd(
             "'dontAsk', 'bypassPermissions'. Codex: 'read_only', 'strict', 'auto', "
             "'autonomous', 'yolo'."
             + PERMISSION_ALIAS_HINT
+            + PERMISSION_UNTRUSTED_HINT
             + default_suffix(_HELP_CTX, "permission_mode")
         ),
     ),

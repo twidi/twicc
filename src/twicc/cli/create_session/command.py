@@ -10,6 +10,7 @@ from twicc.cli._drop_request.help_strings import (
     EFFORT_ALIAS_HINT,
     NO_EXPAND_HELP,
     PERMISSION_ALIAS_HINT,
+    PERMISSION_UNTRUSTED_HINT,
     PROMPT_INCLUDE_HINT,
     context_max_help,
     default_suffix,
@@ -130,6 +131,7 @@ def create_session_cmd(
             "'dontAsk', 'bypassPermissions'. Codex: 'read_only', 'strict', 'auto', "
             "'autonomous', 'yolo'."
             + PERMISSION_ALIAS_HINT
+            + PERMISSION_UNTRUSTED_HINT
             + default_suffix(_HELP_CTX,"permission_mode")
         ),
     ),
