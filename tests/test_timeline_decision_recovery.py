@@ -194,7 +194,7 @@ def test_codex_first_ending_admission_uses_native_id(bridge, monkeypatch):
     """The real factory constructs its controller only after thread/start."""
     import asyncio
     from unittest.mock import AsyncMock, MagicMock
-    from tests.test_codex_thread_work_dirs import _install_factory_fakes
+    from tests.agent_start_helpers import install_codex_factory_fakes
     from tests.test_semantic_completion_integration import evidence
     from tests.test_completion_publication import open_candidate
     from twicc.providers.codex.agent import manager as codex_manager_module
@@ -203,7 +203,7 @@ def test_codex_first_ending_admission_uses_native_id(bridge, monkeypatch):
     from twicc.providers.helpers import AgentSettings
     from twicc.core.models import Session, LogicalTurnInput
 
-    codex, _ = _install_factory_fakes(monkeypatch, [])
+    codex, _ = install_codex_factory_fakes(monkeypatch, [])
     codex._client = MagicMock()
     monkeypatch.setattr(codex_manager_module, 'CodexAgent', CodexAgent)
     monkeypatch.setattr(CodexAgent, '_seed_context_baseline', AsyncMock())

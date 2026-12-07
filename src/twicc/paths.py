@@ -33,7 +33,7 @@ is read ONLY from the environment because it locates the file. The secret keys
 (:data:`ENV_SECRET_KEYS`) are read ONLY from that file too, and never reach
 ``os.environ``: :func:`get_env_secret` serves them from memory. Design:
 docs/plans/2026-09-02-provider-home-dirs-design.md. The ephemeral run marker
-(:data:`twicc.ephemeral_marker.EPHEMERAL_RUN_ENV`) is environment-only too: the
+(:data:`EPHEMERAL_RUN_ENV`) is environment-only too: the
 file must neither set it (every CLI command would be refused) nor clear it (the
 CLI of an ephemeral run would escape its refusal).
 """
@@ -44,10 +44,19 @@ import re
 from pathlib import Path
 
 from twicc.core.enums import Provider
-from twicc.ephemeral_marker import EPHEMERAL_RUN_ENV
 
 # Environment variable name to override the data directory
 TWICC_DATA_DIR_ENV = "TWICC_DATA_DIR"
+
+# The marker of an ephemeral run (design 2026-12-06 §4.4, §6). TwiCC sets it on the
+# agent process of every ephemeral run (Claude Code ``env`` option, Codex app-server
+# ``env`` and shell environment policy), so every process the run starts inherits
+# it, at any depth. ``twicc.cli.main`` refuses every command from a process that
+# carries it (``ephemeral_caller_unsupported``). A run that clears the variable
+# itself escapes the refusal: an accepted limitation. Defined here because every
+# ``twicc`` process already loads this module.
+EPHEMERAL_RUN_ENV = "TWICC_EPHEMERAL_RUN"
+EPHEMERAL_RUN_VALUE = "1"
 
 # Keys read ONLY from the inherited environment: a ``.env`` line for them is
 # skipped with a warning. ``TWICC_DATA_DIR`` locates the file itself;

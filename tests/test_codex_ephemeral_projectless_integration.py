@@ -317,12 +317,24 @@ def test_codex_subagent_run_without_trust_entry(homes, local_model):
     assert not _rollouts(homes)
 
 
-@pytest.mark.parametrize("policy", [None, "core", "none"], ids=["default-policy", "inherit-core", "inherit-none"])
+@pytest.mark.parametrize(
+    "policy",
+    [
+        None,
+        'inherit = "core"',
+        'inherit = "none"',
+        'include_only = ["PATH", "HOME"]',
+        'filters = { PATH = "include", HOME = "include" }',
+    ],
+    ids=["default-policy", "inherit-core", "inherit-none", "include-only", "filters-include"],
+)
 def test_shell_command_sees_the_marker(homes, local_model, monkeypatch, policy):
     """The run's shell, and a process two shells deeper, see ``TWICC_EPHEMERAL_RUN=1`` (design §4.4).
 
-    A user ``shell_environment_policy`` that inherits less (``core``, ``none``) keeps the marker:
-    TwiCC sets it through the policy itself, not only on the app-server process.
+    A user ``shell_environment_policy`` that passes less keeps the marker: an ``inherit`` that
+    drops it (``core``, ``none``), or an include list (``include_only`` or ``filters``), which
+    Codex applies after ``set``. TwiCC sets the marker through the policy and adds it to the
+    include list.
     """
     from twicc.providers.codex.agent.manager import CodexAgentManager
 
@@ -330,7 +342,7 @@ def test_shell_command_sees_the_marker(homes, local_model, monkeypatch, policy):
     monkeypatch.delenv("TWICC_EPHEMERAL_RUN", raising=False)
     if policy is not None:
         with homes.config.open("a") as config:
-            config.write(f'\n[shell_environment_policy]\ninherit = "{policy}"\n')
+            config.write(f"\n[shell_environment_policy]\n{policy}\n")
     local_model.marker = True
     outcome = run_single(CodexAgentManager, local_model, "yolo", allow={"decision": "accept"})
     assert outcome.state == AgentState.USER_TURN

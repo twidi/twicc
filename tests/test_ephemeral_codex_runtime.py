@@ -352,10 +352,10 @@ supports_websockets=false
 @pytest.mark.parametrize("enabled", [False, True])
 def test_ephemeral_factory_disables_inherited_mcp_transports(tmp_path, monkeypatch, enabled):
     """Use the real thread/start parser, including names with dots and quotes."""
-    from tests.test_codex_thread_work_dirs import _install_factory_fakes
+    from tests.agent_start_helpers import install_codex_factory_fakes
     from twicc.providers.codex.agent import manager as module
 
-    _install_factory_fakes(monkeypatch, [])
+    install_codex_factory_fakes(monkeypatch, [])
     home = tmp_path / "codex"
     home.mkdir()
     marker = tmp_path / "mcp-started"

@@ -1964,7 +1964,7 @@ def main() -> None:
     import os
     import sys
 
-    from twicc.ephemeral_marker import EPHEMERAL_RUN_ENV
+    from twicc.paths import EPHEMERAL_RUN_ENV
 
     if os.environ.get(EPHEMERAL_RUN_ENV):
         print(

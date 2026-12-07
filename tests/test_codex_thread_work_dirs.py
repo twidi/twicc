@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from copy import deepcopy
-from types import SimpleNamespace
 
-from twicc.providers.codex.agent import manager as manager_module
+from tests.agent_start_helpers import install_codex_factory_fakes
 from twicc.providers.codex.agent.manager import (
     CodexAgentManager,
     _apply_auto_review_network,
@@ -17,81 +15,9 @@ from twicc.providers.codex.agent.manager import (
 from twicc.providers.helpers import AgentSettings
 
 
-class _FakeCodex:
-    def __init__(self) -> None:
-        self.start_calls: list[dict] = []
-        self.resume_calls: list[tuple[str, dict]] = []
-        self.started_thread: _FakeThread | None = None
-
-    async def thread_start_with_policy(self, **kwargs):
-        self.start_calls.append(deepcopy(kwargs))
-        self.started_thread = _FakeThread("canonical-id")
-        return self.started_thread
-
-    async def thread_resume_with_policy(self, thread_id, **kwargs):
-        self.resume_calls.append((thread_id, deepcopy(kwargs)))
-        return SimpleNamespace(id=thread_id)
-
-    async def close(self) -> None:
-        pass
-
-
-class _FakeAgent:
-    def __init__(self, **kwargs) -> None:
-        self.kwargs = kwargs
-        self.seeded_pending_id: str | None = None
-        self.context_reset = False
-
-    async def _seed_context_baseline(self, *, pending_id: str) -> None:
-        self.seeded_pending_id = pending_id
-
-    def _reset_context_baseline(self) -> None:
-        self.context_reset = True
-
-
-class _FakeThread:
-    def __init__(self, thread_id: str) -> None:
-        self.id = thread_id
-        self.settings_updates: list[dict] = []
-
-    async def update_settings_with_policy(self, **kwargs) -> None:
-        self.settings_updates.append(deepcopy(kwargs))
-
-
-def _install_factory_fakes(monkeypatch, work_dirs: list[str]):
-    codex = _FakeCodex()
-    resolved: list[tuple[str, str | None]] = []
-
-    async def fake_make_codex_config(*, cwd, disable_async_questions, use_agent_launcher):
-        assert disable_async_questions is True
-        # Interactive agents go through the optional process launcher.
-        assert use_agent_launcher is True
-        return {"cwd": cwd}
-
-    async def fake_resolve(session_id, *, pending_id=None):
-        resolved.append((session_id, pending_id))
-        return work_dirs
-
-    monkeypatch.setattr(manager_module, "make_codex_config", fake_make_codex_config)
-    monkeypatch.setattr(manager_module, "TwiccAsyncCodex", lambda *, config: codex)
-    monkeypatch.setattr(manager_module, "attach_stderr_logging", lambda *args: None)
-    monkeypatch.setattr(manager_module, "resolve_and_create_work_dirs", fake_resolve)
-    monkeypatch.setattr(manager_module, "CodexAgent", _FakeAgent)
-    monkeypatch.setattr(manager_module, "inject_context", lambda *args, **kwargs: None)
-
-    from twicc import mcp
-    from twicc.core.services import trust
-    from twicc.mcp import identity
-
-    monkeypatch.setattr(mcp, "mcp_enabled", lambda: False)
-    monkeypatch.setattr(trust, "project_is_untrusted", lambda project_id, directory=None: False)
-    monkeypatch.setattr(identity, "register_draft_alias", lambda *args: None)
-    return codex, resolved
-
-
 def test_new_thread_updates_canonical_work_dirs_without_resume(monkeypatch) -> None:
     roots = ["/data/artifacts/canonical-id", "/data/scratch/canonical-id"]
-    codex, resolved = _install_factory_fakes(monkeypatch, roots)
+    codex, resolved = install_codex_factory_fakes(monkeypatch, roots)
 
     async def scenario():
         manager = CodexAgentManager()
@@ -121,7 +47,7 @@ def test_new_thread_updates_canonical_work_dirs_without_resume(monkeypatch) -> N
 
 
 def test_new_fast_thread_forwards_priority_service_tier(monkeypatch) -> None:
-    codex, _ = _install_factory_fakes(monkeypatch, [])
+    codex, _ = install_codex_factory_fakes(monkeypatch, [])
 
     async def scenario():
         manager = CodexAgentManager()
@@ -140,7 +66,7 @@ def test_new_fast_thread_forwards_priority_service_tier(monkeypatch) -> None:
 
 def test_new_yolo_thread_does_not_resume_before_first_turn(monkeypatch) -> None:
     roots = ["/data/artifacts/canonical-id", "/data/scratch/canonical-id"]
-    codex, resolved = _install_factory_fakes(monkeypatch, roots)
+    codex, resolved = install_codex_factory_fakes(monkeypatch, roots)
 
     async def scenario():
         manager = CodexAgentManager()
@@ -164,7 +90,7 @@ def test_new_yolo_thread_does_not_resume_before_first_turn(monkeypatch) -> None:
 
 def test_existing_thread_gets_work_dirs_in_first_resume(monkeypatch) -> None:
     roots = ["/data/artifacts/thread-id", "/data/scratch/thread-id"]
-    codex, resolved = _install_factory_fakes(monkeypatch, roots)
+    codex, resolved = install_codex_factory_fakes(monkeypatch, roots)
 
     async def scenario():
         manager = CodexAgentManager()
@@ -191,7 +117,7 @@ def test_existing_thread_gets_work_dirs_in_first_resume(monkeypatch) -> None:
 def test_frozen_addendum_reaches_start_verbatim_and_is_not_replayed_on_resume(monkeypatch) -> None:
     from twicc.pending_session_attributes import pop_pending_session_attributes, set_pending_session_attributes
 
-    codex, _ = _install_factory_fakes(monkeypatch, [])
+    codex, _ = install_codex_factory_fakes(monkeypatch, [])
     frozen = 'Original user-owned developer instructions.\r\nNo inline artifact retrofit.\n'
     set_pending_session_attributes('frozen-draft', system_prompt_addendum=frozen)
     set_pending_session_attributes('canonical-id', system_prompt_addendum='Do not replay this new value.')
@@ -220,7 +146,7 @@ def test_frozen_addendum_reaches_start_verbatim_and_is_not_replayed_on_resume(mo
 
 
 def test_resumed_standard_thread_forwards_default_service_tier(monkeypatch) -> None:
-    codex, _ = _install_factory_fakes(monkeypatch, [])
+    codex, _ = install_codex_factory_fakes(monkeypatch, [])
 
     async def scenario():
         manager = CodexAgentManager()
@@ -290,7 +216,7 @@ def test_request_user_input_disabled_drops_the_tool_and_the_feature() -> None:
 
 
 def test_new_thread_without_question_widget_disables_request_user_input(monkeypatch) -> None:
-    codex, _ = _install_factory_fakes(monkeypatch, [])
+    codex, _ = install_codex_factory_fakes(monkeypatch, [])
 
     async def scenario():
         manager = CodexAgentManager()
@@ -310,7 +236,7 @@ def test_new_thread_without_question_widget_disables_request_user_input(monkeypa
 
 
 def test_resumed_thread_keeps_request_user_input_when_widget_unset(monkeypatch) -> None:
-    codex, _ = _install_factory_fakes(monkeypatch, [])
+    codex, _ = install_codex_factory_fakes(monkeypatch, [])
 
     async def scenario():
         manager = CodexAgentManager()

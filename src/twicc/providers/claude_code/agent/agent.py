@@ -60,7 +60,7 @@ from twicc.core.services import temporary_folders
 from twicc.core.ui_messages import ui_message, ui_message_text
 from twicc.core.services.attachments.manifest import build_manifest
 from twicc.core.services.attachments.types import AttachmentContent
-from twicc.ephemeral_marker import EPHEMERAL_RUN_ENV, EPHEMERAL_RUN_VALUE
+from twicc.paths import EPHEMERAL_RUN_ENV, EPHEMERAL_RUN_VALUE
 from twicc.pending_session_attributes import read_system_prompt_addendum
 from twicc.providers.claude_code.bin import resolve_bundled_binary
 from twicc.providers.claude_code.constants import FORCED_CLI_SETTINGS

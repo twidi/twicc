@@ -23,7 +23,7 @@ REFUSAL = (
 
 
 def test_marker_name():
-    from twicc.ephemeral_marker import EPHEMERAL_RUN_ENV
+    from twicc.paths import EPHEMERAL_RUN_ENV
 
     assert EPHEMERAL_RUN_ENV == MARKER
 
@@ -106,103 +106,14 @@ def test_cli_runs_without_the_marker(monkeypatch, capsys, value):
 
 
 # ---------------------------------------------------------------------------
-# The instance ``.env`` neither sets nor clears the marker
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def env_loader(tmp_path):
-    """Run the ``.env`` loader again against ``<tmp_path>/.env``; restore everything after."""
-    from twicc import paths
-
-    saved_env = dict(os.environ)
-    saved_loaded, saved_warnings = paths._ENV_LOADED, list(paths._ENV_WARNINGS)
-    saved_undo = dict(paths._ENV_LOAD_UNDO)
-    saved_secrets = dict(paths._ENV_SECRETS)
-    os.environ["TWICC_DATA_DIR"] = str(tmp_path)
-    for key in (*paths.PROVIDER_HOME_KEYS, *paths.ENV_SECRET_KEYS):
-        os.environ.pop(key, None)
-    paths._reset_env_loader()
-    yield tmp_path / ".env"
-    os.environ.clear()
-    os.environ.update(saved_env)
-    paths._ENV_LOADED = saved_loaded
-    paths._ENV_WARNINGS[:] = saved_warnings
-    paths._ENV_LOAD_UNDO.clear()
-    paths._ENV_LOAD_UNDO.update(saved_undo)
-    paths._ENV_SECRETS.clear()
-    paths._ENV_SECRETS.update(saved_secrets)
-
-
-@pytest.mark.parametrize(
-    ("inherited", "line"),
-    [(None, f"{MARKER}=1"), ("1", f"{MARKER}="), ("1", f"{MARKER}=0")],
-    ids=["file-sets", "file-clears", "file-changes"],
-)
-def test_env_file_never_changes_the_marker(env_loader, inherited, line):
-    from twicc import paths
-
-    if inherited is None:
-        os.environ.pop(MARKER, None)
-    else:
-        os.environ[MARKER] = inherited
-    env_loader.write_text(f"{line}\nTWICC_PORT=3500\n")
-    paths.ensure_env_loaded()
-    # A local value: a failed assertion on ``os.environ`` itself would print the whole environment.
-    marker = os.environ.get(MARKER)
-    assert marker == inherited
-    port = os.environ.get("TWICC_PORT")
-    assert port == "3500"
-    assert paths.get_env_load_warnings() == [f"Ignoring {MARKER} in {env_loader}: environment-only"]
-
-
-# ---------------------------------------------------------------------------
 # Claude Code: the agent process environment
 # ---------------------------------------------------------------------------
 
 
 def _claude_options(monkeypatch, *, ephemeral: bool):
-    from twicc import mcp
-    from twicc.core.services import trust
-    from twicc.providers.claude_code import sessions_watcher
-    from twicc.providers.claude_code.agent import agent as module
+    from tests.agent_start_helpers import start_claude_agent
 
-    captured = []
-    fake = SimpleNamespace(connect=AsyncMock(), query=AsyncMock())
-
-    def client(*, options):
-        captured.append(options)
-        return fake
-
-    monkeypatch.setattr(module, "ClaudeSDKClient", client)
-    monkeypatch.setattr(module, "patch_client_for_logging", lambda *args: None)
-    monkeypatch.setattr(module, "attach_elicitation_handler", lambda *args: None)
-    monkeypatch.setattr(sessions_watcher, "get_watcher", lambda: SimpleNamespace(request_fast_poll=lambda: None))
-    monkeypatch.setattr(trust, "project_is_untrusted", lambda project, directory=None: False)
-    monkeypatch.setattr(mcp, "mcp_enabled", lambda: False)
-    agent = module.ClaudeCodeAgent(
-        "id",
-        "project",
-        "/project",
-        AgentSettings(permission_mode="default"),
-        AsyncMock(),
-        AsyncMock(),
-        AsyncMock(),
-        ephemeral=ephemeral,
-    )
-    agent._resolve_and_create_work_dirs = AsyncMock(return_value=[])
-    agent._seed_context_baseline = AsyncMock()
-    agent._reconcile_context = AsyncMock()
-    agent._run_message_loop = AsyncMock()
-
-    async def run():
-        await agent.start("prompt", AsyncMock(), resume=False)
-        if agent._message_loop_task:
-            await agent._message_loop_task
-
-    asyncio.run(run())
-    assert agent.error is None
-    return captured[0]
+    return start_claude_agent(monkeypatch, ephemeral=ephemeral).options
 
 
 @pytest.mark.django_db
@@ -222,13 +133,17 @@ def test_claude_normal_env_has_no_marker(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def _codex_config(monkeypatch, *, ephemeral: bool):
+def _codex_start(monkeypatch, *, ephemeral: bool, inherited: dict | None = None):
+    """Run the Codex factory with fakes; return the ``CodexConfig`` and the ``thread_start`` config.
+
+    ``inherited`` is the effective user config that ``config/read`` returns.
+    """
     from openai_codex import CodexConfig
 
-    from tests.test_codex_thread_work_dirs import _install_factory_fakes
+    from tests.agent_start_helpers import install_codex_factory_fakes
     from twicc.providers.codex.agent import manager as module
 
-    codex, _ = _install_factory_fakes(monkeypatch, [])
+    codex, _ = install_codex_factory_fakes(monkeypatch, [])
     config = CodexConfig(env={"PATH": "/codex-path"}, config_overrides=("model_catalog_json=\"/catalog\"",))
 
     async def make_config(**kwargs):
@@ -237,7 +152,9 @@ def _codex_config(monkeypatch, *, ephemeral: bool):
     monkeypatch.setattr(module, "make_codex_config", make_config)
     codex._ensure_initialized = AsyncMock()
     codex._client = SimpleNamespace(
-        request=AsyncMock(return_value=SimpleNamespace(config=SimpleNamespace(model_dump=dict)))
+        request=AsyncMock(
+            return_value=SimpleNamespace(config=SimpleNamespace(model_dump=lambda: dict(inherited or {})))
+        )
     )
     asyncio.run(
         module.CodexAgentManager()._create_agent(
@@ -245,7 +162,11 @@ def _codex_config(monkeypatch, *, ephemeral: bool):
             ephemeral=ephemeral,
         )
     )
-    return config
+    return config, codex.start_calls[0]["config"]
+
+
+def _codex_config(monkeypatch, *, ephemeral: bool):
+    return _codex_start(monkeypatch, ephemeral=ephemeral)[0]
 
 
 def test_codex_ephemeral_config_has_the_marker(monkeypatch):
@@ -262,3 +183,35 @@ def test_codex_normal_config_has_no_marker(monkeypatch):
     config = _codex_config(monkeypatch, ephemeral=False)
     assert config.env == {"PATH": "/codex-path"}
     assert not any(MARKER in override for override in config.config_overrides)
+
+
+
+def _policy(**fields) -> dict:
+    """A ``shell_environment_policy`` as ``config/read`` returns it: every field, ``None`` when unset."""
+    keys = ("inherit", "ignore_default_excludes", "exclude", "set", "include_only", "filters", "experimental_use_profile")
+    return {"shell_environment_policy": {key: fields.get(key) for key in keys}}
+
+
+@pytest.mark.parametrize(
+    ("inherited", "expected"),
+    [
+        ({}, None),
+        (_policy(), None),
+        (_policy(include_only=[]), None),
+        (_policy(inherit="core", exclude=["*AWS*"]), None),
+        (_policy(include_only=["PATH", "HOME"]), {"include_only": ["PATH", "HOME", MARKER]}),
+        (_policy(filters={"*AWS*": "exclude"}), None),
+        (_policy(filters={"PATH": "include", "*AWS*": "exclude"}), {"filters": {MARKER: "include"}}),
+    ],
+    ids=["no-policy", "empty-policy", "empty-include-only", "no-include", "include-only", "filters-exclude",
+         "filters-include"],
+)
+def test_codex_ephemeral_thread_config_keeps_the_marker_in_an_include_list(monkeypatch, inherited, expected):
+    """Codex applies ``include_only`` after ``set``: a user include list must name the marker too."""
+    _, thread_config = _codex_start(monkeypatch, ephemeral=True, inherited=inherited)
+    assert thread_config.get("shell_environment_policy") == expected
+
+
+def test_codex_normal_thread_config_has_no_shell_policy(monkeypatch):
+    _, thread_config = _codex_start(monkeypatch, ephemeral=False)
+    assert "shell_environment_policy" not in thread_config

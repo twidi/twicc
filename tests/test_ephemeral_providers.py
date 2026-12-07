@@ -72,11 +72,11 @@ def test_addendum_kept_directory_text(provider, explicit):
 
 
 def test_codex_ephemeral_factory_disables_inherited_tools_and_all_persistence(monkeypatch):
-    from tests.test_codex_thread_work_dirs import _install_factory_fakes
+    from tests.agent_start_helpers import install_codex_factory_fakes
     from twicc.providers.codex.agent import manager as module
     from openai_codex import CodexConfig
 
-    codex, resolved = _install_factory_fakes(monkeypatch, ["/forbidden"])
+    codex, resolved = install_codex_factory_fakes(monkeypatch, ["/forbidden"])
     config = CodexConfig()
 
     async def make_config(**kwargs):
@@ -239,45 +239,11 @@ def test_ephemeral_error_during_a_requested_stop_is_not_logged(provider, ephemer
 
 @pytest.mark.django_db(transaction=True)
 def test_claude_start_options_exclude_persistence_crons_mcp_and_work_dirs(monkeypatch):
-    from twicc.providers.claude_code.agent import agent as module
-    from twicc.providers.claude_code import sessions_watcher
-    from twicc.core.services import trust
+    from tests.agent_start_helpers import start_claude_agent
 
-    captured = []
-    fake = SimpleNamespace(connect=AsyncMock(), query=AsyncMock())
-
-    def client(*, options):
-        captured.append(options)
-        return fake
-
-    monkeypatch.setattr(module, "ClaudeSDKClient", client)
-    monkeypatch.setattr(module, "patch_client_for_logging", MagicMock(side_effect=AssertionError("SDK log")))
-    monkeypatch.setattr(module, "attach_elicitation_handler", lambda *args: None)
-    monkeypatch.setattr(sessions_watcher, "get_watcher", lambda: SimpleNamespace(request_fast_poll=lambda: None))
-    monkeypatch.setattr(trust, "project_is_untrusted", lambda project, directory=None: False)
-    agent = module.ClaudeCodeAgent(
-        "id",
-        "project",
-        "/project",
-        AgentSettings(permission_mode="default"),
-        AsyncMock(),
-        AsyncMock(),
-        AsyncMock(),
-        ephemeral=True,
-    )
-    agent._resolve_and_create_work_dirs = AsyncMock(side_effect=AssertionError("work directories"))
-    agent._seed_context_baseline = AsyncMock()
-    agent._reconcile_context = AsyncMock()
-    agent._run_message_loop = AsyncMock()
-
-    async def run():
-        await agent.start("prompt", AsyncMock(), resume=False)
-        if agent._message_loop_task:
-            await agent._message_loop_task
-
-    asyncio.run(run())
-    assert agent.error is None
-    options = captured[0]
+    options, agent, patch_logging = start_claude_agent(monkeypatch, ephemeral=True)
+    patch_logging.assert_not_called()
+    agent._resolve_and_create_work_dirs.assert_not_awaited()
     assert "no-session-persistence" in options.extra_args
     assert options.plugins == []
     assert options.add_dirs == []
@@ -401,11 +367,11 @@ def test_codex_normal_command_forwards_its_admission(monkeypatch):
 
 
 def test_codex_factory_cancellation_closes_initialized_transport(monkeypatch):
-    from tests.test_codex_thread_work_dirs import _install_factory_fakes
+    from tests.agent_start_helpers import install_codex_factory_fakes
     from twicc.providers.codex.agent import manager as module
     from openai_codex import CodexConfig
 
-    codex, _ = _install_factory_fakes(monkeypatch, [])
+    codex, _ = install_codex_factory_fakes(monkeypatch, [])
 
     async def config(**kwargs):
         return CodexConfig()

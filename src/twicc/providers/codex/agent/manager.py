@@ -31,8 +31,8 @@ from twicc.agent.work_dirs import resolve_and_create_work_dirs
 from twicc.context_injection import inject_context
 from twicc.core.enums import Provider
 from twicc.core.ui_messages import ui_message
-from twicc.ephemeral_marker import EPHEMERAL_RUN_ENV, EPHEMERAL_RUN_VALUE
 from twicc.logging_context import provider_log_context
+from twicc.paths import EPHEMERAL_RUN_ENV, EPHEMERAL_RUN_VALUE
 from twicc.pending_session_attributes import get_pending_session_attributes
 from twicc.providers.helpers import AgentSettings, get_provider_helpers
 
@@ -1460,10 +1460,13 @@ async def build_codex_thread_config(
         )
         # RPC override keys do not parse TOML quoting. A nested table
         # preserves literal server names and merges their transport settings.
+        inherited_config = inherited.config.model_dump()
         thread_config["mcp_servers"] = {
             name: {"enabled": False}
-            for name in inherited.config.model_dump().get("mcp_servers", {})
+            for name in inherited_config.get("mcp_servers", {})
         }
+        if (policy := _ephemeral_shell_policy(inherited_config.get("shell_environment_policy"))) is not None:
+            thread_config["shell_environment_policy"] = policy
     elif mcp_enabled():
         thread_config["mcp_servers"] = {"twicc": _twicc_mcp_server_config(session_id)}
         _apply_codex_mcp_context_mode(thread_config)
@@ -1484,6 +1487,32 @@ async def build_codex_thread_config(
         # Per-turn policy independently reasserts network_access.
         _apply_auto_review_network(thread_config)
     return thread_config
+
+
+def _ephemeral_shell_policy(inherited: dict | None) -> dict | None:
+    """The ``shell_environment_policy`` thread entry that keeps the ephemeral run marker, if one is needed.
+
+    Codex builds a shell environment in this order: ``inherit``, excludes, ``set``, then the
+    include list (``include_only``, or the ``include`` entries of ``filters``). The ``set``
+    override (``_create_agent``) survives every step but the last: a non-empty user include list
+    drops the marker. So the marker joins that list, in the representation the user config uses.
+    A legacy ``include_only`` array replaces wholesale on merge: send the whole list. ``filters``
+    entries merge by pattern: send the marker entry only. Mixing the two forms in one layer is a
+    Codex error, and a layer with the other form displaces the lower one: never mix them.
+
+    ``inherited`` is the effective ``shell_environment_policy`` that ``config/read`` returns.
+    """
+    if not isinstance(inherited, dict):
+        return None
+    filters = inherited.get("filters")
+    if isinstance(filters, dict):
+        if any(action == "include" for action in filters.values()):
+            return {"filters": {EPHEMERAL_RUN_ENV: "include"}}
+        return None
+    include_only = inherited.get("include_only")
+    if include_only:
+        return {"include_only": [*include_only, EPHEMERAL_RUN_ENV]}
+    return None
 
 
 def _twicc_mcp_server_config(session_id: str) -> dict:

@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from tests import test_projectless_creation as creation
+from tests.agent_start_helpers import start_claude_agent
 from tests.test_ephemeral_lifecycle import Agent, Manager
 from tests.test_projectless_creation import SESSION_ID, make_folder, payload, run
 from twicc import backend_stop, synced_settings
@@ -30,7 +31,7 @@ from twicc.core.enums import Provider
 from twicc.core.models import Project, ProjectlessFolder
 from twicc.core.services import projectless_folders as folders
 from twicc.core.services import temporary_folder_cleanup as cleanup
-from twicc.core.services import temporary_folders, trust
+from twicc.core.services import temporary_folders
 from twicc.core.services.session_creation import create_session_from_drop_payload, create_session_from_payload
 from twicc.paths import path_to_project_id
 from twicc.pending_session_attributes import get_pending_session_attributes, set_pending_session_attributes
@@ -488,38 +489,7 @@ def test_dead_ephemeral_agent_schedules_run_end(monkeypatch, way):
 
 def claude_env(monkeypatch, cwd, *, ephemeral):
     """Start a Claude Code agent with a fake SDK client and return the env of its options."""
-    from twicc.providers.claude_code import sessions_watcher
-    from twicc.providers.claude_code.agent import agent as module
-
-    captured = []
-    fake = SimpleNamespace(connect=AsyncMock(), query=AsyncMock())
-
-    def client(*, options):
-        captured.append(options)
-        return fake
-
-    monkeypatch.setattr(module, "ClaudeSDKClient", client)
-    monkeypatch.setattr(module, "patch_client_for_logging", lambda client, *args, **kwargs: None)
-    monkeypatch.setattr(module, "attach_elicitation_handler", lambda *args: None)
-    monkeypatch.setattr(sessions_watcher, "get_watcher", lambda: SimpleNamespace(request_fast_poll=lambda: None))
-    monkeypatch.setattr(trust, "project_is_untrusted", lambda project, directory=None: False)
-    agent = module.ClaudeCodeAgent(
-        "id", "project", cwd, AgentSettings(permission_mode="default"),
-        AsyncMock(), AsyncMock(), AsyncMock(), ephemeral=ephemeral,
-    )
-    agent._resolve_and_create_work_dirs = AsyncMock(return_value=[])
-    agent._seed_context_baseline = AsyncMock()
-    agent._reconcile_context = AsyncMock()
-    agent._run_message_loop = AsyncMock()
-
-    async def scenario():
-        await agent.start("prompt", AsyncMock(), resume=False)
-        if agent._message_loop_task:
-            await agent._message_loop_task
-
-    asyncio.run(scenario())
-    assert agent.error is None
-    return captured[0].env
+    return start_claude_agent(monkeypatch, cwd, ephemeral=ephemeral).options.env
 
 
 @pytest.mark.parametrize("case", ["temporary", "normal_folder", "project_ephemeral", "project"])
