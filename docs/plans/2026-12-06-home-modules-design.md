@@ -285,8 +285,8 @@ One Pointer Events gesture (`dragGesture.js`):
 | Mouse | After a 4px move. |
 | Touch, pen | After a 400ms press that stays within 8px. A move before that scrolls the page and cancels the drag. |
 
-- An active touch drag cancels `touchmove`, so the page does not scroll under the finger. The long press does not open the context menu.
-- The page auto-scrolls near the viewport edges.
+- An active touch drag cancels `touchmove`, and it locks the page scroll (`utils/scrollLock.js`): hidden overflow, and any scroll that still lands is undone. Cancelling `touchmove` is not enough: Firefox for Android pans the page once its own long press fired (500 ms), whatever the page cancels. The long press does not open the context menu.
+- The page auto-scrolls near the viewport edges, on both axes, through the lock. The edge zone is about a seventh of the viewport (40 to 100px), so the finger does not have to touch the edge. The speed grows with the depth in the zone. The top zone starts below the sticky edit bar. Auto-scroll waits for a first move: a module pressed near an edge does not scroll away at once.
 - Escape cancels.
 - During the drag the other modules move to the preview order. A dashed placeholder marks the drop slot.
 - Drop index (`pickDropIndex`): every index is tried. The slot whose center is the closest to the dragged module's center wins. The current index wins unless another one is 12px closer. The result is a pure function of the pointer, so it does not flicker.

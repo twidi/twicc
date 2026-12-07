@@ -10,6 +10,7 @@ import {
     cancelSessionLinkDrag, isSessionLinkDragActive, startSessionLinkDrag,
 } from '../../../composables/useSessionLinkDrag.js'
 import * as placementUtils from '../../../utils/sidebarPlacement.js'
+import { lockScroll } from '../../../utils/scrollLock.js'
 
 const source = readFileSync(new URL('./SessionListItem.vue', import.meta.url), 'utf8')
 const { descriptor } = parse(source, { filename: 'SessionListItem.vue' })
@@ -38,6 +39,7 @@ function fixture(t, overrides = {}, contextOverrides = {}) {
         setTimeout, clearTimeout,
         ref: value => ({ value }),
         useSessionLinkTarget: () => ({ targetSessionId: { value: null } }),
+        lockScroll,
         isSidebarGroupingSession: placementUtils.isSidebarGroupingSession,
         window: { addEventListener() {}, removeEventListener() {} },
         ...contextOverrides,
@@ -174,7 +176,8 @@ test('recycling or unmounting a row cancels its pending long press', t => {
 })
 
 function useDragController(t) {
-    const window = new EventTarget()
+    // A browser window: the drag schedules its auto-scroll on animation frames.
+    const window = Object.assign(new EventTarget(), { requestAnimationFrame: () => 1, cancelAnimationFrame() {} })
     const document = { body: { style: {}, classList: { add() {}, remove() {} } } }
     Object.assign(globalThis, { window, document })
     t.after(() => {

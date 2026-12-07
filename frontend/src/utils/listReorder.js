@@ -20,20 +20,37 @@ export function getDropIndex(rects, from, centerY) {
     return target
 }
 
-export function getScrollStep(y, top, bottom) {
-    if (bottom <= top) return 0
-    const edge = Math.min(48, (bottom - top) / 3)
-    if (y < top + edge) return -Math.ceil(12 * Math.min(1, (top + edge - y) / edge))
-    if (y > bottom - edge) return Math.ceil(12 * Math.min(1, (y - bottom + edge) / edge))
-    return 0
+// Auto-scroll of a drag near the edges of a scroll area. The zone is wide enough
+// to reach without touching the edge (a finger hides what is under it): about a
+// seventh of the area, kept between EDGE_MIN and EDGE_MAX. The speed grows with
+// the depth in the zone, slow at its inner border, SCROLL_STEP_MAX px per frame
+// at the edge and beyond.
+export const SCROLL_STEP_MAX = 20
+const EDGE_RATIO = 0.15
+const EDGE_MIN = 40
+const EDGE_MAX = 100
+
+/** Pixels to scroll this frame along one axis: negative toward `start`, positive toward `end`, 0 outside the zones. */
+export function getScrollStep(position, start, end) {
+    const size = end - start
+    if (size <= 0) return 0
+    const edge = Math.min(size / 3, Math.max(EDGE_MIN, Math.min(EDGE_MAX, size * EDGE_RATIO)))
+    let depth = 0
+    if (position < start + edge) depth = position - (start + edge)
+    else if (position > end - edge) depth = position - (end - edge)
+    if (!depth) return 0
+    const ratio = Math.min(1, Math.abs(depth) / edge)
+    return Math.sign(depth) * Math.max(1, Math.round(SCROLL_STEP_MAX * ratio * ratio))
 }
 
+/** The scroll containers around `element`, closest first (either axis). */
 export function getReorderScrollParents(element, view) {
     const parents = []
     // Follow slots into wa-dialog's shadow DOM: its body owns the scrolling.
     for (let node = element; node; node = node.assignedSlot || node.parentElement || node.getRootNode()?.host) {
         if (node.nodeType !== 1) continue
-        if (/(auto|scroll)/.test(view.getComputedStyle(node).overflowY)) parents.push(node)
+        const style = view.getComputedStyle(node)
+        if (/(auto|scroll)/.test(`${style.overflowX} ${style.overflowY}`)) parents.push(node)
     }
     return parents
 }

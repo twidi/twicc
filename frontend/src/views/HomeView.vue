@@ -109,6 +109,13 @@ function stopEditing() {
     editing.value = false
 }
 
+// The edit bar sticks to the top: a module dragged under it is already at the
+// page's top edge, for the auto-scroll.
+const editBarRef = ref(null)
+function editBarBottom() {
+    return editBarRef.value?.getBoundingClientRect().bottom ?? 0
+}
+
 function handleHomeSaved({ id, mode }) {
     if (mode === 'rename') return
     homesStore.showHome(id)
@@ -257,7 +264,7 @@ onBeforeUnmount(() => {
             <StartupProgressCallout />
 
             <!-- Edit mode toolbar -->
-            <div v-if="editing && currentHome" class="home-edit-bar" role="toolbar" :aria-label="$t('home.edit.toolbar')">
+            <div v-if="editing && currentHome" ref="editBarRef" class="home-edit-bar" role="toolbar" :aria-label="$t('home.edit.toolbar')">
                 <span class="home-edit-title">
                     <wa-icon name="pen"></wa-icon>
                     {{ $t('home.edit.editing', { name: currentHome.name }) }}
@@ -321,6 +328,7 @@ onBeforeUnmount(() => {
                         :key="currentHome.id"
                         :modules="shownModules"
                         :editing="editing"
+                        :page-inset-top="editBarBottom"
                         @move="onModuleMove"
                         @remove="onModuleRemove"
                         @span="onModuleSpan"

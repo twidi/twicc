@@ -3,6 +3,7 @@
 import { computed, nextTick, reactive, shallowReactive } from 'vue'
 import { useRoute } from 'vue-router'
 import { useFramePoolStore } from '../stores/framePool.js'
+import { getScrollStep } from '../utils/listReorder.js'
 
 // sessionId -> { el: () => HTMLElement | null, insert: (markdown, { input }) => Promise<boolean> }
 // Shallow: entries stay raw objects, so an unregister can compare them by identity.
@@ -76,6 +77,7 @@ function moveTo(x, y) {
     recordPoint(x, y)
     exitSidebarToChat(x, y)
     refreshDestination()
+    scheduleAutoScroll()
 }
 
 function exitSidebarToChat(x, y) {
@@ -108,6 +110,41 @@ function onSidebarScroll() {
         nextTick(() => {
             if (active === drag) refreshDestination()
         })
+    })
+}
+
+// A grouping drag scrolls the list when the pointer nears its top or bottom
+// edge, so a row out of view can be reached. Only while the pointer is over the
+// list's width: a drag on its way to the chat leaves the list alone. A frame
+// runs only while there is something to scroll.
+function autoScrollStep(drag) {
+    const root = drag.sidebarDrop?.root
+    if (!root?.isConnected || drag.releasing || drag.exitedToChat || drag.travel < MIN_DROP_TRAVEL) return 0
+    const { x, y } = sessionLinkDrag
+    const rect = root.getBoundingClientRect()
+    if (x < rect.left || x > rect.right) return 0
+    return getScrollStep(y, Math.max(0, rect.top), Math.min(window.innerHeight, rect.bottom))
+}
+
+function scheduleAutoScroll() {
+    const drag = active
+    if (!drag || drag.autoScrollFrame !== null || !autoScrollStep(drag)) return
+    drag.autoScrollFrame = window.requestAnimationFrame(() => {
+        drag.autoScrollFrame = null
+        if (active !== drag) return
+        const step = autoScrollStep(drag)
+        if (!step) return
+        const root = drag.sidebarDrop.root
+        // A touch drag pins the list: scroll through the pin, which keeps the new position.
+        let moved
+        if (drag.scrollListBy) moved = drag.scrollListBy(root, step)
+        else {
+            const before = root.scrollTop
+            root.scrollTop += step
+            moved = root.scrollTop !== before
+        }
+        // At the list's end, wait for the next move.
+        if (moved) scheduleAutoScroll()
     })
 }
 
@@ -203,12 +240,14 @@ let clickGuardInstalled = false
 function releaseScrollPin(drag) {
     const releasePin = drag.releaseScrollPin
     drag.releaseScrollPin = null
+    drag.scrollListBy = null
     releasePin?.()
 }
 
 function finish() {
     active.sidebarDrop?.root.removeEventListener('scroll', onSidebarScroll)
     if (active.sidebarScrollFrame !== null) window.cancelAnimationFrame(active.sidebarScrollFrame)
+    if (active.autoScrollFrame !== null) window.cancelAnimationFrame(active.autoScrollFrame)
     window.removeEventListener('pointermove', onPointerMove)
     window.removeEventListener('pointerup', onPointerUp)
     window.removeEventListener('pointercancel', onPointerCancel)
@@ -241,6 +280,7 @@ function notifyEnd(dragId, inserted = false, grouped = false) {
  * @param {{
  *     pointerId?: number, pointerType: string, touchId?: number, x: number, y: number,
  *     releaseScrollPin?: () => void,
+ *     scrollListBy?: (element: HTMLElement, dy: number) => boolean,
  *     sidebarDrop?: {
  *         root: HTMLElement,
  *         eligibility: (sourceId: string, targetId: string) => 'eligible' | 'same_parent' | 'cycle' | 'invalid',
@@ -251,7 +291,7 @@ function notifyEnd(dragId, inserted = false, grouped = false) {
  * }} options
  * @returns {() => void} Cancel this drag if it is still active.
  */
-export function startSessionLinkDrag(session, { pointerId, pointerType, touchId, x, y, sidebarDrop, releaseScrollPin }) {
+export function startSessionLinkDrag(session, { pointerId, pointerType, touchId, x, y, sidebarDrop, releaseScrollPin, scrollListBy }) {
     if (active) cancelSessionLinkDrag()
     if (!clickGuardInstalled) {
         window.addEventListener('click', onCapturedClick, true)
@@ -263,8 +303,8 @@ export function startSessionLinkDrag(session, { pointerId, pointerType, touchId,
     framePool.beginDividerDrag()
     const dragId = ++nextDragId
     active = {
-        dragId, pointerId, touchId, sidebarDrop, sidebarScrollFrame: null, travel: 0,
-        releaseScrollPin, releasing: false, cancelled: false, exitedToChat: false, chatExitFlush: null,
+        dragId, pointerId, touchId, sidebarDrop, sidebarScrollFrame: null, autoScrollFrame: null, travel: 0,
+        releaseScrollPin, scrollListBy, releasing: false, cancelled: false, exitedToChat: false, chatExitFlush: null,
         previousUserSelect: document.body.style.userSelect, framePool,
     }
     Object.assign(sessionLinkDrag, { session, x, y, pointerType })

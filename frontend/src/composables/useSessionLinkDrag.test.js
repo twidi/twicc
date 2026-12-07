@@ -477,3 +477,67 @@ test('a release from a different touch cannot group the source', async t => {
     assert.deepEqual(moves, [])
     assert.equal(isSessionLinkDragActive(), false)
 })
+
+// A list 0..300 wide, 100..700 high, in an 800px window: its edge zones are 90px high.
+function scrollingSidebar({ maxScroll = 1000 } = {}) {
+    const fixture = sidebarFixture()
+    let top = 0
+    Object.assign(fixture.sidebarDrop.root, {
+        isConnected: true,
+        getBoundingClientRect: () => ({ left: 0, right: 300, top: 100, bottom: 700 }),
+    })
+    Object.defineProperty(fixture.sidebarDrop.root, 'scrollTop', {
+        get: () => top,
+        set: value => { top = Math.max(0, Math.min(maxScroll, value)) },
+    })
+    return fixture
+}
+
+test('a grouping drag scrolls the list near its edges, without touching them', t => {
+    win.innerHeight = 800
+    const { sidebarDrop } = scrollingSidebar({ maxScroll: 40 })
+    const { root } = sidebarDrop
+    t.after(cancelSessionLinkDrag)
+    zoneAt = () => null
+    startSessionLinkDrag(session, { pointerId: 7, pointerType: 'mouse', x: 150, y: 400, sidebarDrop })
+    win.dispatchEvent(move('pointermove', 150, 420))
+    assert.equal(animationFrames.size, 0, 'the middle of the list never schedules a frame')
+
+    win.dispatchEvent(move('pointermove', 150, 650))
+    assert.equal(animationFrames.size, 1, '50px above the bottom edge')
+    runAnimationFrame()
+    assert.ok(root.scrollTop > 0, 'the list scrolls down')
+    while (animationFrames.size) runAnimationFrame()
+    assert.equal(root.scrollTop, 40, 'it keeps scrolling to the end of the list, then stops')
+
+    win.dispatchEvent(move('pointermove', 150, 110))
+    runAnimationFrame()
+    assert.ok(root.scrollTop < 40, 'near the top edge, the list scrolls up')
+
+    const before = root.scrollTop
+    win.dispatchEvent(move('pointermove', 450, 110))
+    while (animationFrames.size) runAnimationFrame()
+    assert.equal(root.scrollTop, before, 'outside the list width (on the way to the chat), nothing scrolls')
+})
+
+test('a touch grouping drag scrolls through the pin, and stops after a handoff to the chat', t => {
+    win.innerHeight = 800
+    const { sidebarDrop } = scrollingSidebar()
+    t.after(cancelSessionLinkDrag)
+    zoneAt = () => null
+    const scrolls = []
+    let exit = false
+    sidebarDrop.exitToChat = () => exit
+    startSessionLinkDrag(session, { pointerType: 'touch', touchId: 1, x: 150, y: 400, sidebarDrop,
+        releaseScrollPin() {}, scrollListBy: (element, dy) => { scrolls.push([element, dy]); return true } })
+    win.dispatchEvent(touchEvent('touchmove', [[150, 690]]))
+    runAnimationFrame()
+    assert.equal(scrolls.length, 1)
+    assert.equal(scrolls[0][0], sidebarDrop.root)
+    assert.ok(scrolls[0][1] > 0)
+    assert.equal(sidebarDrop.root.scrollTop, 0, 'the pin scrolls the list, not the drag directly')
+    exit = true
+    win.dispatchEvent(touchEvent('touchmove', [[150, 695]]))
+    while (animationFrames.size) runAnimationFrame()
+    assert.equal(scrolls.length, 1, 'once handed off to the chat, the list stays still')
+})

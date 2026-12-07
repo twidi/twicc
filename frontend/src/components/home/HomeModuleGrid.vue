@@ -19,6 +19,8 @@ const props = defineProps({
     /** Modules to show, in order: `{ key, type, span }`, known types only. */
     modules: { type: Array, required: true },
     editing: { type: Boolean, default: false },
+    /** Viewport pixels hidden at the top (the sticky edit bar): the drag's auto-scroll zone starts below them. */
+    pageInsetTop: { type: Function, default: () => 0 },
 })
 const emit = defineEmits(['move', 'remove', 'span'])
 const { t } = useI18n()
@@ -184,6 +186,7 @@ function onModulePointerDown(event, module, index) {
             updateDrag(point)
         },
         onMove: updateDrag,
+        pageInsetTop: props.pageInsetTop,
         onEnd: (commit) => {
             const { from, target } = drag
             drag.key = null

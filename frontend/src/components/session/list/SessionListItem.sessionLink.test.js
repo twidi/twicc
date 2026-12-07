@@ -6,6 +6,7 @@ import { parse, compileScript } from '@vue/compiler-sfc'
 import { createPinia, setActivePinia } from 'pinia'
 import { useSessionSelectionStore } from '../../../stores/sessionSelection.js'
 import * as placementUtils from '../../../utils/sidebarPlacement.js'
+import { lockScroll } from '../../../utils/scrollLock.js'
 
 // Same vm harness as SessionListItem.touch.test.js, with a real EventTarget as
 // `window` so the row's pointer listeners can be driven.
@@ -43,6 +44,7 @@ function fixture(t, { target = 'open', props: extraProps = {} } = {}) {
         useDragHover: () => ({ cancel() {} }),
         useSessionLinkTarget: () => ({ targetSessionId: targetRef }),
         sessionLinkDrag: dragState,
+        lockScroll,
         isSidebarGroupingSession: placementUtils.isSidebarGroupingSession,
         isSessionLinkDragActive: () => false,
         startSessionLinkDrag: (session, pointer) => {

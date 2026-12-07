@@ -11,7 +11,8 @@ import {
 
 const source = readFileSync(new URL('./ProjectView.vue', import.meta.url), 'utf8')
 const sidebarScript = source.slice(source.indexOf('function syncSidebarState()'), source.indexOf('async function handleRailToggle()'))
-const win = new EventTarget()
+// A browser window: the drag schedules its auto-scroll on animation frames.
+const win = Object.assign(new EventTarget(), { requestAnimationFrame: () => 1, cancelAnimationFrame() {} })
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
 function fixture(t, { composerId = 'chat', insert = async () => true, narrow = true, chatHit = true } = {}) {

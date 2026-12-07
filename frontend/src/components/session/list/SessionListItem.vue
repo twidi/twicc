@@ -39,6 +39,7 @@ import {
     isSessionLinkDragActive, sessionLinkDrag, SIDEBAR_SESSION_DROP_ATTR, startSessionLinkDrag, useSessionLinkTarget,
 } from '../../../composables/useSessionLinkDrag.js'
 import { buildSessionLinkMarkdown } from '../../../utils/sessionLink.js'
+import { lockScroll } from '../../../utils/scrollLock.js'
 import { isSidebarGroupingSession } from '../../../utils/sidebarPlacement.js'
 import { registerSelectedActiveRow } from '../../../utils/sidebarSelectedActiveRows.js'
 import ProjectBadge from '../../project/ProjectBadge.vue'
@@ -497,29 +498,25 @@ function onMouseGestureMove(event) {
     })
 }
 
-// Pin the list after the long press. Restore its position and scrolling when
-// the gesture ends or hands off to the chat.
+// Pin the list after the long press (see utils/scrollLock.js): the browser may
+// still pan it under the finger. The drag scrolls it on purpose near its edges.
+// Restore its scrolling when the gesture ends or hands off to the chat.
 let touchScroller = null
 let scrollPin = null
 
 function pinListScroll() {
     if (!touchScroller || scrollPin) return
-    scrollPin = { el: touchScroller, top: touchScroller.scrollTop, overflowY: touchScroller.style.overflowY }
-    touchScroller.style.overflowY = 'hidden'
-    touchScroller.addEventListener('scroll', keepListPinned, { passive: true })
+    scrollPin = lockScroll([touchScroller])
 }
 
 function keepListPinned() {
-    if (scrollPin && scrollPin.el.scrollTop !== scrollPin.top) scrollPin.el.scrollTop = scrollPin.top
+    scrollPin?.keep()
 }
 
 function unpinListScroll(pin) {
     if (!pin || scrollPin !== pin) return
-    const { el, top, overflowY } = pin
     scrollPin = null
-    el.removeEventListener('scroll', keepListPinned)
-    el.style.overflowY = overflowY
-    el.scrollTop = top
+    pin.release()
 }
 
 function beginTouchLinkDrag(touch) {
@@ -531,6 +528,7 @@ function beginTouchLinkDrag(touch) {
         pointerType: 'touch', touchId: touch.identifier, x: touch.clientX, y: touch.clientY,
         sidebarDrop: sidebarDropId.value ? props.sidebarDrop : null,
         releaseScrollPin: pin ? () => unpinListScroll(pin) : undefined,
+        scrollListBy: pin ? (element, dy) => pin.scrollBy(element, 0, dy) : undefined,
     })
 }
 

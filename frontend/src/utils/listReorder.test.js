@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { moveVisibleItems, getDropIndex, getScrollStep, startListReorder } from './listReorder.js'
+import { moveVisibleItems, getDropIndex, getScrollStep, SCROLL_STEP_MAX, startListReorder } from './listReorder.js'
 
 test('moving across multiple visible rows preserves hidden slots', () => {
     const items = ['a', 'hidden', 'b', 'c', 'hidden-2', 'd']
@@ -30,10 +30,25 @@ test('drop position crosses variable-height rows in either direction and clamps 
 })
 
 test('auto-scroll runs only near the visible scroll edges', () => {
-    assert.equal(getScrollStep(100, 100, 400), -12)
-    assert.equal(getScrollStep(400, 100, 400), 12)
+    assert.equal(getScrollStep(100, 100, 400), -SCROLL_STEP_MAX)
+    assert.equal(getScrollStep(400, 100, 400), SCROLL_STEP_MAX)
     assert.equal(getScrollStep(250, 100, 400), 0)
-    assert.equal(getScrollStep(20, 100, 400), -12)
+    assert.equal(getScrollStep(20, 100, 400), -SCROLL_STEP_MAX, 'past the edge: full speed')
+    assert.equal(getScrollStep(500, 100, 400), SCROLL_STEP_MAX)
+    assert.equal(getScrollStep(100, 400, 100), 0, 'an empty area never scrolls')
+})
+
+test('the edge zone is reachable without touching the edge, and the speed grows with its depth', () => {
+    // A phone-sized area (700px): a 100px zone.
+    assert.equal(getScrollStep(101, 0, 700), 0, 'just past the zone')
+    assert.ok(getScrollStep(99, 0, 700) < 0, 'just inside the zone')
+    const slow = Math.abs(getScrollStep(80, 0, 700))
+    const fast = Math.abs(getScrollStep(20, 0, 700))
+    assert.ok(slow >= 1 && slow < fast && fast < SCROLL_STEP_MAX, `${slow} < ${fast} < max`)
+    assert.ok(getScrollStep(640, 0, 700) > 0, '60px from the bottom edge scrolls down')
+    // A small area keeps a middle where nothing scrolls.
+    assert.equal(getScrollStep(60, 0, 90), 0)
+    assert.ok(getScrollStep(25, 0, 90) < 0)
 })
 
 function eventTarget() {
