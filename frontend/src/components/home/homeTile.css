@@ -71,7 +71,7 @@
     font-weight: 600;
 }
 
-/* The tile's buttons ("new session", menu), pushed to the right. */
+/* The tile's buttons, pushed to the right. */
 .home-tile-end {
     display: inline-flex;
     align-items: center;

@@ -48,7 +48,7 @@ test('the home shows the projectless block before the workspaces, not in the pro
     const module = read('../home/modules/ProjectlessModule.vue')
     // No block title outside the tile: the tile names the group itself.
     assert.doesNotMatch(module, /HomeModuleHeader|HelpIconButton|\$t\(/)
-    assert.match(read('../home/HomeProjectTile.vue'), /<ProjectBadge :project-id="projectId" group class="home-tile-name" \/>/)
+    assert.match(read('../home/HomeProjectTile.vue'), /<ProjectBadge :project-id="projectId" group :trust="false" class="home-tile-name" \/>/)
     assert.match(module, /<HomeProjectTile v-if="projectlessProject" :project-id="projectlessProject\.id" @select="handleSelect" \/>/)
 })
 

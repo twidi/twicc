@@ -2,9 +2,9 @@
 // Home module: the projects as compact tiles (named projects first, then the
 // others), with a "new project" button. Archived projects are left out; the
 // details live on each project's page. Each tile's menu edits (dialog owned
-// here, one for every tile) or archives its project. The create dialog
-// belongs to the home page: the module asks for it with the window event the
-// command palette also uses.
+// here, one for every tile) or archives its project; its "New session" entry is
+// the tile's own. The create dialog belongs to the home page: the module asks
+// for it with the window event the command palette also uses.
 import { computed, ref, useId } from 'vue'
 import { useRouter } from 'vue-router'
 import { useDataStore } from '../../../stores/data'
@@ -48,7 +48,7 @@ function handleCreate() {
 </script>
 
 <template>
-    <div>
+    <div class="projects-module">
         <HomeModuleHeader :label="$t('common.entities.projects')">
             <HelpIconButton help-key="projects" :label="$t('help.projects')" />
             <wa-button :id="createButtonId" variant="neutral" appearance="plain" size="small" @click="handleCreate">
@@ -57,7 +57,7 @@ function handleCreate() {
             <AppTooltip :for="createButtonId">{{ $t('project.actions.create') }}</AppTooltip>
         </HomeModuleHeader>
 
-        <div v-if="namedProjects.length" class="home-tile-grid">
+        <div v-if="namedProjects.length" class="home-tile-grid home-tile-grid--named">
             <HomeProjectTile v-for="project in namedProjects" :key="project.id" :project-id="project.id" @select="handleSelect" @menu-select="handleMenuSelect" />
         </div>
 
@@ -76,9 +76,23 @@ function handleCreate() {
 
 <style scoped>
 .home-tile-grid {
+    --home-tile-gap: var(--wa-space-s);
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
-    gap: var(--wa-space-s);
+    gap: var(--home-tile-gap);
+}
+
+/* The module's width decides how many named projects share a row (below). */
+.projects-module {
+    container: projects-module / inline-size;
+}
+
+/* The named projects: two per row at least from 20rem (320px: a phone), whatever the home's
+   columns; more as soon as 13rem tiles fit. Narrower: one per row (the rule above). */
+@container projects-module (width >= 20rem) {
+    .home-tile-grid--named {
+        grid-template-columns: repeat(auto-fill, minmax(min(calc((100% - var(--home-tile-gap)) / 2), 13rem), 1fr));
+    }
 }
 
 .home-tile-subheader {

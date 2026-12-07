@@ -89,6 +89,12 @@ const props = defineProps({
         type: Boolean,
         default: false,
     },
+    // Whether to show the lock of an untrusted project. Turned off where the
+    // badge carries no state mark at all (the home's project tiles).
+    trust: {
+        type: Boolean,
+        default: true,
+    },
 })
 
 const store = useDataStore()
@@ -132,7 +138,7 @@ const { iconUrl, dotColor } = useProjectMark(toRef(props, 'projectId'), {
 // Whether to flag this project as untrusted (effective trust ≠ trusted, i.e.
 // explicitly untrusted OR unknown). Resolved from the store's cached set; a
 // worktree already inherits its main repository's trust there.
-const untrusted = computed(() => !isProjectless.value && store.untrustedProjectIds.has(props.projectId))
+const untrusted = computed(() => props.trust && !isProjectless.value && store.untrustedProjectIds.has(props.projectId))
 </script>
 
 <template>
