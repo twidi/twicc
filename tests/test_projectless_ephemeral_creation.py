@@ -22,14 +22,17 @@ import pytest
 from tests import test_projectless_creation as creation
 from tests.test_ephemeral_lifecycle import Agent, Manager
 from tests.test_projectless_creation import SESSION_ID, make_folder, payload, run
-from twicc import backend_stop
+from twicc import backend_stop, synced_settings
 from twicc.agent import ephemeral as ephemeral_runs
+from twicc.agent import ephemeral_results
 from twicc.agent.states import AgentState
-from twicc.core.models import ProjectlessFolder
+from twicc.core.enums import Provider
+from twicc.core.models import Project, ProjectlessFolder
 from twicc.core.services import projectless_folders as folders
 from twicc.core.services import temporary_folder_cleanup as cleanup
 from twicc.core.services import temporary_folders, trust
-from twicc.core.services.session_creation import create_session_from_payload
+from twicc.core.services.session_creation import create_session_from_drop_payload, create_session_from_payload
+from twicc.paths import path_to_project_id
 from twicc.pending_session_attributes import get_pending_session_attributes, set_pending_session_attributes
 from twicc.projectless import PROJECTLESS_PROJECT_ID, projectless_root
 from twicc.providers.helpers import AgentSettings
@@ -533,3 +536,259 @@ def test_claude_temporary_folder_run_disables_auto_memory(monkeypatch, tmp_path,
         assert env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
     else:
         assert "CLAUDE_CODE_DISABLE_AUTO_MEMORY" not in env
+
+
+# --- agent creation: server rules (task 5) ----------------------------------------------------
+
+
+def claude_payload(**extra):
+    return payload(ephemeral=True, provider=Provider.CLAUDE_CODE.value, **extra)
+
+
+def drop(data):
+    return run(lambda: create_session_from_drop_payload(data))
+
+
+def set_synced(**values):
+    synced_settings.write_synced_settings({**synced_settings.read_synced_settings(), **values})
+
+
+def sent_settings(manager):
+    return manager.create_session.await_args.kwargs["settings"]
+
+
+OPTION_FLAGS = {
+    "hidden": ({"hidden": True}, "--hidden"),
+    "mute_on_user_turn": ({"mute_on_user_turn": True}, "--mute-on-user-turn"),
+    "tree_detached": ({"tree_detached": True}, "--tree-detached"),
+    "title": ({"title": "A title"}, "--title"),
+    "annotations": ({"annotations": {"k": "v"}}, "--annotation"),
+}
+
+
+@pytest.mark.parametrize("option", list(OPTION_FLAGS))
+def test_agent_ephemeral_refuses_unsupported_options(manager, option):
+    extra, flag = OPTION_FLAGS[option]
+
+    result = drop(agent_payload(**extra))
+
+    assert error_of(result) == (option, "ephemeral_option_unsupported")
+    message = result.errors[0].message
+    assert message == f"--ephemeral cannot be combined with {flag}."
+    assert message.ui_message == {"key": "backend.sessions.ephemeral_option_unsupported", "params": {"option": flag}}
+    manager.create_session.assert_not_awaited()
+    assert temporary_folders.entries() == []
+
+
+def test_agent_ephemeral_accepts_empty_options(manager):
+    result = drop(agent_payload(hidden=False, mute_on_user_turn=False, tree_detached=False, annotations={}))
+
+    assert result.success, result.errors
+
+
+def test_ui_ephemeral_keeps_its_options(manager):
+    """The rules of agent creation never apply to the interface."""
+    result = run(lambda: create_session_from_payload(ephemeral_payload(title="A title"), allow_ephemeral=True))
+
+    assert result.success, result.errors
+    assert "agent_created" not in manager.create_session.await_args.kwargs
+
+
+def test_agent_ephemeral_requires_non_interactive_mode(manager):
+    # One id per creation: a refused ephemeral id stays read-only.
+    interactive = drop(claude_payload(session_id="interactive", permission_mode="default", question_widget=False))
+    widget = drop(claude_payload(session_id="widget", permission_mode="dontAsk", question_widget=True))
+
+    assert error_of(interactive) == ("--permission-mode", "hidden_requires_non_interactive")
+    assert interactive.errors[0].message.ui_message["key"] == "backend.ephemeral.permission_mode"
+    assert interactive.errors[0].message.startswith("--ephemeral requires a non-interactive permission_mode.")
+    assert error_of(widget) == ("--question-widget", "hidden_incompatible_with_question_widget")
+    assert widget.errors[0].message.ui_message["key"] == "backend.ephemeral.question_widget"
+    assert widget.errors[0].message.startswith("--ephemeral is incompatible with question_widget=True.")
+    manager.create_session.assert_not_awaited()
+
+    accepted = drop(claude_payload(permission_mode="dontAsk"))
+
+    assert accepted.success, accepted.errors
+    assert sent_settings(manager).question_widget is False
+    assert manager.create_session.await_args.kwargs["agent_created"] is True
+
+
+@pytest.mark.parametrize("untrusted_default", ["default", "dontAsk"],
+                         ids=["untrusted_default_interactive", "untrusted_default_dont_ask"])
+def test_agent_ephemeral_clamps_then_checks(manager, tmp_path, untrusted_default):
+    directory = tmp_path / "project"
+    directory.mkdir()
+    project_id = path_to_project_id(str(directory))
+    Project.objects.create(id=project_id, directory=str(directory))
+    set_synced(claudeCodeDefaultUntrustedPermissionMode=untrusted_default)
+
+    result = drop(claude_payload(project_id=project_id, permission_mode="bypassPermissions", question_widget=False))
+
+    if untrusted_default == "default":
+        assert error_of(result) == ("--permission-mode", "hidden_requires_non_interactive")
+        manager.create_session.assert_not_awaited()
+    else:
+        assert result.success, result.errors
+        assert sent_settings(manager).permission_mode == "dontAsk"
+
+
+@pytest.mark.parametrize("trust_by_default", [False, True])
+def test_agent_ephemeral_temporary_folder_uses_the_global_setting(manager, trust_by_default):
+    set_synced(projectlessTrustByDefault=trust_by_default, claudeCodeDefaultUntrustedPermissionMode="dontAsk")
+
+    result = drop(claude_payload(permission_mode="bypassPermissions", question_widget=False))
+
+    assert result.success, result.errors
+    assert temporary_folders.is_temporary(manager.create_session.await_args.args[2])
+    assert sent_settings(manager).permission_mode == ("bypassPermissions" if trust_by_default else "dontAsk")
+
+
+@pytest.mark.parametrize("trusted", [False, True])
+def test_agent_ephemeral_joined_folder_uses_its_decision(manager, trusted):
+    path = make_folder()
+    folders.ensure_folder_sync(path)
+    ProjectlessFolder.objects.filter(path=path).update(trusted=trusted)
+    set_synced(projectlessTrustByDefault=not trusted, claudeCodeDefaultUntrustedPermissionMode="dontAsk")
+
+    result = drop(claude_payload(projectless_folder=path, permission_mode="bypassPermissions", question_widget=False))
+
+    assert result.success, result.errors
+    assert sent_settings(manager).permission_mode == ("bypassPermissions" if trusted else "dontAsk")
+
+
+def test_agent_ephemeral_case_b_lists_and_deletes_the_folder(manager):
+    async def scenario():
+        result = await create_session_from_drop_payload(agent_payload())
+        assert result.success, result.errors
+        folder = manager.create_session.await_args.args[2]
+        assert manager.create_session.await_args.kwargs["ephemeral"] is True
+        entry = temporary_folders.get_by_run(SESSION_ID)
+        assert (entry.path, entry.live) == (folder, True)
+        cleanup.schedule_run_ended(SESSION_ID)
+        await cleanup.drain()
+        return folder
+
+    folder = run(scenario)
+
+    assert not os.path.lexists(folder)
+    assert temporary_folders.entries() == []
+
+
+def test_agent_ephemeral_unregistered_directory_is_refused(manager, tmp_path):
+    directory = str(tmp_path / "unregistered")
+    os.makedirs(directory)
+    project_id = path_to_project_id(directory)
+
+    result = drop(agent_payload(project_id=project_id, directory=directory))
+
+    assert error_of(result) == ("project_id", "ephemeral_project_unregistered")
+    assert result.errors[0].message == (
+        f"{directory!r} is not a registered project. An ephemeral session never registers one."
+    )
+    assert result.errors[0].message.ui_message["key"] == "backend.sessions.ephemeral_project_unregistered"
+    assert not Project.objects.filter(pk=project_id).exists()
+    manager.create_session.assert_not_awaited()
+
+
+def test_agent_ephemeral_registered_directory_is_accepted(manager, tmp_path):
+    directory = str(tmp_path / "registered")
+    os.makedirs(directory)
+    project_id = path_to_project_id(directory)
+    Project.objects.create(id=project_id, directory=directory)
+
+    result = drop(agent_payload(project_id=project_id, directory=directory))
+
+    assert result.success, result.errors
+    assert manager.create_session.await_args.args[2] == directory
+
+
+@pytest.mark.parametrize("case", ["spawner", "hybrid", "worktree", "codex_goal"])
+def test_agent_ephemeral_kept_refusals(manager, case):
+    extra, code = {
+        "spawner": ({"spawned_by_session_id": "parent"}, "ephemeral_spawn_unsupported"),
+        "hybrid": ({"hybrid": True}, "ephemeral_hybrid_conflict"),
+        "worktree": ({"worktree_branch": "feature"}, "ephemeral_worktree_unsupported"),
+        "codex_goal": ({"text": "/goal x"}, "ephemeral_command_unsupported"),
+    }[case]
+
+    result = drop(agent_payload(**extra))
+
+    assert error_of(result) == ("ephemeral", code)
+    manager.create_session.assert_not_awaited()
+
+
+def test_agent_ephemeral_reserves_an_agent_created_admission(manager):
+    seen = []
+
+    def create(session_id, *args, **kwargs):
+        seen.append((kwargs["ephemeral_admission"].agent_created, ephemeral_results.state(session_id),
+                     ephemeral_runs.pending_snapshot()))
+        return "canonical-id"
+
+    manager.create_session.side_effect = create
+
+    result = drop(agent_payload())
+
+    assert result.success, result.errors
+    assert result.session_id == "canonical-id"
+    assert seen == [(True, "live", [])]
+    assert ephemeral_results.state("canonical-id") == "live"
+    assert ephemeral_results.run_info("canonical-id") == (Provider.CODEX.value, PROJECTLESS_PROJECT_ID)
+
+
+@pytest.mark.parametrize("error", [RuntimeError, ValueError, asyncio.CancelledError])
+def test_forget_on_any_start_exception(manager, error):
+    seen = []
+
+    def create(session_id, *args, **kwargs):
+        seen.append(ephemeral_results.state(session_id))
+        raise error("boom")
+
+    manager.create_session.side_effect = create
+
+    if error is RuntimeError:
+        result = drop(agent_payload())
+        assert error_of(result) == ("session", "manager_busy")
+    else:
+        with pytest.raises(error):
+            drop(agent_payload())
+
+    assert seen == ["live"]
+    assert ephemeral_results.state(SESSION_ID) is None
+
+
+def test_start_failure_forgets_the_result(monkeypatch):
+    """The run end records an error at the start-failure site, then the creation fails: nothing stays."""
+
+    class StartManager(FailingManager):
+        async def _create_agent(self, session_id, project_id, cwd, *, settings, **kwargs):
+            return FailingAgent("canonical", project_id, cwd, settings, ephemeral=kwargs.get("ephemeral", False),
+                                agent_created=kwargs.get("agent_created", False))
+
+        async def create_session(self, session_id, project_id, cwd, text, *, settings, ephemeral=False,
+                                 ephemeral_admission=None, agent_created=False, **kwargs):
+            async with self._lock:
+                return await self._start_agent(
+                    session_id, project_id, cwd, text, False, settings=settings, ephemeral=ephemeral,
+                    ephemeral_admission=ephemeral_admission, agent_created=agent_created,
+                    report_start_failure=not ephemeral,
+                )
+
+    agent_manager = StartManager()
+    agent_manager._ensure_timeout_monitor_running = Mock()
+    agent_manager._broadcast_info = AsyncMock()
+    recorded = Mock(side_effect=ephemeral_results.record)
+    monkeypatch.setattr(ephemeral_results, "record", recorded)
+    monkeypatch.setattr("twicc.core.services.session_creation.ensure_provider_running", lambda provider: None)
+    monkeypatch.setattr("twicc.agent.registry.get_agent_manager_registry",
+                        lambda: SimpleNamespace(get=lambda provider: agent_manager))
+
+    with patch("channels.layers.get_channel_layer", return_value=Mock(group_send=AsyncMock())):
+        result = drop(agent_payload())
+
+    assert error_of(result) == ("session", "manager_busy")
+    assert recorded.call_args.args[:2] == (SESSION_ID, "error")
+    assert ephemeral_results.state(SESSION_ID) is None
+    assert ephemeral_results.state("canonical") is None
+    run(cleanup.drain)

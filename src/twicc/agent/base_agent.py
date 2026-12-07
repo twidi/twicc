@@ -127,6 +127,7 @@ class BaseAgent(StopOriginMixin):
         agent_settings: AgentSettings,
         *,
         ephemeral: bool = False,
+        agent_created: bool = False,
     ) -> None:
         # Fail fast if the subclass forgot to set its provider key. Without
         # this guard, the missing attribute would only surface deep inside
@@ -141,6 +142,9 @@ class BaseAgent(StopOriginMixin):
         self.project_id = project_id
         self.cwd = cwd
         self.ephemeral = ephemeral
+        # An ephemeral run created by an agent (CLI or MCP): no interface frame,
+        # and its result is kept in ``twicc.agent.ephemeral_results``.
+        self.agent_created = ephemeral and agent_created
         self.ephemeral_draft_id = session_id
         self.ephemeral_final_text: str = ""
         self.ephemeral_usage: dict = {}
@@ -1847,8 +1851,17 @@ class BaseAgent(StopOriginMixin):
             label=self.current_status_label(),
             label_ui_message=self.current_status_label_ui_message(),
             background_work_in_progress=self.background_work_snapshot(),
-            extra={"ephemeral": True, "ephemeral_draft_id": self.ephemeral_draft_id} if getattr(self, "ephemeral", False) else {},
+            extra=self._info_extra(),
         )
+
+    def _info_extra(self) -> dict:
+        """The ``extra`` of :meth:`get_info`: the ephemeral markers, or nothing."""
+        if not getattr(self, "ephemeral", False):
+            return {}
+        extra = {"ephemeral": True, "ephemeral_draft_id": self.ephemeral_draft_id}
+        if getattr(self, "agent_created", False):
+            extra["agent_created"] = True
+        return extra
 
     def current_status_label(self) -> str | None:
         """Return the status-line override a fresh client must show, or ``None``.
@@ -2307,7 +2320,8 @@ class BaseAgent(StopOriginMixin):
         so it lives here and every provider's agent inherits it.
         """
         if getattr(self, "ephemeral", False):
-            return False
+            # The interface shows a run it created, never one an agent created.
+            return bool(getattr(self, "agent_created", False))
         if self._hidden is not None:
             return self._hidden
 

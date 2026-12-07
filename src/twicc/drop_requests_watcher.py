@@ -120,6 +120,11 @@ _KIND_HANDLERS: dict[str, tuple[str, str, str]] = {
         "kill_session_process_from_payload",
         "stopped",
     ),
+    "ephemeral:wait": (
+        "twicc.core.services.ephemeral_wait",
+        "wait_ephemeral_results_from_payload",
+        "fetched",
+    ),
     "workspace:create": (
         "twicc.core.services.workspace_mutation",
         "create_workspace_from_payload",
@@ -216,6 +221,10 @@ _KIND_HANDLERS: dict[str, tuple[str, str, str]] = {
         "sent",
     ),
 }
+
+
+# Kinds whose ``received`` and success lines log at DEBUG: a wait sends many of them.
+_QUIET_KINDS = frozenset({"ephemeral:wait"})
 
 
 # Identifier fields the watcher copies from a service Result onto the
@@ -395,11 +404,12 @@ class DropRequestsWatcher:
                 })
                 return  # CLI will delete both drop + status files
 
-            await self._write_status(request_uuid, {"status": "received"})
-            logger.info("[DropRequestsWatcher] received %s", request_uuid)
-
             payload = data.get("payload") or {}
             kind = payload.get("kind")
+            level = logging.DEBUG if isinstance(kind, str) and kind in _QUIET_KINDS else logging.INFO
+
+            await self._write_status(request_uuid, {"status": "received"})
+            logger.log(level, "[DropRequestsWatcher] received %s", request_uuid)
 
             status_data = await execute_drop_payload(payload, kind)
             if status_data["status"] == "failed":
@@ -414,8 +424,8 @@ class DropRequestsWatcher:
                     or status_data.get("workspace_id")
                     or "?"
                 )
-                logger.info("[DropRequestsWatcher] %s %s -> %s",
-                            status_data["status"], request_uuid, log_id)
+                logger.log(level, "[DropRequestsWatcher] %s %s -> %s",
+                           status_data["status"], request_uuid, log_id)
             await self._write_status(request_uuid, status_data)
             # No unlink here: the CLI cleans up its own drop-file once it
             # observes the final status. The watcher only deletes during the

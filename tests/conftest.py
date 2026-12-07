@@ -729,6 +729,7 @@ def _load_process_state() -> _ProcessState:
     import threading
 
     from twicc import backend_stop, pending_session_attributes, projects, synced_settings, title_auto_task
+    from twicc.agent import ephemeral_results
     from twicc.core.content_storage.cold_cache import reset_cold_cache
     from twicc.core.content_storage.dictionaries import reset_dictionary_cache
     from twicc.core.services import question_live_set
@@ -748,6 +749,7 @@ def _load_process_state() -> _ProcessState:
         question_live_set.reset_live_set()
         temporary_folders._reset_for_tests()
         temporary_folder_cleanup._reset_for_tests()
+        ephemeral_results._reset_for_tests()
 
     return _ProcessState(clear_caches, (
         (title_auto_task, "_queued", deque),

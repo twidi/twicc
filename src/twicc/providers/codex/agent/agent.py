@@ -584,8 +584,11 @@ class CodexAgent(BaseAgent):
         work_dirs: list[str] | None = None,
         *,
         ephemeral: bool = False,
+        agent_created: bool = False,
     ) -> None:
-        super().__init__(session_id, project_id, cwd, agent_settings=settings, ephemeral=ephemeral)
+        super().__init__(
+            session_id, project_id, cwd, agent_settings=settings, ephemeral=ephemeral, agent_created=agent_created,
+        )
         # ``BaseAgent.__init__`` opened the agent lane. A failure in the rest of
         # the construction leaves no agent to close it: close it here (it has
         # no thread yet, so the close is inline).

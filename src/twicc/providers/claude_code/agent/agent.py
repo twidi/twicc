@@ -314,6 +314,7 @@ class ClaudeCodeAgent(BaseAgent):
         on_cron_deleted: CronDeletedCallback,
         *,
         ephemeral: bool = False,
+        agent_created: bool = False,
     ) -> None:
         """Initialize a Claude Code agent wrapper.
 
@@ -333,7 +334,9 @@ class ClaudeCodeAgent(BaseAgent):
             on_cron_deleted: Async callback fired when a CronDelete PostToolUse event occurs.
                 Receives (session_id, cron_id).
         """
-        super().__init__(session_id, project_id, cwd, agent_settings=settings, ephemeral=ephemeral)
+        super().__init__(
+            session_id, project_id, cwd, agent_settings=settings, ephemeral=ephemeral, agent_created=agent_created,
+        )
         self._move_boundary = MoveBoundary()
         # The only provider with ``command_lifecycle``: keep in-flight delivery uuids (turn triggers spec §6).
         self._turn_triggers = TurnTriggerTracker(track_lifecycle=True)

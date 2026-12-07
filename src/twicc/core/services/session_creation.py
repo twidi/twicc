@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import os
 from datetime import datetime, UTC
+from collections.abc import Callable
 from typing import NamedTuple
 from uuid import uuid4
 
@@ -28,6 +29,7 @@ from asgiref.sync import sync_to_async
 
 from twicc.agent.system_prompt import compose_addendum
 from twicc.agent import ephemeral as ephemeral_runs
+from twicc.agent import ephemeral_results
 from twicc.agent.exceptions import AgentStartError, SendDeliveryError
 from twicc.agent.send_lanes import send_lane
 from twicc.core.services.attachments import drop as attachment_drop
@@ -85,6 +87,8 @@ async def create_session_from_drop_payload(payload: dict) -> SessionCreationResu
     Takes the send lane of the new session id (the request uuid): a send that arrives right
     after the row appears queues behind the creation instead of meeting its pending admission.
     The backend owns the refs of the payload from here and releases them on every outcome (D14).
+    A creation of this path is an agent creation: it can be ephemeral, with the rules of
+    docs/plans/2026-12-06-projectless-ephemeral-sessions-design.md §4.4.
     """
     if attachment_drop.has_legacy_fields(payload):
         attachment_lifecycle.delivery_release(attachment_drop.refs_to_release(payload))()
@@ -94,7 +98,9 @@ async def create_session_from_drop_payload(payload: dict) -> SessionCreationResu
     session_id = payload.get("session_id")
     if session_id is None or session_id == "":
         # Reported as ``missing`` with the other field errors; no session, so no lane.
-        return await create_session_from_payload(payload, release_refs_on_outcome=True)
+        return await create_session_from_payload(
+            payload, release_refs_on_outcome=True, allow_ephemeral=True, agent_creation=True,
+        )
     if not isinstance(session_id, str):
         # Refused here: the lane is keyed by a string, and a creation must never skip it.
         attachment_lifecycle.delivery_release(attachment_drop.refs_to_release(payload))()
@@ -102,7 +108,9 @@ async def create_session_from_drop_payload(payload: dict) -> SessionCreationResu
             "session_id", "invalid", ui_message_text("session_id must be a string", 'backend.sessions.id_string'),
         )])
     async with send_lane(session_id):
-        return await create_session_from_payload(payload, release_refs_on_outcome=True)
+        return await create_session_from_payload(
+            payload, release_refs_on_outcome=True, allow_ephemeral=True, agent_creation=True,
+        )
 
 
 async def create_session_from_payload(
@@ -118,7 +126,9 @@ async def create_session_from_payload(
     the references validated at frame receipt separately from the raw payload.
 
     ``agent_creation`` marks a creation requested by an agent (the drop path). Only such a
-    creation can be ephemeral in an existing session folder (case C of the design).
+    creation can be ephemeral in an existing session folder (case C of the design). An
+    ephemeral agent creation follows the rules of an agent-created run: no meaningless
+    option, a registered project, a non-interactive mode, and a result kept in memory.
     """
     owned_refs = ()
     if release_refs_on_outcome:
@@ -153,6 +163,7 @@ async def _admit_and_create(
     if ephemeral_admission is None and isinstance(session_id, str) and session_id:
         ephemeral_admission = ephemeral_runs.reserve(
             session_id, str(payload.get("provider") or ""), str(payload.get("project_id") or ""), ephemeral=ephemeral,
+            agent_created=ephemeral and agent_creation,
         )
     result = None
     try:
@@ -257,8 +268,16 @@ async def _create_session_from_payload(
     mute_on_user_turn = payload.get("mute_on_user_turn") is True
     tree_detached = payload.get("tree_detached") is True
     hybrid = bool(payload.get("hybrid")) if allow_hybrid else False
+    agent_run = ephemeral and agent_creation
     if ephemeral:
         conflict = None
+        if agent_run and (option := _meaningless_ephemeral_option(payload)) is not None:
+            field, flag = option
+            return SessionCreationResult(False, None, None, None, [SessionCreationError(
+                field, "ephemeral_option_unsupported",
+                ui_message_text(f"--ephemeral cannot be combined with {flag}.",
+                                'backend.sessions.ephemeral_option_unsupported', {"option": flag}),
+            )])
         if payload.get("hybrid"):
             conflict = ("ephemeral_hybrid_conflict", ui_message_text("Ephemeral sessions cannot use hybrid mode.", 'backend.sessions.ephemeral_hybrid_conflict'))
         elif payload.get("worktree_branch") or payload.get("worktree_path"):
@@ -417,6 +436,13 @@ async def _create_session_from_payload(
         project = wt_result.project
         project_id = wt_result.project_id
     elif directory_hint:
+        if agent_run and not await sync_to_async(Project.objects.filter(id=project_id).exists)():
+            # An ephemeral session never registers a project (spec §4.4).
+            return SessionCreationResult(False, None, None, None, [SessionCreationError(
+                "project_id", "ephemeral_project_unregistered",
+                ui_message_text(f"{directory_hint!r} is not a registered project. An ephemeral session never registers one.",
+                                'backend.sessions.ephemeral_project_unregistered', {"directory": repr(directory_hint)}),
+            )])
         # ``register_project`` is the only direct DB write in this
         # service before the manager handoff — everything else here is
         # reads or in-memory caches. (``manager.create_session`` below
@@ -487,6 +513,10 @@ async def _create_session_from_payload(
     agent_settings = AgentSettings(**{
         field: payload.get(field) for field in AgentSettings._fields
     })
+    if agent_run and agent_settings.question_widget is not True:
+        # Nobody can answer a question of an agent-created run: the widget is off
+        # by force, as the CLI does for ``--hidden``. An explicit ``True`` is refused below.
+        agent_settings = agent_settings._replace(question_widget=False)
 
     # --- resolve provider helpers (needed for title validation and
     #     agent-settings resolution below) -------------------------
@@ -513,9 +543,20 @@ async def _create_session_from_payload(
     # from the payload because the drop-file is a trust boundary (forged
     # or version-skewed callers can submit invalid combinations).
     from twicc.cli._drop_request.validation import validate_hidden_constraints
-    hidden_errors = validate_hidden_constraints(
-        provider.value, effective, hidden=hidden,
-    )
+    if agent_run:
+        # Nobody answers a request of an agent-created run: the hidden-session rule applies
+        # to the mode the run starts with, after the clamp of an untrusted folder (spec §4.3).
+        if await _ephemeral_run_untrusted(project_id, cwd, projectless_folder, temporary_folder):
+            from twicc.core.services.trust import clamp_permission_mode_for_untrusted
+
+            effective = effective._replace(
+                permission_mode=clamp_permission_mode_for_untrusted(provider, effective.permission_mode),
+            )
+        hidden_errors = validate_hidden_constraints(provider.value, effective, hidden=True, flag="--ephemeral")
+    else:
+        hidden_errors = validate_hidden_constraints(
+            provider.value, effective, hidden=hidden,
+        )
     if hidden_errors:
         return SessionCreationResult(False, None, None, None, [
             SessionCreationError(e.field, e.code, e.message) for e in hidden_errors
@@ -637,15 +678,25 @@ async def _create_session_from_payload(
     from twicc.agent.registry import get_agent_manager_registry
     manager = get_agent_manager_registry().get(provider)
     completion_token = str(uuid4())
+    if agent_run:
+        # Opened before the start: a run can end, and record, before the call returns.
+        ephemeral_results.begin(session_id, provider=provider.value, project_id=project_id)
     try:
-        canonical_id = await manager.create_session(
-            session_id, project_id, cwd, text,
-            settings=effective, images=images, documents=documents,
-            ephemeral_admission=ephemeral_admission,
-            **({"completion_token": completion_token, "completion_cursor": 0} if not ephemeral else {}),
-            **({"ephemeral": True} if ephemeral else {}),
-            **({"attachment_plan": attachment_plan} if attachment_plan is not None else {}),
-        )
+        try:
+            canonical_id = await manager.create_session(
+                session_id, project_id, cwd, text,
+                settings=effective, images=images, documents=documents,
+                ephemeral_admission=ephemeral_admission,
+                **({"completion_token": completion_token, "completion_cursor": 0} if not ephemeral else {}),
+                **({"ephemeral": True} if ephemeral else {}),
+                **({"agent_created": True} if agent_run else {}),
+                **({"attachment_plan": attachment_plan} if attachment_plan is not None else {}),
+            )
+        except BaseException:
+            if agent_run:
+                # The caller gets no id to wait on: nothing stays, whatever the run end recorded.
+                ephemeral_results.forget(session_id)
+            raise
     except RuntimeError as e:
         code = getattr(e, "code", "manager_busy")
         if attachment_drop.is_attachment_code(code):
@@ -662,6 +713,8 @@ async def _create_session_from_payload(
             )
         ])
 
+    if agent_run:
+        ephemeral_results.bind(session_id, canonical_id)
     status_extra = {}
     if not ephemeral:
         from twicc.agent.base_manager import BaseAgentManager
@@ -688,6 +741,43 @@ async def _create_session_from_payload(
         errors=None,
         status_extra=status_extra,
     )
+
+
+# Options with no meaning for an agent-created ephemeral run (spec §4.4): payload key,
+# CLI flag, and whether the payload value sets the option (read as the service reads it).
+_MEANINGLESS_EPHEMERAL_OPTIONS: tuple[tuple[str, str, Callable[[object], bool]], ...] = (
+    ("hidden", "--hidden", bool),
+    ("mute_on_user_turn", "--mute-on-user-turn", lambda value: value is True),
+    ("tree_detached", "--tree-detached", lambda value: value is True),
+    ("title", "--title", lambda value: value is not None),
+    ("annotations", "--annotation", bool),
+)
+
+
+def _meaningless_ephemeral_option(payload: dict) -> tuple[str, str] | None:
+    """Return ``(field, flag)`` of the first option an agent-created ephemeral run cannot have."""
+    for field, flag, is_set in _MEANINGLESS_EPHEMERAL_OPTIONS:
+        if is_set(payload.get(field)):
+            return field, flag
+    return None
+
+
+async def _ephemeral_run_untrusted(
+    project_id: str, cwd: str, projectless_folder: str | None, temporary_folder: bool,
+) -> bool:
+    """Return whether an agent-created run starts untrusted (spec §4.3).
+
+    A temporary folder has no row: it reads the global setting at each check.
+    A joined session folder has its own decision. Else the project decides.
+    """
+    from twicc.core.services.projectless_folders import default_folder_trust, folder_trusted
+    from twicc.core.services.trust import project_is_untrusted
+
+    if temporary_folder:
+        return not await sync_to_async(default_folder_trust)()
+    if projectless_folder is not None:
+        return not await sync_to_async(folder_trusted)(projectless_folder)
+    return await sync_to_async(project_is_untrusted)(project_id, directory=cwd)
 
 
 def _projectless_refusal(payload: dict) -> SessionCreationError | None:

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 
+from twicc.agent import ephemeral_results
 from twicc.core.services.session_update import (
     UpdateSessionError,
     UpdateSessionResult,
@@ -47,6 +48,11 @@ async def kill_session_process_from_payload(payload: dict) -> UpdateSessionResul
     ``no_running_process`` error). This matches the UI's *Stop process*
     behaviour — clicking it twice is harmless.
 
+    An agent-created ephemeral run has no session row: its id (draft or
+    canonical) is accepted while TwiCC keeps its result. A live run is
+    stopped; an ended one answers as a session with no live agent (spec §4.4).
+    An interface-created ephemeral id answers as an unknown session.
+
     Business-rule rejections (returned as ``success=False``):
     - the standard session-lookup guards shared by every other CLI
       service (``session_not_found``, ``is_subagent``,
@@ -59,13 +65,16 @@ async def kill_session_process_from_payload(payload: dict) -> UpdateSessionResul
             UpdateSessionError("session_id", "missing", "session_id is required"),
         ])
 
+    force = bool(payload.get("force"))
+    if ephemeral_results.state(session_id) is not None:
+        return await _stop_agent_created_run(session_id, force=force)
+
     session, project, provider, error = await _lookup_session_for_update(session_id)
     if error is not None:
         return error
 
     from twicc.agent.registry import get_agent_manager_registry
     registry = get_agent_manager_registry()
-    force = bool(payload.get("force"))
     if force:
         killed = await registry.hard_kill_agent(session_id)
     else:
@@ -83,3 +92,26 @@ async def kill_session_process_from_payload(payload: dict) -> UpdateSessionResul
         project_id=session.project_id,
         errors=None,
     )
+
+
+async def _stop_agent_created_run(session_id: str, *, force: bool) -> UpdateSessionResult:
+    """Stop a live agent-created ephemeral run; an ended one has nothing to stop.
+
+    The agent lives under its canonical id (a Codex run gets it after the
+    start): each id of the run is tried until one kill is issued.
+    """
+    provider, project_id = ephemeral_results.run_info(session_id)
+    killed = False
+    if ephemeral_results.state(session_id) == "live":
+        from twicc.agent.registry import get_agent_manager_registry
+
+        registry = get_agent_manager_registry()
+        for run_id in ephemeral_results.run_ids(session_id):
+            if force:
+                killed = await registry.hard_kill_agent(run_id)
+            else:
+                killed = await registry.kill_agent(run_id, reason="manual")
+            if killed:
+                break
+    logger.info("[kill_session_process] ephemeral run=%s force=%s killed=%s", session_id, force, killed)
+    return UpdateSessionResult(True, session_id, provider, project_id, None)

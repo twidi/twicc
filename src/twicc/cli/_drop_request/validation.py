@@ -148,11 +148,26 @@ def validate_no_set_unset_conflict(
     return errors
 
 
+class _HiddenMessageKeys(NamedTuple):
+    unsupported_provider: str
+    permission_mode: str
+    question_widget: str
+
+
+_HIDDEN_MESSAGE_KEYS = _HiddenMessageKeys(
+    'backend.hidden.unsupported_provider', 'backend.hidden.permission_mode', 'backend.hidden.question_widget',
+)
+_EPHEMERAL_MESSAGE_KEYS = _HiddenMessageKeys(
+    'backend.ephemeral.unsupported_provider', 'backend.ephemeral.permission_mode', 'backend.ephemeral.question_widget',
+)
+
+
 def validate_hidden_constraints(
     provider: str,
     settings,
     *,
     hidden: bool,
+    flag: str = "--hidden",
 ) -> list[ValidationError]:
     """Enforce hidden-session invariants on the resolved AgentSettings bundle.
 
@@ -173,9 +188,15 @@ def validate_hidden_constraints(
 
     Always returns a flat list of :class:`ValidationError` so the caller
     can aggregate with the other validators.
+
+    ``flag`` names the option that brings the rule. An agent-created
+    ephemeral session follows the same rule: with ``"--ephemeral"``, the
+    messages name ``--ephemeral`` and use the ``backend.ephemeral.*`` keys.
+    The codes stay the same.
     """
     if not hidden:
         return []
+    keys = _EPHEMERAL_MESSAGE_KEYS if flag == "--ephemeral" else _HIDDEN_MESSAGE_KEYS
     errors: list[ValidationError] = []
 
     # --- permission_mode whitelist -------------------------------
@@ -190,9 +211,9 @@ def validate_hidden_constraints(
         whitelist = frozenset()
     if not whitelist:
         errors.append(ValidationError(
-            "--hidden", "hidden_unsupported_provider",
-            ui_message_text(f"--hidden is not supported for provider {provider!r}. "
-            f"No non-interactive permission mode is configured for it.", 'backend.hidden.unsupported_provider', {"provider": repr(provider)}),
+            flag, "hidden_unsupported_provider",
+            ui_message_text(f"{flag} is not supported for provider {provider!r}. "
+            f"No non-interactive permission mode is configured for it.", keys.unsupported_provider, {"provider": repr(provider)}),
         ))
         return errors
 
@@ -201,8 +222,8 @@ def validate_hidden_constraints(
         whitelist_str = ", ".join(sorted(whitelist))
         errors.append(ValidationError(
             "--permission-mode", "hidden_requires_non_interactive",
-            ui_message_text(f"--hidden requires a non-interactive permission_mode. "
-            f"Provider {provider} accepts: {whitelist_str}. Got: {mode!r}.", 'backend.hidden.permission_mode', {"provider": provider, "modes": whitelist_str, "mode": repr(mode)}),
+            ui_message_text(f"{flag} requires a non-interactive permission_mode. "
+            f"Provider {provider} accepts: {whitelist_str}. Got: {mode!r}.", keys.permission_mode, {"provider": provider, "modes": whitelist_str, "mode": repr(mode)}),
         ))
 
     # --- question_widget incompatibility -------------------------
@@ -216,8 +237,8 @@ def validate_hidden_constraints(
         if qw is True:
             errors.append(ValidationError(
                 "--question-widget", "hidden_incompatible_with_question_widget",
-                ui_message_text("--hidden is incompatible with question_widget=True. "
-                "Pass --no-question-widget to override.", 'backend.hidden.question_widget'),
+                ui_message_text(f"{flag} is incompatible with question_widget=True. "
+                "Pass --no-question-widget to override.", keys.question_widget),
             ))
 
     return errors

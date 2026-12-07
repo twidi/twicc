@@ -316,6 +316,11 @@ def get_bulk_session_and_project_display(
     return result
 
 
+def _visible_active_agents(registry) -> list[AgentInfo]:
+    """The active agents the interface shows: every one but the agent-created ephemeral runs."""
+    return [info for info in registry.get_active_agents() if not (info.extra and info.extra.get("agent_created"))]
+
+
 async def broadcast_process_state(info: AgentInfo, *, resync: bool = False) -> None:
     """Broadcast a process state change to all connected clients.
 
@@ -328,6 +333,9 @@ async def broadcast_process_state(info: AgentInfo, *, resync: bool = False) -> N
     so the frontend restores the state without any notification, and the
     external notifications only move their baseline.
     """
+    if info.extra and info.extra.get("agent_created"):
+        # The interface does not show an ephemeral run created by an agent (CLI or MCP).
+        return
     if info.extra and info.extra.get("ephemeral"):
         message = serialize_agent_info(info)
         message["type"] = "process_state"
@@ -717,7 +725,7 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                 # A session created hidden has no row yet: its flag is pending.
                 return session_id in hidden_session_ids or is_pending_hidden(session_id)
 
-            processes = registry.get_active_agents()
+            processes = _visible_active_agents(registry)
             serialized = [serialize_agent_info(p) for p in processes if not is_hidden(p.session_id)]
             if serialized:
                 display_info = await get_bulk_session_and_project_display(serialized)
@@ -757,7 +765,7 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                 }
                 return kept, ancestors
 
-            current, spawn_ancestors_by_id = await sync_to_async(final_snapshot)(registry.get_active_agents())
+            current, spawn_ancestors_by_id = await sync_to_async(final_snapshot)(_visible_active_agents(registry))
             serialized = []
             for info in current:
                 proc = serialize_agent_info(info)

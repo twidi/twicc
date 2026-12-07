@@ -21,6 +21,8 @@ class Admission(NamedTuple):
     project_id: str
     owner: object
     ephemeral: bool = True
+    # An ephemeral run created by an agent (CLI or MCP): the interface never shows it.
+    agent_created: bool = False
 
 
 _known: dict[str, Admission] = {}
@@ -54,9 +56,11 @@ def check_readonly(session_id: str, admission: Admission | None = None, *, creat
                             ui_message=ui_message("backend.agent.creationIdOwned"))
 
 
-def reserve(session_id: str, provider: str, project_id: str, *, ephemeral: bool = True) -> Admission:
+def reserve(
+    session_id: str, provider: str, project_id: str, *, ephemeral: bool = True, agent_created: bool = False,
+) -> Admission:
     check_readonly(session_id, creation=True)
-    admission = Admission(session_id, provider, project_id, object(), ephemeral)
+    admission = Admission(session_id, provider, project_id, object(), ephemeral, agent_created)
     _claims[session_id] = admission
     if ephemeral:
         _known[session_id] = admission
@@ -120,7 +124,7 @@ def pending_snapshot() -> list[dict]:
     return [
         {"draft_session_id": item.draft_session_id, "provider": item.provider, "project_id": item.project_id}
         for item in _pending.values()
-        if item.ephemeral
+        if item.ephemeral and not item.agent_created
     ]
 
 
@@ -131,7 +135,8 @@ def clear(provider: str | None = None) -> None:
 
 
 async def finish(admission: Admission | None, *, failed: bool = False) -> None:
-    if admission is None or not settle(admission) or not failed or not admission.ephemeral:
+    if (admission is None or not settle(admission) or not failed or not admission.ephemeral
+            or admission.agent_created):
         return
     from channels.layers import get_channel_layer
 
