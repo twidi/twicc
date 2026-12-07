@@ -118,11 +118,15 @@ home cannot collide with a home a user already created.
 ### Composer module
 
 The chat's composer (`MessageInput`, whole: snippets, agent settings,
-attachments) with a project selector (`ProjectTargetSelect`, the selector of
-every new-session flow). A later change of the composer applies to both places.
+attachments) with a project picker (`NewSessionProjectPicker`, the picker of
+the rail's "+": projectless session, new project, worktrees and their
+creation). A later change of the composer applies to both places.
 The module has no title. One card, with the look of the home's cards
-(block-card colours, panel border and radius), holds the project selector, the
-"Drafts" menu at its right, and the composer. The card is at most 50rem wide,
+(block-card colours, panel border and radius), holds the target sentence,
+the "Drafts" menu at its right, and the composer. The sentence is "New
+session in <project>", or "New <projectless> session" for the projectless
+project (`<i18n-t>`: each language places the link). The link reads as a
+link, not a button, and opens the picker. The card is at most 50rem wide,
 centered in the module.
 
 The module shows one draft, its slot:

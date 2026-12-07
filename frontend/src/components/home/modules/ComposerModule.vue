@@ -26,10 +26,13 @@ import { usePickerScope } from '../../../composables/usePickerScope'
 import { handleDraftNeedsTitle, requestRenameDialog } from '../../../composables/draftTitleRequest.js'
 import { PROJECTLESS_PROJECT_ID } from '../../../constants'
 import { getSessionDisplayName } from '../../../utils/sessionTitle.js'
+import { isProjectlessProjectId } from '../../../utils/projectless.js'
+import { PROJECTLESS_ICON_SRC } from '../../../utils/projectlessIcon'
 import { HOME_COMPOSER_DRAFT_KEY, HOME_COMPOSER_DROP_TARGET, draftPreview, sortDraftsByRecency, userDrafts } from '../../../utils/homeComposer.js'
 import MessageInput from '../../message/MessageInput.vue'
 import ProjectBadge from '../../project/ProjectBadge.vue'
-import ProjectTargetSelect from '../../project/ProjectTargetSelect.vue'
+import ProjectMark from '../../project/ProjectMark.vue'
+import NewSessionProjectPicker from '../../project/NewSessionProjectPicker.vue'
 
 const { n } = useI18n()
 const router = useRouter()
@@ -40,6 +43,12 @@ const draftsMenuId = `home-composer-drafts-${useId()}`
 const draftId = ref(null)
 const session = computed(() => (draftId.value ? store.getSession(draftId.value) : null))
 const projectId = computed(() => session.value?.project_id || '')
+// "New session in <project>", or "New <projectless> session": the link is the
+// part of the sentence that opens the project picker, where each language puts it.
+const isProjectless = computed(() => isProjectlessProjectId(projectId.value))
+const targetKeypath = computed(() => (isProjectless.value
+    ? 'home.modules.composer.newProjectlessSession'
+    : 'home.modules.composer.newSessionIn'))
 const composerRef = ref(null)
 
 // The most active project (the selectable projects come ordered by activity),
@@ -170,13 +179,26 @@ onBeforeUnmount(() => {
     <div class="composer-module">
         <div v-if="session" class="composer-module-card">
             <div class="composer-module-top">
-                <ProjectTargetSelect
-                    :model-value="projectId"
-                    :projects="newSessionProjects"
-                    include-projectless
-                    class="composer-module-project"
-                    @update:model-value="onProjectChange"
-                />
+                <!-- "New session in <project>" or "New <projectless> session": the
+                     link reads as a link, not a button, and opens the new-session
+                     project picker (the rail's "+"): projectless session, new
+                     project, worktrees and their creation. -->
+                <i18n-t tag="span" class="composer-module-target" scope="global" :keypath="targetKeypath">
+                    <template #target>
+                        <NewSessionProjectPicker class="composer-module-project" placement="bottom-start" @select-project="onProjectChange">
+                            <template #trigger>
+                                <button slot="trigger" type="button" class="composer-module-project-trigger">
+                                    <span v-if="isProjectless" class="composer-module-projectless">
+                                        <ProjectMark :icon-url="PROJECTLESS_ICON_SRC" />
+                                        {{ $t('home.modules.composer.projectless') }}
+                                    </span>
+                                    <ProjectBadge v-else :project-id="projectId" :trust="false" />
+                                    <wa-icon name="chevron-down" class="composer-module-project-caret" aria-hidden="true"></wa-icon>
+                                </button>
+                            </template>
+                        </NewSessionProjectPicker>
+                    </template>
+                </i18n-t>
                 <wa-dropdown
                     v-if="draftCount"
                     placement="bottom-end"
@@ -251,8 +273,57 @@ onBeforeUnmount(() => {
     padding-inline: var(--wa-space-s);
 }
 
+/* "New session in" then the project, as a link: no button look. */
+/* The sentence: its words and the link. Centered, not baseline-aligned: the
+   link's baseline would be its icon's. */
+.composer-module-target {
+    display: flex;
+    align-items: center;
+    gap: var(--wa-space-xs);
+    min-width: 0;
+    white-space: nowrap;
+}
+
+/* Same layout as a ProjectBadge: mark, then the word. */
+.composer-module-projectless {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--wa-space-xs);
+}
+
 .composer-module-project {
     min-width: 0;
+}
+
+.composer-module-project-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--wa-space-3xs);
+    max-width: 100%;
+    padding: 0;
+    border: none;
+    background: none;
+    font: inherit;
+    color: var(--wa-color-text-link);
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklab, currentColor 40%, transparent);
+    text-underline-offset: 0.2em;
+}
+
+.composer-module-project-trigger:hover {
+    text-decoration-color: currentColor;
+}
+
+.composer-module-project-trigger:focus-visible {
+    outline: var(--wa-focus-ring);
+    outline-offset: var(--wa-focus-ring-offset);
+    border-radius: var(--wa-border-radius-s);
+}
+
+.composer-module-project-caret {
+    flex: none;
+    font-size: 0.75em;
 }
 
 .composer-module-drafts {
