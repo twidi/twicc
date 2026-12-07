@@ -201,6 +201,30 @@ def default_response_for(method: str) -> dict:
     return {"decision": "decline"}
 
 
+def decline_response_for_tool(tool_name: str) -> dict:
+    """Wire response refusing a request, by its ``PendingRequest.tool_name``.
+
+    A refusal, not a dismissal: an elicitation gets ``decline``. Used for the
+    requests of an agent-created ephemeral run, which nobody can answer, and by
+    ``CodexWSHandler._safe_default_for`` for every tool but the elicitations.
+
+    - ``mcpToolCall`` / ``elicitationForm`` / ``elicitationUrl``: ``{"action": "decline", ...}``
+    - ``toolRequestUserInput``: ``{"answers": {}}``
+    - ``permissions``: ``{"permissions": {}, "scope": "turn"}``
+    - ``planImplementation``: ``{"decision": "stay"}`` (never "go implement")
+    - anything else (command, file, ``autoReviewDenial``): ``{"decision": "decline"}``
+    """
+    if tool_name in ("mcpToolCall", "elicitationForm", "elicitationUrl"):
+        return {"action": "decline", "content": None, "_meta": None}
+    if tool_name == "toolRequestUserInput":
+        return {"answers": {}}
+    if tool_name == "permissions":
+        return {"permissions": {}, "scope": "turn"}
+    if tool_name == "planImplementation":
+        return {"decision": "stay"}
+    return {"decision": "decline"}
+
+
 def auto_approve_response_for(method: str) -> dict:
     """Wire response approving an approval that targets only system work dirs.
 

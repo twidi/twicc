@@ -29,6 +29,7 @@ from twicc.providers.question_answers import (
 from twicc.providers.state import ProviderDisabledError, ensure_provider_running
 from twicc.usage_task import broadcast_usage_updated, get_usage_message_for_connection
 
+from .agent.approvals import decline_response_for_tool
 from .auth import check_and_broadcast, get_auth_message_for_connection
 from .pending_question import response_from_ui
 from .usage import fetch_and_save_usage
@@ -446,13 +447,7 @@ class CodexWSHandler:
         (decline). requestUserInput defaults to an empty answer map, which
         Codex treats as a cancel too.
         """
-        if tool_name == "permissions":
-            return {"permissions": {}, "scope": "turn"}
         if tool_name in self._ELICITATION_TOOL_NAMES:
             return {"action": "cancel", "content": None, "_meta": None}
-        if tool_name == "toolRequestUserInput":
-            return {"answers": {}}
-        if tool_name == "planImplementation":
-            # A validation failure is not a "go implement" — stay in Plan mode.
-            return {"decision": "stay"}
-        return {"decision": "decline"}
+        # A validation failure is not a "go implement": ``planImplementation`` stays in Plan mode.
+        return decline_response_for_tool(tool_name)

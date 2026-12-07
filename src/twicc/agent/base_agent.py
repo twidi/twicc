@@ -1508,7 +1508,14 @@ class BaseAgent(StopOriginMixin):
 
         The return type is ``Any`` because each provider's wire decision is its
         own type — the caller in the subclass casts.
+
+        An agent-created ephemeral run has nobody to answer: the request is
+        declined at once (``_immediate_decline``), never registered nor broadcast
+        (design ``docs/plans/2026-12-06-projectless-ephemeral-sessions-design.md`` §4.4).
         """
+        if self.agent_created:
+            self._log_immediate_resolution(request, "decline")
+            return self._immediate_decline(request)
         try:
             return await self._wait_for_pending_request(request, None)
         finally:
@@ -1530,6 +1537,12 @@ class BaseAgent(StopOriginMixin):
         Everything up to the registration runs without an ``await``, so a caller that
         checks a condition right before this call cannot race an interrupt.
 
+        An agent-created ephemeral run has nobody to answer (design
+        ``docs/plans/2026-12-06-projectless-ephemeral-sessions-design.md`` §4.4): the
+        request resolves at once, never registered nor broadcast, with
+        ``values.approve`` when the action is ``approve``, else with
+        ``_immediate_decline`` (``wait`` counts as ``deny``).
+
         Returns the response and how the wait ended (``AutoResolution``).
         """
         timeout = read_approval_timeout()
@@ -1540,10 +1553,17 @@ class BaseAgent(StopOriginMixin):
                     self.session_id, request.tool_name, request.request_id,
                 )
             return ArmedOutcome(values.deny, AutoResolution.RELEASED)
+        covered = self._interrupt_requested_at is not None and values.origin_at <= self._interrupt_requested_at
+        action = "deny" if covered or self._approve_blocked or timeout.action == "deny" else "approve"
+        if self.agent_created:
+            # ``action`` ignores ``wait``: nobody can answer here, so ``wait`` counts as ``deny``.
+            if timeout.action == "approve" and action == "approve":
+                self._log_immediate_resolution(request, "approve")
+                return ArmedOutcome(values.approve, AutoResolution.IMMEDIATE)
+            self._log_immediate_resolution(request, "decline")
+            return ArmedOutcome(self._immediate_decline(request), AutoResolution.IMMEDIATE)
         armed_values: ArmableValues | None = None
         if timeout.action != "wait":
-            covered = self._interrupt_requested_at is not None and values.origin_at <= self._interrupt_requested_at
-            action = "deny" if covered or self._approve_blocked or timeout.action == "deny" else "approve"
             request = replace(
                 request,
                 auto_deny_at=request.created_at + timeout.seconds,
@@ -1559,6 +1579,21 @@ class BaseAgent(StopOriginMixin):
         finally:
             # Also on a cancellation (kill / interrupt), so no entry leaks.
             self._pending_resolutions.pop(request.request_id, None)
+
+    def _immediate_decline(self, request: PendingRequest) -> Any:
+        """The provider's refusal of ``request`` for an agent-created ephemeral run.
+
+        A deny for an action, a decline for a question or an elicitation, in the
+        provider's wire shape. Providers that run agent-created runs override it.
+        """
+        raise NotImplementedError(f"{type(self).__name__} cannot decline a request at once")
+
+    def _log_immediate_resolution(self, request: PendingRequest, outcome: str) -> None:
+        with provider_log_context(self.provider):
+            self._logger.info(
+                "[session %s] Resolving %s request %s at once (%s): agent-created run, nobody can answer",
+                self.session_id, request.tool_name, request.request_id, outcome,
+            )
 
     async def _wait_for_pending_request(self, request: PendingRequest, values: ArmableValues | None) -> Any:
         """Shared body: register ``request``, broadcast, wait for its Future, clean up.

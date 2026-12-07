@@ -100,6 +100,7 @@ from .approvals import (
     REQUEST_USER_INPUT_METHOD,
     approve_mcp_tool_call_response,
     auto_approve_response_for,
+    decline_response_for_tool,
     default_response_for,
     extract_codex_approval_paths,
     is_approval_method,
@@ -4453,10 +4454,19 @@ class CodexAgent(BaseAgent):
         elif outcome.resolution is AutoResolution.RELEASED:
             # Rule 2 or rule 3: like an interrupt or a kill, no reason is sent.
             self._label_interrupted(params)
+        elif outcome.resolution is AutoResolution.IMMEDIATE:
+            # An agent-created ephemeral run (design 2026-12-06 §4.4): resolved at
+            # arrival, nobody waited. No auto-deny label or reason, no interrupt
+            # label, no decision record.
+            pass
         else:
             # A human answer, or an automatic approve, which records nothing.
             self._record_decision_outcome(method, params, outcome.response)
         return outcome.response
+
+    def _immediate_decline(self, request: PendingRequest) -> dict:
+        """Refuse ``request`` at once, for an agent-created ephemeral run (design 2026-12-06 §4.4)."""
+        return decline_response_for_tool(request.tool_name)
 
     def _handle_auto_deny(self, params: dict | None, request: PendingRequest) -> None:
         """Label the auto-denied item and start telling the model why (never awaits).
