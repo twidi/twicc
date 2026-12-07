@@ -63,19 +63,18 @@ from tests.ephemeral_projectless_helpers import (
     check_folder_normal,
     marker_report,
     patch_folder_hooks,
+    registered_project,
     run_both,
+    run_case_a,
     run_created,
     run_single,
     serve_model,
-    set_trust_by_default,
     trust_cases,
     twicc_cli_command,
 )
 from twicc import provider_homes
 from twicc.agent import AgentState, ephemeral_results
 from twicc.core.enums import Provider
-from twicc.paths import path_to_project_id
-from twicc.projectless import PROJECTLESS_PROJECT_ID
 from twicc.providers.codex.bin import resolve_bundled_binary
 from twicc.providers.codex.constants import UNTRUSTED_PERMISSION_MODES
 from twicc.providers.codex.runtime import is_runtime_ready
@@ -119,6 +118,8 @@ class LocalModel:
         self.nested_command: str | None = None
         self.nested_tool: str | None = None
         self.nested_outputs: list[str] = []
+        # The shell outputs of the subagent conversations.
+        self.child_outputs: list[str] = []
         self.reviews = 0
         # Set once the child's shell write has run: the root turn ends only after it.
         self.child_wrote = threading.Event()
@@ -174,6 +175,7 @@ class LocalModel:
             return [self._message("NESTED_FINAL")]
         if outputs:
             if is_child:
+                self.child_outputs.append(_output_text(outputs[-1].get("output")))
                 self.child_wrote.set()
             elif self.subagent:
                 # The root turn ends only once its child's write has run: at the end of the root
@@ -400,14 +402,11 @@ def test_shell_command_sees_the_marker(homes, local_model, monkeypatch, policy):
 
 # --- end to end, through the creation service ------------------------------------------------
 
-# Case A of the design: the interface creates a projectless ephemeral session (a new temporary folder).
-CASE_A = {"project_id": PROJECTLESS_PROJECT_ID, "permission_mode": "yolo"}
-
-
 def _recorded_session_command() -> str:
     """The run's shell command that starts a recorded session in its working directory (the folder).
 
-    ``--skip-git-repo-check``: the folder is not in a git repository.
+    ``--skip-git-repo-check`` is defensive: the folder is not in a git repository, and a binary
+    where the bypass flag does not skip the check would refuse it.
     """
     return shlex.join([
         str(resolve_bundled_binary()), "exec", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check",
@@ -422,11 +421,7 @@ def _create(monkeypatch, local_model, payload: dict, *, agent_creation: bool = F
 
 
 def _run_case_a(monkeypatch, local_model):
-    set_trust_by_default(True)
-    created = _create(monkeypatch, local_model, CASE_A)
-    assert created.state == AgentState.USER_TURN, created
-    assert created.folder is not None, "The creation reserved no folder"
-    return created
+    return run_case_a(monkeypatch, Provider.CODEX, local_model, "yolo", allow={"decision": "accept"})
 
 
 def _rollouts_in(homes: Homes, folder: str) -> list[Path]:
@@ -456,7 +451,8 @@ def test_case_a_subagent_leaves_nothing(homes, local_model, monkeypatch):
     local_model.subagent = True
     created = _run_case_a(monkeypatch, local_model)
     assert created.final_text == "FINAL write_ok=False"
-    assert local_model.child_wrote.is_set(), "No subagent wrote"
+    assert local_model.child_wrote.is_set(), "No subagent ran a shell call"
+    assert any(WRITE_OK in output for output in local_model.child_outputs), local_model.child_outputs
     assert not local_model.child_wait_timed_out, "The root turn waited 10 s for its child"
     check_folder_deleted(created.folder)
     assert _leftovers(homes, created.folder, created.session_id) == []
@@ -465,20 +461,16 @@ def test_case_a_subagent_leaves_nothing(homes, local_model, monkeypatch):
 
 def test_agent_created_run_answers(homes, local_model, monkeypatch, tmp_path):
     """An agent-created run in a project, in a non-interactive mode, keeps its answer."""
-    from twicc.core.models import Project
-
     directory = tmp_path / "project"
-    directory.mkdir()
-    project_id = path_to_project_id(str(directory))
-    Project.objects.create(id=project_id, directory=str(directory))
-    local_model.start_run(str(directory))
+    project_id = registered_project(directory, local_model)
     created = _create(monkeypatch, local_model, {"project_id": project_id, "permission_mode": "strict"},
                       agent_creation=True)
     assert created.folder is None
     result = ephemeral_results.result(created.session_id)
     assert result is not None, "No result kept for the run"
     assert result.outcome == "replied", result
-    assert result.text.startswith("FINAL write_ok="), result
+    # "strict" keeps the read-only sandbox and asks nothing: the write fails.
+    assert result.text == "FINAL write_ok=False", result
     assert directory.is_dir()
 
 

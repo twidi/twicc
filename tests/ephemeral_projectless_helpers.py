@@ -167,8 +167,17 @@ class Finished(NamedTuple):
     approvals: tuple[str, ...]
 
 
-async def drive_run(manager, start: Callable[[], Awaitable[None]], *, allow: Any) -> Finished:
-    """Call ``start()``, then drive the ephemeral run it starts to its end.
+# The time budget of one run in :func:`drive_run`, below the 120 s limit of a test. A run takes
+# a few seconds; a recorded session started from the run's shell adds a few more.
+RUN_BUDGET_SECONDS = 90
+# The budget of each of the two runs of :func:`run_both`: their sum stays below the test limit.
+RUN_BOTH_BUDGET_SECONDS = 50
+
+
+async def drive_run(
+    manager, start: Callable[[], Awaitable[None]], *, allow: Any, budget: float = RUN_BUDGET_SECONDS
+) -> Finished:
+    """Call ``start()``, then drive the ephemeral run it starts to its end, within ``budget`` seconds.
 
     Approves each permission request with ``allow`` (the provider's approval value), waits for the
     run's result, for the agent cleanup, for the provider process exit, then for the temporary
@@ -189,7 +198,7 @@ async def drive_run(manager, start: Callable[[], Awaitable[None]], *, allow: Any
     pids = set()
     try:
         await start()
-        async with asyncio.timeout(90):
+        async with asyncio.timeout(budget):
             while not finished.is_set():
                 for agent in list(manager._agents.values()):
                     if (pid := agent.get_pid()) is not None:
@@ -213,7 +222,7 @@ async def drive_run(manager, start: Callable[[], Awaitable[None]], *, allow: Any
 
 
 async def run_once(
-    manager, folder: str, mode: str, *, allow: Any, extras: Callable[[], tuple]
+    manager, folder: str, mode: str, *, allow: Any, extras: Callable[[], tuple], budget: float = RUN_BUDGET_SECONDS
 ) -> tuple[Outcome, str, str]:
     """Run one ephemeral session to its end in ``folder``, through the manager directly.
 
@@ -227,7 +236,7 @@ async def run_once(
             session_id, PROJECTLESS_PROJECT_ID, folder, PROMPT, AgentSettings(permission_mode=mode), ephemeral=True
         )
 
-    end = await drive_run(manager, start, allow=allow)
+    end = await drive_run(manager, start, allow=allow, budget=budget)
     written = tuple(sorted(name for name in ("out.txt", "sub.txt") if os.path.exists(f"{folder}/{name}")))
     for name in written:
         content = Path(folder, name).read_text()
@@ -261,13 +270,17 @@ def run_both(
             folder = await asyncio.to_thread(new_folder)
             await sync_to_async(check_trust_setting)(folder, trusted)
             local_model.start_run(folder)
-            without, effective, session_id = await run_once(manager, folder, mode, allow=allow, extras=extras)
+            without, effective, session_id = await run_once(
+                manager, folder, mode, allow=allow, extras=extras, budget=RUN_BOTH_BUDGET_SECONDS
+            )
             assert effective == mode, f"effective mode {effective!r} without an entry, requested {mode!r}"
             found = await asyncio.to_thread(leftovers, folder, session_id)
             folder = await asyncio.to_thread(new_folder)
             add_trust_entry(folder)
             local_model.start_run(folder)
-            with_entry, effective, _ = await run_once(manager, folder, mode, allow=allow, extras=extras)
+            with_entry, effective, _ = await run_once(
+                manager, folder, mode, allow=allow, extras=extras, budget=RUN_BOTH_BUDGET_SECONDS
+            )
             assert effective == mode, f"effective mode {effective!r} with an entry, requested {mode!r}"
             return without, with_entry, found
         finally:
@@ -406,3 +419,31 @@ def check_folder_normal(folder: str) -> None:
     assert os.path.isdir(folder), f"{folder} was deleted after the run"
     assert ProjectlessFolder.objects.filter(path=folder).exists(), f"{folder} has no ProjectlessFolder row"
     assert not temporary_folders.is_temporary(folder), f"{folder} is still listed as temporary"
+
+
+def run_case_a(monkeypatch, provider: Provider, local_model: LocalModel, mode: str, *, allow: Any) -> Created:
+    """Case A of the design: the interface creates a projectless ephemeral session in ``mode``.
+
+    The global trust setting is on, so every mode is allowed. The run ends in ``USER_TURN`` in a
+    new temporary folder.
+    """
+    set_trust_by_default(True)
+    created = run_created(
+        monkeypatch, provider, local_model, {"project_id": PROJECTLESS_PROJECT_ID, "permission_mode": mode},
+        agent_creation=False, allow=allow,
+    )
+    assert created.state == AgentState.USER_TURN, created
+    assert created.folder is not None, "The creation reserved no folder"
+    return created
+
+
+def registered_project(directory: Path, local_model: LocalModel) -> str:
+    """Register ``directory`` (created here) as a project, point the local model at it; return its id."""
+    from twicc.core.models import Project
+    from twicc.paths import path_to_project_id
+
+    directory.mkdir()
+    project_id = path_to_project_id(str(directory))
+    Project.objects.create(id=project_id, directory=str(directory))
+    local_model.start_run(str(directory))
+    return project_id

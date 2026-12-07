@@ -37,8 +37,9 @@ The ``test_case_*``, ``test_agent_created_*`` and ``test_recorded_session_*`` ca
 end through the creation service (scenarios 1, 2, 11, 49 of the design), with the TwiCC hooks
 in place: the creation lists and creates the temporary folder, and the folder decision runs
 after the run. A recorded session started from the run's shell goes through a wrapper script
-(:func:`_claude_wrapper`): the tool shell inherits the parent CLI's ``CLAUDE_CODE*`` /
-``CLAUDECODE*`` variables, and ``CLAUDE_CODE_CHILD_SESSION`` turns off transcript writes.
+(:func:`_claude_wrapper`), a safety net: the tool shell can inherit ``CLAUDE_CODE*`` /
+``CLAUDECODE*`` variables (for example when an outer Claude Code session sets them), and
+``CLAUDE_CODE_CHILD_SESSION`` turns off transcript writes.
 """
 
 import os
@@ -66,21 +67,20 @@ from tests.ephemeral_projectless_helpers import (
     check_folder_normal,
     marker_report,
     patch_folder_hooks,
+    registered_project,
     run_both,
+    run_case_a,
     run_created,
     run_single,
     serve_model,
-    set_trust_by_default,
     trust_cases,
     twicc_cli_command,
 )
 from twicc import provider_homes
 from twicc.agent import AgentState, ephemeral_results
 from twicc.core.enums import Provider
-from twicc.paths import path_to_project_id
-from twicc.projectless import PROJECTLESS_PROJECT_ID
+from twicc.paths import CLAUDE_FOLDER_NAME_MAX, claude_folder_stem, project_id_for_move
 from twicc.providers.claude_code.bin import resolve_bundled_binary
-from twicc.paths import CLAUDE_FOLDER_NAME_MAX, claude_folder_stem
 from twicc.providers.claude_code.constants import UNTRUSTED_PERMISSION_MODES
 
 pytestmark = [
@@ -88,6 +88,8 @@ pytestmark = [
         os.environ.get("TWICC_CLAUDE_INTEGRATION") != "1", reason="requires TWICC_CLAUDE_INTEGRATION=1"
     ),
     pytest.mark.django_db(transaction=True),
+    # The runs in "bypass permissions" are expected: the SDK warns that it skips ``can_use_tool``.
+    pytest.mark.filterwarnings("ignore::claude_agent_sdk.CanUseToolShadowedWarning"),
 ]
 
 # The leftovers of a run without a trust entry, as :func:`_leftovers` describes them.
@@ -438,16 +440,14 @@ def test_shell_command_sees_the_marker(homes, local_model, monkeypatch):
 
 # --- end to end, through the creation service ------------------------------------------------
 
-# Case A of the design: the interface creates a projectless ephemeral session (a new temporary folder).
-CASE_A = {"project_id": PROJECTLESS_PROJECT_ID, "permission_mode": "bypassPermissions"}
-
-
 def _claude_wrapper(tmp_path: Path) -> Path:
     """A script outside the folder that starts the bundled CLI as a recorded session.
 
-    The run's tool shell inherits the parent CLI's ``CLAUDE_CODE*`` / ``CLAUDECODE*`` variables;
-    ``CLAUDE_CODE_CHILD_SESSION`` alone turns off transcript writes. The script removes them by
-    prefix at run time and keeps every other variable (``TWICC_EPHEMERAL_RUN``, the test homes and
+    A safety net: the run's tool shell can inherit ``CLAUDE_CODE*`` / ``CLAUDECODE*`` variables
+    (for example when an outer Claude Code session sets them; the SDK-launched CLI of these tests
+    does not set ``CLAUDE_CODE_CHILD_SESSION`` itself), and ``CLAUDE_CODE_CHILD_SESSION`` alone
+    turns off transcript writes. The script removes them by prefix at run time and keeps every
+    other variable (``TWICC_EPHEMERAL_RUN``, the test homes and
     the local model included). It sets back the test's own switches that keep the CLI off the
     network (no remote call).
     """
@@ -476,16 +476,12 @@ def _create(monkeypatch, local_model, payload: dict, *, agent_creation: bool = F
 
 
 def _run_case_a(monkeypatch, local_model):
-    set_trust_by_default(True)
-    created = _create(monkeypatch, local_model, CASE_A)
-    assert created.state == AgentState.USER_TURN, created
-    assert created.folder is not None, "The creation reserved no folder"
-    return created
+    return run_case_a(
+        monkeypatch, Provider.CLAUDE_CODE, local_model, "bypassPermissions", allow=PermissionResultAllow()
+    )
 
 
 def _exact_directory(homes: Homes, folder: str) -> Path:
-    from twicc.paths import project_id_for_move
-
     return homes.projects / project_id_for_move(Provider.CLAUDE_CODE, folder)
 
 
@@ -524,13 +520,8 @@ def test_case_a_subagent_leaves_nothing(homes, local_model, monkeypatch):
 
 def test_agent_created_run_answers(homes, local_model, monkeypatch, tmp_path):
     """An agent-created run in a project, in a non-interactive mode, keeps its answer."""
-    from twicc.core.models import Project
-
     directory = tmp_path / "project"
-    directory.mkdir()
-    project_id = path_to_project_id(str(directory))
-    Project.objects.create(id=project_id, directory=str(directory))
-    local_model.start_run(str(directory))
+    project_id = registered_project(directory, local_model)
     # "don't ask" refuses the Write: the run answers with the tool error.
     created = _create(monkeypatch, local_model, {"project_id": project_id, "permission_mode": "dontAsk"},
                       agent_creation=True)
