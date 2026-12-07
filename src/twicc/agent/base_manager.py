@@ -555,6 +555,15 @@ class BaseAgentManager:
                                 agent.session_id, timeout,
                             )
 
+                    # An agent still registered had no DEAD callback, so no run
+                    # end: its temporary folder must not stay ``live`` until a
+                    # restart. A hot-disable counts as a shutdown: the entry is
+                    # only marked ended, the next run end or startup decides.
+                    for agent in self._agents.values():
+                        if getattr(agent, "ephemeral", False):
+                            from twicc.core.services import temporary_folder_cleanup
+
+                            temporary_folder_cleanup.schedule_run_ended(agent.ephemeral_draft_id, shutdown=True)
                     self._agents.clear()
                     logger.info("All agents shut down")
 

@@ -1433,3 +1433,126 @@ def test_leftovers_are_not_removed_through_a_linked_exact_directory(tmp_path, pr
     assert (projects / exact_name(folder)).is_symlink()
     assert (outside / run_id / "subagents" / "agent-x.meta.json").is_file()
     assert (outside / "memory").is_dir()
+
+
+# --- final review fixes --------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_folder_made_normal_during_the_deletion_keeps_its_provider_entries(monkeypatch, provider_home):
+    """A watcher row that lands after the re-check: the folder is normal, its config entries stay."""
+    folder = folder_path()
+    listed(folder)
+    config = claude_global_config_path()
+    config.write_bytes(orjson.dumps({"projects": {folder: {"hasTrustDialogAccepted": True}}}))
+    real_remove = cleanup.remove_folder_tree
+
+    def made_normal_during_the_removal(path):
+        # What the watcher does when it records a session of the folder.
+        temporary_folders.note_used(path)
+        return real_remove(path)
+
+    codex_cleared = []
+
+    async def codex_entries(path):
+        codex_cleared.append(path)
+
+    monkeypatch.setattr(cleanup, "remove_folder_tree", made_normal_during_the_removal)
+    monkeypatch.setattr(cleanup, "remove_codex_entries_under", codex_entries)
+
+    await end_run("r")
+
+    assert codex_cleared == []
+    assert orjson.loads(config.read_bytes())["projects"] == {folder: {"hasTrustDialogAccepted": True}}
+    assert temporary_folders.entries() == []
+
+
+def test_remove_folder_tree_skips_a_folder_replaced_before_its_open(monkeypatch):
+    folder = folder_path()
+    os.makedirs(folder)
+    Path(folder, "file").write_text("x")
+    moved = folder_path("moved1")
+    real_open = os.open
+    swapped = []
+
+    def swapping_open(path, flags, *args, dir_fd=None, **kwargs):
+        if path == folder and dir_fd is None and not swapped:
+            swapped.append(True)
+            os.rename(folder, moved)
+            os.mkdir(folder)
+            Path(folder, "new").write_text("y")
+        return real_open(path, flags, *args, dir_fd=dir_fd, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", swapping_open)
+        assert cleanup.remove_folder_tree(folder) is False
+
+    assert swapped == [True]
+    assert Path(folder, "new").read_text() == "y"
+    assert Path(moved, "file").read_text() == "x"
+
+
+def mountinfo_escape(path):
+    return path.replace("\\", "\\134").replace(" ", "\\040").replace("\t", "\\011").replace("\n", "\\012")
+
+
+def fake_mountinfo(monkeypatch, tmp_path, *mount_points):
+    """Make the deletion read a mount table with ``mount_points`` (a same-device bind mount has no other sign)."""
+    lines = ["22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw"]
+    lines += [
+        f"{30 + index} 22 8:1 /source{index} {mountinfo_escape(point)} rw,relatime shared:1 - ext4 /dev/sda1 rw"
+        for index, point in enumerate(mount_points)
+    ]
+    path = tmp_path / "mountinfo"
+    path.write_text("\n".join(lines) + "\n")
+    monkeypatch.setattr(cleanup, "_MOUNTINFO_PATH", str(path))
+
+
+@pytest.mark.asyncio
+async def test_remove_folder_tree_never_enters_a_same_device_mount_point(monkeypatch, tmp_path):
+    folder = folder_path()
+    listed(folder)
+    real = os.path.realpath(folder)
+    for name in ("mnt", "with space"):
+        os.makedirs(f"{folder}/deep/{name}/inner")
+        Path(folder, "deep", name, "inner", "file").write_text(name)
+    os.makedirs(f"{folder}/plain")
+    Path(folder, "plain", "file").write_text("x")
+    fake_mountinfo(monkeypatch, tmp_path, f"{real}/deep/mnt", f"{real}/deep/with space", "/elsewhere")
+
+    assert cleanup.remove_folder_tree(folder) is False
+
+    assert sorted(os.listdir(folder)) == ["deep"]
+    assert sorted(os.listdir(f"{folder}/deep")) == ["mnt", "with space"]
+    for name in ("mnt", "with space"):
+        assert Path(folder, "deep", name, "inner", "file").read_text() == name
+
+    # The "deletion failed" path: kept in the list, retried after the back-off.
+    now = [1000.0]
+    monkeypatch.setattr(cleanup, "_monotonic", lambda: now[0])
+    await end_run("r")
+    (kept,) = temporary_folders.entries()
+    assert kept.path == folder
+    assert kept.retry_after == 1000.0 + cleanup.DECISION_RETRY_BACKOFF_SECONDS
+    assert Path(folder, "deep", "mnt", "inner", "file").read_text() == "mnt"
+
+
+def test_remove_folder_tree_refuses_a_same_device_mount_point_folder(monkeypatch, tmp_path):
+    folder = folder_path()
+    os.makedirs(folder)
+    Path(folder, "file").write_text("x")
+    fake_mountinfo(monkeypatch, tmp_path, os.path.realpath(folder))
+
+    assert cleanup.remove_folder_tree(folder) is False
+    assert Path(folder, "file").read_text() == "x"
+
+
+def test_remove_folder_tree_without_a_mount_table_deletes_as_before(monkeypatch, tmp_path):
+    """No ``/proc`` (not Linux): the device check alone, as before."""
+    folder = folder_path()
+    os.makedirs(f"{folder}/sub")
+    Path(folder, "sub", "file").write_text("x")
+    monkeypatch.setattr(cleanup, "_MOUNTINFO_PATH", str(tmp_path / "missing"))
+
+    assert cleanup.remove_folder_tree(folder) is True
+    assert not os.path.lexists(folder)

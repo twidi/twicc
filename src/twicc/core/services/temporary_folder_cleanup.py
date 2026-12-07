@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import shutil
 import stat
 import threading
@@ -65,6 +66,11 @@ _TIMESTAMP_MARGIN_SECONDS = 60.0
 # Deepest directory level the deletion enters (one open fd per level): deeper
 # content stays and the folder is kept.
 _MAX_TREE_DEPTH = 128
+# The mount table of this process (Linux), read once per deletion: a bind mount
+# of a directory of the same file system has the folder's ``st_dev``.
+_MOUNTINFO_PATH = "/proc/self/mountinfo"
+# An escaped byte of a mount table path (``\040`` for a space).
+_MOUNTINFO_ESCAPE = re.compile(rb"\\([0-7]{3})")
 # Bytes read between two checks of the scan bound in a forward read (a line
 # can be several MiB: the read goes by chunks, not by lines).
 _FORWARD_CHUNK_SIZE = 1024 * 1024
@@ -309,10 +315,12 @@ def list_codex_candidates(since: float, *, deadline: float, stop: threading.Even
     One walk of every day directory of ``codex_sessions_dir()`` (Codex appends
     to a rollout in the day directory of its creation). Links are followed;
     only the directories reached through a link (and the root) cost a
-    ``stat``, to walk each of them once: every cycle goes through a link. The caller passes ``since`` with its clock
-    margin. None when ``deadline`` (monotonic) passes, when ``stop`` is set
-    (both checked between directories), or when a directory cannot be read.
-    A missing sessions directory lists nothing.
+    ``stat``, to walk each of them once: this breaks the cycles that go
+    through a link. A cycle through a bind mount has no link: ``deadline``
+    bounds it. The caller passes ``since`` with its clock margin. None when
+    ``deadline`` (monotonic) passes, when ``stop`` is set (both checked
+    between directories), or when a directory cannot be read. A missing
+    sessions directory lists nothing.
     """
     candidates: list[tuple[str, float]] = []
     root = str(codex_sessions_dir())
@@ -426,20 +434,58 @@ def _remove_entry(remove: Callable[[], None], dir_fd: int, made_writable: list[b
         remove()
 
 
-def _clear_dir(dir_fd: int, device: int, depth: int = 0) -> bool:
+def _mount_points_under(real_folder: str) -> frozenset[str] | None:
+    """Return the mount points at or under ``real_folder`` (a real path), from the mount table.
+
+    Empty without a mount table (not Linux): the device check alone applies.
+    None when the table exists but cannot be read.
+    """
+    try:
+        with open(_MOUNTINFO_PATH, "rb") as file:
+            table = file.read()
+    except FileNotFoundError:
+        return frozenset()
+    except OSError:
+        logger.warning("Cannot read the mount table %s", _MOUNTINFO_PATH, exc_info=True)
+        return None
+    inside = real_folder + "/"
+    points = set()
+    for line in table.splitlines():
+        fields = line.split(b" ", 5)
+        if len(fields) < 5:
+            continue
+        raw = fields[4]
+        if b"\\" in raw:
+            raw = _MOUNTINFO_ESCAPE.sub(lambda match: bytes((int(match.group(1), 8),)), raw)
+        point = os.fsdecode(raw)
+        if point == real_folder or point.startswith(inside):
+            points.add(point)
+    return frozenset(points)
+
+
+def _clear_dir(
+    dir_fd: int, device: int, depth: int = 0, *, path: str = "", mount_points: frozenset[str] = frozenset(),
+) -> bool:
     """Remove everything in the open directory ``dir_fd``; True when it is empty.
 
-    Links are removed, never followed. A directory on another device, one
-    replaced between its ``stat`` and its ``open``, or one deeper than
-    :data:`_MAX_TREE_DEPTH` (bounds the recursion and the open fds) is left
-    in place. An error on one entry is logged and the walk goes on.
+    Links are removed, never followed. A directory on another device, a mount
+    point (one of ``mount_points``, real paths; ``path`` is the real path of
+    ``dir_fd``), one replaced between its ``stat`` and its ``open``, or one
+    deeper than :data:`_MAX_TREE_DEPTH` (bounds the recursion and the open
+    fds) is left in place. An error on one entry is logged and the walk goes on.
     """
     cleared = True
     made_writable = [False]
     with os.scandir(dir_fd) as entries:
         names = [entry.name for entry in entries]
     for name in names:
+        # Built only when a mount point is under the folder (the rare case).
+        entry_path = f"{path}/{name}" if mount_points else ""
         try:
+            if entry_path in mount_points:
+                logger.debug("Not entering the mount point %s", entry_path)
+                cleared = False
+                continue
             st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
             if not stat.S_ISDIR(st.st_mode):
                 _remove_entry(lambda name=name: os.unlink(name, dir_fd=dir_fd), dir_fd, made_writable)
@@ -459,7 +505,7 @@ def _clear_dir(dir_fd: int, device: int, depth: int = 0) -> bool:
                     logger.debug("Not entering %s: replaced during the walk", name)
                     cleared = False
                     continue
-                sub_cleared = _clear_dir(sub_fd, device, depth + 1)
+                sub_cleared = _clear_dir(sub_fd, device, depth + 1, path=entry_path, mount_points=mount_points)
             finally:
                 os.close(sub_fd)
             if sub_cleared:
@@ -476,8 +522,10 @@ def remove_folder_tree(folder: str) -> bool:
     """Delete ``folder`` and its content; True when the folder no longer exists.
 
     Never follows a symbolic link and never crosses into another file system:
-    a link is removed, a directory on another device is kept (and the result
-    is False). A folder that is a mount point is not touched.
+    a link is removed, a directory on another device or a mount point (a
+    same-device bind mount included, from the mount table) is kept, and the
+    result is False. A folder that is a mount point, or that is replaced
+    between its ``lstat`` and its ``open``, is not touched.
     """
     try:
         st = os.lstat(folder)
@@ -491,9 +539,21 @@ def remove_folder_tree(folder: str) -> bool:
         if not _same_device(st, os.stat(projectless_root()).st_dev):
             logger.warning("Not deleting the temporary folder %s: it is on another file system", folder)
             return False
+        real_folder = os.path.realpath(folder)
+        mount_points = _mount_points_under(real_folder)
+        if mount_points is None:
+            logger.warning("Not deleting the temporary folder %s: the mount table cannot be read", folder)
+            return False
+        if real_folder in mount_points:
+            logger.warning("Not deleting the temporary folder %s: it is a mount point", folder)
+            return False
         fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            cleared = _clear_dir(fd, st.st_dev)
+            opened = os.fstat(fd)
+            if (opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino):
+                logger.warning("Not deleting the temporary folder %s: it was replaced during the deletion", folder)
+                return False
+            cleared = _clear_dir(fd, st.st_dev, path=real_folder, mount_points=mount_points)
         finally:
             os.close(fd)
         if cleared:
@@ -685,6 +745,11 @@ async def _delete(entry: temporary_folders.TemporaryFolder, scan_started_at: flo
         temporary_folders.set_scanned_from(folder, scan_started_at)
         temporary_folders.set_retry_after(folder, _monotonic() + DECISION_RETRY_BACKOFF_SECONDS)
         logger.warning("Cannot delete the temporary folder %s: kept in the list, retried later", folder)
+        return
+    if not temporary_folders.is_temporary(folder):
+        # A watcher row landed after the re-check (``note_used`` dropped the
+        # entry): the folder is normal now, its provider entries are a session's.
+        logger.warning("Temporary folder %s became normal during its deletion: its provider entries are kept", folder)
         return
     await asyncio.to_thread(remove_provider_leftovers, folder, entry.run_id)
     await remove_codex_entries_under(folder)

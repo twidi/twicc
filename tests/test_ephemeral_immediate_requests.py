@@ -272,12 +272,25 @@ def test_codex_auto_review_denial_is_kept(monkeypatch):
                    "protocol": "https", "port": 443},
     })
 
+    real_await = agent._await_pending_request
+    answers = []
+
+    async def recording(request):
+        answer = await real_await(request)
+        answers.append((request.request_id, request.tool_name, answer))
+        return answer
+
+    monkeypatch.setattr(agent, "_await_pending_request", recording)
+
     asyncio.run(asyncio.wait_for(agent._handle_auto_review_completed(payload), 1))
 
+    # The denial request was answered at once with a decline: the denial stands.
+    assert answers == [("auto-review:review-1", "autoReviewDenial", {"decision": "decline"})]
     _assert_nothing_shown(agent)
     agent._thread.approve_guardian_denied_action.assert_not_awaited()
     agent._current_turn.steer.assert_not_awaited()
-    assert agent._auto_review_retry_after_turn is False
+    # No continuation armed: nothing retries the denied action after the turn.
+    assert (agent._auto_review_retry_after_turn, agent._auto_review_retry_action) == (False, None)
 
 
 _FORM_PARAMS = {"threadId": MAIN, "turnId": "turn-1", "itemId": "elicit-1", "mode": "form",

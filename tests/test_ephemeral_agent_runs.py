@@ -668,3 +668,32 @@ def test_hidden_rule_refuses_an_unknown_flag():
 
     with pytest.raises(ValueError, match="--other"):
         validate_hidden_constraints("claude_code", AgentSettings(), hidden=True, flag="--other")
+
+
+# --- final review fixes -------------------------------------------------------------------
+
+
+def test_hot_disable_ends_the_temporary_folder_of_an_agent_that_did_not_die(fresh_data_dir):
+    """A DEAD callback that never comes: the folder entry is ended, no decision starts (a shutdown)."""
+    folder = os.path.join(projectless_root(), "tmp002")
+    os.makedirs(folder)
+    assert temporary_folders.list_folder(folder, run_id="draft")
+
+    class StuckAgent(Agent):
+        async def interrupt_or_kill(self, reason="manual"):
+            self.kill_reason = reason  # never reaches DEAD
+
+    async def scenario():
+        manager = make_manager()
+        agent = StuckAgent("draft", "p", folder, AgentSettings(), ephemeral=True)
+        manager._agents[agent.session_id] = agent
+        await manager.shutdown(timeout=0.05)
+        assert not manager._agents
+        assert agent.state != AgentState.DEAD
+        assert not temporary_folder_cleanup._tasks
+
+    run(scenario)
+
+    (entry,) = temporary_folders.entries()
+    assert (entry.path, entry.live) == (folder, False)
+    assert os.path.isdir(folder)
