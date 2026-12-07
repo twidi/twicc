@@ -725,6 +725,11 @@ export const useDataStore = defineStore('data', {
         // { _global: [...], projectId: [...] } — each value is Array of { date, user_message_count }
         weeklyActivity: {},
 
+        // Message turns of each project over its whole history (from
+        // /api/home/; the weekly series stop at 52 weeks). { projectId: N },
+        // a project without any turn is absent.
+        projectTotalTurns: {},
+
         // WebSocket connection state (updated by useWebSocket composable)
         wsConnected: false,
 
@@ -2983,6 +2988,12 @@ export const useDataStore = defineStore('data', {
                 const globalActivity = data.global_weekly_activity || []
                 if (JSON.stringify(globalActivity) !== JSON.stringify(this.weeklyActivity._global)) {
                     this.weeklyActivity._global = globalActivity
+                }
+
+                // Whole-history turn totals (compare before updating)
+                const totalTurns = data.project_total_turns || {}
+                if (JSON.stringify(totalTurns) !== JSON.stringify(this.projectTotalTurns)) {
+                    this.projectTotalTurns = totalTurns
                 }
 
                 this.localState.projectsList.loadingError = false

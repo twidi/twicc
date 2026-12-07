@@ -3947,6 +3947,7 @@ async def home_data(request):
         {
             "projects": [ { ...project..., "weekly_activity": [...] }, ... ],
             "global_weekly_activity": [ { "date": "...", "user_message_count": N, "session_count": N }, ... ],
+            "project_total_turns": { "<project id>": N, ... },  # whole history, zeros omitted
             "projectless": { "trusted_folders": [ "<session folder path>", ... ] }
         }
     """
@@ -3991,6 +3992,19 @@ async def home_data(request):
         activities_by_project.get(None, []), current_monday
     )
 
+    # Message turns of each project over its whole history (the weekly series
+    # above stops at 52 weeks): the totals of the home menus' stats.
+    total_turns = {
+        row["project_id"]: row["turns"]
+        for row in await sync_to_async(list)(
+            WeeklyActivity.objects
+            .filter(project__isnull=False)
+            .values("project_id")
+            .annotate(turns=Sum("user_message_count"))
+        )
+        if row["turns"]
+    }
+
     # Only the trusted folders: a folder absent from the list is untrusted.
     trusted_folders = await sync_to_async(list)(
         ProjectlessFolder.objects.filter(trusted=True).order_by("path").values_list("path", flat=True)
@@ -3999,6 +4013,7 @@ async def home_data(request):
     return JsonResponse({
         "projects": data,
         "global_weekly_activity": global_activity,
+        "project_total_turns": total_turns,
         "projectless": {"trusted_folders": trusted_folders},
     })
 

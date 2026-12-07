@@ -4,16 +4,23 @@
 // its projects, and its weekly activity drawn faintly behind. A workspace
 // without a visible project cannot be opened: the tile is dimmed and inert
 // (its menu still works).
+//
+// The menu lists the workspace's projects (each opens its page), then
+// "Manage" and "Archive", then the workspace's stats (HomeMenuStats, rendered
+// only while the menu is open) and a "View statistics" entry.
 import { computed, ref, useId } from 'vue'
+import { useRouter } from 'vue-router'
 import { useHomeCardEntrance } from '../../composables/useHomeCardCascade'
 import { useDataStore } from '../../stores/data'
 import { useWorkspacesStore } from '../../stores/workspaces'
 import { aggregateWeeklyActivity, padWeeklyActivity } from '../../utils/activityAggregation'
+import ProjectBadge from '../project/ProjectBadge.vue'
 import ProjectMark from '../project/ProjectMark.vue'
 import AggregatedProcessIndicator from '../ui/AggregatedProcessIndicator.vue'
 import CodeCommentsIndicator from '../ui/CodeCommentsIndicator.vue'
 import ActivitySparkline from '../activity/ActivitySparkline.vue'
 import AppTooltip from '../ui/AppTooltip.vue'
+import HomeMenuStats from './HomeMenuStats.vue'
 
 // Beyond this many projects, the tile shows "+N" instead of more marks.
 const MAX_MARKS = 12
@@ -49,12 +56,32 @@ const weeklyActivity = computed(() =>
 const isActivable = computed(() => workspacesStore.isActivable(props.workspace.id))
 
 const menuTriggerId = `home-workspace-menu-${useId()}`
+const isMenuOpen = ref(false)
+
+// Stats: sessions, cost and activity of every project
+// (archived included), and each listed project with its worktrees for the most
+// active one of the week.
+const statsProjectIds = computed(() => workspacesStore.getAllProjectIds(props.workspace.id))
+const memberProjects = computed(() =>
+    markedProjects.value.map(project => ({ id: project.id, ids: dataStore.getProjectScopeIds(project.id) }))
+)
+
+const router = useRouter()
 
 function handleSelect() {
     if (isActivable.value) emit('select', props.workspace)
 }
 
 function handleMenuSelect(event) {
+    const value = event.detail?.item?.value || ''
+    if (value.startsWith('project:')) {
+        router.push({ name: 'project', params: { projectId: value.slice('project:'.length) } })
+        return
+    }
+    if (value === 'stats') {
+        router.push({ name: 'projects-stats', query: { workspace: props.workspace.id } })
+        return
+    }
     emit('menu-select', event, props.workspace)
 }
 
@@ -83,10 +110,23 @@ useHomeCardEntrance(tileRef)
             <CodeCommentsIndicator :project-ids="visibleProjectIds" />
             <AggregatedProcessIndicator :project-ids="visibleProjectIds" size="small" />
             <span class="home-tile-end" @click.stop>
-                <wa-dropdown placement="bottom-end" @wa-select="handleMenuSelect">
+                <wa-dropdown
+                    placement="bottom-end"
+                    @wa-select="handleMenuSelect"
+                    @wa-show.self="isMenuOpen = true"
+                    @wa-after-hide.self="isMenuOpen = false"
+                >
                     <wa-button :id="menuTriggerId" slot="trigger" variant="neutral" appearance="plain" size="small" class="home-tile-menu">
                         <wa-icon name="ellipsis-v" :label="$t('workspace.card.menuLabel')"></wa-icon>
                     </wa-button>
+                    <template v-if="markedProjects.length">
+                        <wa-dropdown-item disabled class="workspace-menu-section">{{ $t('common.entities.projects') }}</wa-dropdown-item>
+                        <wa-dropdown-item v-for="project in markedProjects" :key="project.id" :value="`project:${project.id}`">
+                            <ProjectBadge :project-id="project.id" :trust="false" />
+                            <AggregatedProcessIndicator slot="details" :project-ids="[project.id]" size="small" />
+                        </wa-dropdown-item>
+                        <wa-divider></wa-divider>
+                    </template>
                     <wa-dropdown-item value="manage">
                         <wa-icon slot="icon" name="gear"></wa-icon>
                         {{ $t('common.actions.manage') }}
@@ -99,6 +139,19 @@ useHomeCardEntrance(tileRef)
                         <wa-icon slot="icon" name="box-open"></wa-icon>
                         {{ $t('common.actions.unarchive') }}
                     </wa-dropdown-item>
+                    <template v-if="isMenuOpen">
+                        <wa-divider></wa-divider>
+                        <HomeMenuStats
+                            :project-ids="visibleProjectIds"
+                            :stats-project-ids="statsProjectIds"
+                            :member-projects="memberProjects"
+                            :id-suffix="`ws-${workspace.id}`"
+                        />
+                        <wa-dropdown-item value="stats">
+                            <wa-icon slot="icon" name="chart-line"></wa-icon>
+                            {{ $t('home.menuStats.open') }}
+                        </wa-dropdown-item>
+                    </template>
                 </wa-dropdown>
                 <AppTooltip :for="menuTriggerId">{{ $t('workspace.card.actionsTooltip') }}</AppTooltip>
             </span>
@@ -122,6 +175,17 @@ useHomeCardEntrance(tileRef)
 <style scoped src="./homeTile.css"></style>
 
 <style scoped>
+/* The "Projects" label above the workspace's projects in the menu. */
+.workspace-menu-section {
+    font-size: var(--wa-font-size-xs);
+    font-weight: var(--wa-font-weight-semibold);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    opacity: 1;
+    cursor: default;
+    color: var(--wa-color-text-quiet);
+}
+
 .workspace-tile-name {
     display: inline-flex;
     align-items: center;
