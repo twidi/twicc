@@ -100,7 +100,7 @@ shows the default home. The home menu has "Make it the default home".
 | Id | Width | Modules |
 | --- | --- | --- |
 | `classic` (default) | narrow | projectless, workspaces, projects (all full width). Same page as before this change. Shown as "Default home": the name tells the user it can be changed. The id stays `classic` (stored as `defaultHomeId`). |
-| `overview` | wide | composer (full), projectless (full), projects (2), timeline (1), workspaces (2), statistics (full). |
+| `overview` | wide | composer (full), attention (1), drafts (1), recent (1), projectless (full), projects (2), timeline (1), workspaces (2), statistics (full). |
 
 Official ids never start with `custom-`. Custom ids always do. A future official
 home cannot collide with a home a user already created.
@@ -113,12 +113,49 @@ home cannot collide with a home a user already created.
 | `projectless` | `ProjectlessHomeSection` | full |
 | `workspaces` | `WorkspaceList` | full |
 | `projects` | `ProjectList` | full |
+| `attention` | `AttentionModule`: sessions waiting for the user (see "Session modules") | 1 |
+| `drafts` | `DraftsModule`: the user's drafts (see "Session modules") | 1 |
+| `recent` | `RecentSessionsModule`: the last touched sessions (see "Session modules") | 1 |
 | `timeline` | `TimelinePanel` for all projects, 600px box (see below) | 1 |
 | `statistics` | `ContributionGraphs` for all projects | full |
 
 - Each type appears once per home in this version. The "Add a module" menu offers the missing types.
 - A module asks the page for the project and workspace dialogs with the existing window events (`twicc:open-new-project-dialog`, `twicc:open-manage-workspaces-dialog`, …).
 - A type unknown to the registry is not shown. It stays in the stored home.
+
+### Session modules
+
+- One base, `HomeSessionListModule`: the sidebar's own list component,
+  `SessionList`, for "All projects", with the sidebar's list settings (compact
+  rows, "Show as tree", provider icons; no archived session or project). Rows,
+  sections, date separators, tree, title scrolling and the row look are the
+  sidebar's: nothing is redrawn. A module only gives `sessionFilter`
+  (`utils/homeSessionRows.js`): given the sidebar's natural block, in its
+  order, it returns the sessions to keep.
+- `SessionList` `embedded` mode: no next page (the module decides what it
+  loads), and the rows only open their session: no actions menu (its rename
+  and share dialogs belong to the session view), no multi-selection, no drag
+  and drop, no tree detach. A click opens the session.
+- The list sits in a card with the composer module's look (`--block-card-bg`,
+  `--block-card-border`), under the module title. The separator lines stop
+  where the rows' content does (project icon, state icon), and the first one
+  has no top margin.
+- The list is as high as its rows, up to 600px; past that, it scrolls. At its
+  ends, the wheel goes on with the home (`overscroll-behavior: auto`; the
+  sidebar keeps `contain`). The
+  list stays mounted when empty, to count its sessions (`sessionCount`).
+- `recent`: the 10 last touched sessions (`mtime`) of the sidebar's list,
+  without drafts. The title leads to the "All projects" sessions list.
+  It loads the first page of "All projects" when nobody did (the sidebar's
+  paginated load, one shared cursor). Empty: "No session yet".
+- `attention`: the sessions with a live process waiting for a response (an
+  approval, a question; ephemeral ones included), or with new content to read
+  (`isSessionUnread`). No load: the startup load (`loadStickySessions`) puts
+  them in the store. Empty: the module renders nothing.
+- `drafts`: the user's drafts (`userDrafts`: not the composer's empty slot).
+  Independent of the composer's "Drafts" menu, which lists the same drafts.
+  No title link (no page lists the drafts). No load: every draft lives in the
+  store (IndexedDB of the browser). Empty: the module renders nothing.
 
 ### Adding a module
 

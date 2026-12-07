@@ -52,6 +52,27 @@ export const HOME_MODULE_TYPES = [
         load: () => import('../components/home/modules/ProjectsModule.vue'),
     },
     {
+        type: 'attention',
+        icon: 'bell',
+        spans: ALL_SPANS,
+        defaultSpan: 1,
+        load: () => import('../components/home/modules/AttentionModule.vue'),
+    },
+    {
+        type: 'drafts',
+        icon: 'pencil',
+        spans: ALL_SPANS,
+        defaultSpan: 1,
+        load: () => import('../components/home/modules/DraftsModule.vue'),
+    },
+    {
+        type: 'recent',
+        icon: 'clock',
+        spans: ALL_SPANS,
+        defaultSpan: 1,
+        load: () => import('../components/home/modules/RecentSessionsModule.vue'),
+    },
+    {
         type: 'timeline',
         icon: 'clock-rotate-left',
         spans: ALL_SPANS,

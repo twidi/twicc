@@ -89,6 +89,23 @@ const props = defineProps({
     showProviderIcons: {
         type: Boolean,
         default: true
+    },
+    // Restrict the natural block: `(sessions) => sessions`, given the block in
+    // the sidebar's order, returns the sessions to keep, in that order (the
+    // home's session modules: "Recent sessions", "Needs your attention"). The
+    // sections, the separators and the tree are built on what remains.
+    sessionFilter: {
+        type: Function,
+        default: null
+    },
+    // The list outside the sidebar (a home module): it shows the sessions the
+    // store holds, it loads no next page, and its rows only open their session.
+    // No multi-selection, no drag (to the chat or in the tree), no drop on a
+    // row, no actions menu (its rename and share dialogs belong to the
+    // session view).
+    embedded: {
+        type: Boolean,
+        default: false
     }
 })
 
@@ -165,7 +182,9 @@ const extraSessionId = computed(() => sessionBlocks.value.extra?.id ?? null)
 // Flat list consumed by the virtual scroller:
 //   [extra?, ...crossFilterPinned, ...crossFilterActive, ...natural]
 // Section separators live in the template, keyed off `separatorBeforeIds`.
-const natural = computed(() => sessionBlocks.value.natural)
+const natural = computed(previous => props.sessionFilter
+    ? retainSessionArray(previous, props.sessionFilter(sessionBlocks.value.natural))
+    : sessionBlocks.value.natural)
 
 // Unread state of a tree session, through the per-session memo of the data store (the
 // memo reads the process state itself). A timestamp write that does not flip the unread
@@ -278,7 +297,7 @@ const sessions = computed(previous => {
 // (search stays correct). Two adjacent separators are intentionally not
 // deduplicated for now.
 const separatorBeforeIds = computed(() => {
-    const { extra, crossFilterPinned, crossFilterActive, natural } = sessionBlocks.value
+    const { extra, crossFilterPinned, crossFilterActive } = sessionBlocks.value
     const rootIds = tree.value ? new Set(tree.value.rootIds) : null
     const processStates = store.processStates
     const nowMs = Date.now()
@@ -293,7 +312,7 @@ const separatorBeforeIds = computed(() => {
     for (const s of crossFilterActive) {
         classified.set(s.id, { sectionKey: 'xactive', entry: { label: t('session.list.sections.activeElsewhere') } })
     }
-    for (const s of natural) {
+    for (const s of natural.value) {
         // Tree mode: only the roots are classified, from their effective state.
         if (rootIds && !rootIds.has(s.id)) continue
         const effective = rootIds ? tree.value.nodes.get(s.id).effective : null
@@ -513,6 +532,8 @@ const paginationSnapshot = computed(() => ({
 }))
 
 function canPaginate() {
+    // Embedded: the list shows what the store holds (see the prop).
+    if (props.embedded) return false
     return paginationReady.value && scrollerRef.value.getScrollState().clientHeight > 0
 }
 
@@ -1030,6 +1051,9 @@ function handleListKeydown(event) {
 // Expose methods for parent component access via ref
 defineExpose({
     handleKeyNavigation,
+    // The number of listed sessions, before the search query (a home module
+    // hides itself, or shows its own empty text, when there is none).
+    sessionCount: computed(() => allSessions.value.length),
 })
 </script>
 
@@ -1072,8 +1096,10 @@ defineExpose({
                 />
                 <SessionListItem
                     :session="session"
-                    link-source
-                    :sidebar-drop="sidebarDrop"
+                    :link-source="!embedded"
+                    :selection-enabled="!embedded"
+                    :show-menu="!embedded"
+                    :sidebar-drop="embedded ? null : sidebarDrop"
                     :active="session.id === sessionId"
                     :highlighted="index === highlightedIndex"
                     :compact-view="compactView"
@@ -1082,7 +1108,7 @@ defineExpose({
                     :scope-project-ids="scopeProjectIds"
                     :filter-project-id="filterProjectId"
                     :tree-row="treeRowMeta.get(session.id) ?? null"
-                    :can-detach-from-tree="showAsTree"
+                    :can-detach-from-tree="showAsTree && !embedded"
                     @toggle-tree="onToggleTree"
                     @select="handleSelect"
                     @drop-data="handleDropData"

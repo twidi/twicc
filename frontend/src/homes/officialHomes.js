@@ -39,6 +39,9 @@ export const OFFICIAL_HOMES = [
         width: 'wide',
         modules: [
             { key: 'composer', type: 'composer', span: FULL_SPAN },
+            { key: 'attention', type: 'attention', span: 1 },
+            { key: 'drafts', type: 'drafts', span: 1 },
+            { key: 'recent', type: 'recent', span: 1 },
             { key: 'projectless', type: 'projectless', span: FULL_SPAN },
             { key: 'projects', type: 'projects', span: 2 },
             { key: 'timeline', type: 'timeline', span: 1 },

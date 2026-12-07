@@ -92,7 +92,8 @@ test('row metadata carries sameProjectAsParent from the pure helper and compares
 })
 
 test('rows get can-detach-from-tree from the option, not from treeActive', () => {
-    assert.ok(sfc.includes(':can-detach-from-tree="showAsTree"'))
+    // An embedded list (a home module) never detaches: its rows only open their session.
+    assert.ok(sfc.includes(':can-detach-from-tree="showAsTree && !embedded"'))
     assert.ok(!sfc.includes(':can-detach-from-tree="treeActive"'))
 })
 
@@ -155,7 +156,8 @@ test('search leaves the interactive list in chat-only drag mode', () => {
     assert.equal(list.sidebarDrop.value.eligibility('source', 'target'), 'eligible')
     props.searchQuery = ' source '
     assert.equal(list.sidebarDrop.value, null)
-    assert.match(sfc, /<SessionListItem\s+[^>]*\slink-source\s[^>]*:sidebar-drop="sidebarDrop"/)
+    // The sidebar's list is a link source with the drop; an embedded list (a home module) has neither.
+    assert.match(sfc, /<SessionListItem\s+[^>]*:link-source="!embedded"[^>]*:sidebar-drop="embedded \? null : sidebarDrop"/)
 })
 
 test('superseded drop reports no success', async () => {
