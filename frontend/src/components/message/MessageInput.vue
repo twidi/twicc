@@ -721,9 +721,15 @@ watch(messageText, (newText) => {
 // Autofocus textarea for draft sessions (only once)
 const hasAutoFocused = ref(false)
 
+// A draft sent from another composer (the home's) stays a draft until the
+// backend confirms it, but it already has a process state (STARTING, set at
+// send). It waits for no first message: on a touch device, focusing it would
+// open the keyboard for nothing.
+const isSentDraftOnTouch = () => settingsStore.isTouchDevice && !!store.processStates[props.sessionId]
+
 // Watch both isDraft and textareaRef - focus when both are ready
 watch([isDraft, textareaRef], async ([isDraftSession, textarea]) => {
-    if (props.autofocus && isDraftSession && !hasAutoFocused.value && textarea) {
+    if (props.autofocus && isDraftSession && !hasAutoFocused.value && textarea && !isSentDraftOnTouch()) {
         hasAutoFocused.value = true
         // Wait for Vue's next tick
         await nextTick()
