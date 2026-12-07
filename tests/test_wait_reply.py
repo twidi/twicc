@@ -2247,22 +2247,24 @@ def test_mixed_wait_fetches_every_two_seconds(project, ephemeral_server):
     assert all(request["session_ids"] == ["e1"] for request in ephemeral_server.requests)
 
 
-@pytest.mark.parametrize("failure", ["failed", "rejected", "timeout", "backend_gone"])
+@pytest.mark.parametrize("failure", ["failed", "rejected", "timeout", "backend_gone", "backend_restarted"])
 def test_ephemeral_fetch_failure_mid_wait(ephemeral_server, monkeypatch, failure):
     from twicc.cli import _twicc_info
     from twicc.cli._drop_request.polling import PollOutcome
 
     gone = []
+    restarted = type("Info", (), {"pid": TWICC_PID + 1})()
     monkeypatch.setattr(
         _twicc_info, "resolve_live_twicc",
-        lambda: None if gone else type("Info", (), {"pid": TWICC_PID})(),
+        lambda: (restarted if failure == "backend_restarted" else None) if gone
+        else type("Info", (), {"pid": TWICC_PID})(),
     )
     answers = [fetched({"e1": {"state": "live"}})]
 
     def script(payload):
         if answers:
             return answers.pop(0)
-        if failure == "backend_gone":
+        if failure in ("backend_gone", "backend_restarted"):
             gone.append(True)
             return PollOutcome(None, None, True)
         return {
@@ -2275,7 +2277,7 @@ def test_ephemeral_fetch_failure_mid_wait(ephemeral_server, monkeypatch, failure
 
     block = _wait_reply.wait_for_reply("e1", timeout=60.0, want_text=True, ephemeral=True)
 
-    if failure == "backend_gone":
+    if failure in ("backend_gone", "backend_restarted"):
         assert block["outcome"] == BACKEND_GONE
         assert "error" not in block
     else:
@@ -2336,3 +2338,114 @@ def test_an_ephemeral_ending_with_no_answer_does_not_stop_a_first_wait(project, 
     assert result["e1"]["outcome"] == ENDED
     assert result[session.id]["outcome"] == REPLIED
     assert result[session.id]["text"] == "here"
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_an_unknown_answer_from_a_restarted_backend_is_backend_gone(project, ephemeral_server, monkeypatch, mixed):
+    """A restarted backend has lost the kept results: its "unknown" is not an ending of the run."""
+    from twicc.cli import _twicc_info
+
+    restarted = []
+    monkeypatch.setattr(
+        _twicc_info, "resolve_live_twicc",
+        lambda: type("Info", (), {"pid": TWICC_PID + (1 if restarted else 0)})(),
+    )
+
+    def script(payload):
+        restarted.append(True)
+        return fetched({"e1": {"state": "unknown"}})
+
+    ephemeral_server.script = script
+    cursors = {}
+    if mixed:
+        session = make_session(project)
+        process(session, AgentState.ASSISTANT_TURN.value)
+        cursors = {session.id: 0}
+
+    result = _wait_reply.wait_for_replies(cursors, ephemeral_ids=frozenset({"e1"}), timeout=30.0, want_text=True)
+
+    assert {block["outcome"] for block in result.values()} == {BACKEND_GONE}
+    assert set(result) == {"e1", *cursors}
+
+
+def test_an_unknown_answer_from_the_same_backend_is_ended(ephemeral_server):
+    ephemeral_server.script = lambda payload: fetched({"e1": {"state": "unknown"}})
+
+    block = _wait_reply.wait_for_reply("e1", timeout=30.0, want_text=True, ephemeral=True)
+
+    assert block["outcome"] == ENDED
+
+
+@pytest.mark.parametrize("first", [False, True])
+def test_an_ended_lookup_concludes_at_once_in_a_mixed_wait(project, ephemeral_server, first):
+    """The entry the lookup read is used: no request, and no wait for the 2-s mixed fetch."""
+    session = make_session(project)
+    process(session, AgentState.ASSISTANT_TURN.value)
+    ephemeral_server.script = always_live
+
+    result = _wait_reply.wait_for_replies(
+        {session.id: 0}, ephemeral_ids=frozenset({"e1"}), timeout=0.5, want_text=True, first=first,
+        ephemeral_states={"e1": {"state": "ended", "outcome": "replied", "text": "done"}},
+    )
+
+    assert result["e1"]["outcome"] == REPLIED
+    assert result["e1"]["text"] == "done"
+    assert result["e1"]["waited_seconds"] == 0.0
+    assert ephemeral_server.requests == []
+    # ``--first`` stops at once on it; without it the transcript waiter runs its budget.
+    assert result[session.id]["outcome"] == ("pending" if first else TIMEOUT)
+
+
+def test_a_live_lookup_entry_still_waits(ephemeral_server):
+    answers = [fetched({"e1": {"state": "ended", "outcome": "replied", "text": "later"}})]
+    ephemeral_server.script = lambda payload: answers.pop(0)
+
+    block = _wait_reply.wait_for_reply(
+        "e1", timeout=30.0, want_text=True, ephemeral=True, ephemeral_state={"state": "live"},
+    )
+
+    assert block["text"] == "later"
+    assert len(ephemeral_server.requests) == 1
+
+
+def test_more_than_100_ids_take_several_requests(ephemeral_server):
+    ids = [f"e{index:03}" for index in range(250)]
+    ephemeral_server.script = lambda payload: fetched({
+        sid: {"state": "ended", "outcome": "ended"} for sid in payload["session_ids"]
+    })
+
+    states = _wait_reply.fetch_ephemeral_states(ids, max_wait=5.0, want_text=False)
+
+    assert [len(request["session_ids"]) for request in ephemeral_server.requests] == [100, 100, 50]
+    assert [request["max_wait"] for request in ephemeral_server.requests] == [5.0, 0, 0]
+    assert sorted(states) == ids
+    assert ephemeral_server.cleanups == 3
+
+
+def test_the_wait_loop_chunks_its_fetches(ephemeral_server):
+    ids = frozenset(f"e{index:03}" for index in range(150))
+    ephemeral_server.script = always_live
+
+    result = _wait_reply.wait_for_replies({}, ephemeral_ids=ids, timeout=5.0, want_text=True)
+
+    assert {block["outcome"] for block in result.values()} == {TIMEOUT}
+    assert [len(request["session_ids"]) for request in ephemeral_server.requests] == [100, 50]
+    assert [request["max_wait"] for request in ephemeral_server.requests] == [5.0, 0]
+
+
+def test_a_failed_chunk_fails_the_whole_read(ephemeral_server):
+    from twicc.cli._drop_request.polling import PollOutcome
+
+    answers = [fetched({}), PollOutcome("rejected", {"status": "rejected", "errors": []}, True)]
+    ephemeral_server.script = lambda payload: answers.pop(0)
+
+    assert _wait_reply.fetch_ephemeral_states([f"e{i}" for i in range(150)], max_wait=0, want_text=False) is None
+    assert ephemeral_server.cleanups == 2
+
+
+def test_the_transport_timeout_can_be_given(ephemeral_server):
+    ephemeral_server.script = always_live
+
+    _wait_reply.fetch_ephemeral_states(["e1"], max_wait=0, want_text=False, timeout_seconds=2.5)
+
+    assert ephemeral_server.timeouts == [2.5]

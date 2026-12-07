@@ -7,10 +7,11 @@ file existed.
 What matters here is the contract every caller reads: one entry per input id,
 in input order, with a status that says what actually happened.
 
-Scope, stated plainly: these cover the **pre-check** half — the half that
-decides whether a drop is emitted at all. The submit/poll half still has no
-test of its own; it needs a live transport or a mock heavy enough to be worth
-its own file.
+Scope: the **pre-check** half — the half that decides whether a drop is
+emitted at all — and, through the ``server`` fake transport, the submit/poll
+half for the ids with no session row (agent-created ephemeral runs, design
+2026-12-06 projectless-ephemeral §4.4): a ``stopped`` answer and a
+``session_not_found`` rejection.
 """
 
 from __future__ import annotations
@@ -48,7 +49,10 @@ def server(monkeypatch):
 
         def poll(self):
             if self.session_id in server.stopped:
-                return PollOutcome("stopped", {"status": "stopped", "session_id": self.session_id}, True)
+                return PollOutcome("stopped", {
+                    "status": "stopped", "session_id": self.session_id, "provider": "claude_code",
+                    "project_id": "projectless",
+                }, True)
             return PollOutcome("rejected", {"status": "rejected", "errors": [
                 {"field": "session_id", "code": "session_not_found", "message": "Session not found"},
             ]}, True)
@@ -197,6 +201,7 @@ def test_sessions_stop_on_an_ephemeral_id(project, server):
     assert server.cleanups == 2
     assert (live["status"], live["error"], live["session_known"]) == ("stopped", None, True)
     assert live["request_uuid"] == "req-eph-live"
+    assert (live["provider"], live["project_id"]) == ("claude_code", "projectless")
     assert ghost == {
         "session_id": "ghost", "session_known": False, "status": "skipped_unknown", "request_uuid": None,
         "provider": None, "session_title": None, "project_id": None, "error": "Session 'ghost' not found",

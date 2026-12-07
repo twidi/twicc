@@ -62,10 +62,11 @@ def loop(monkeypatch):
     """Record what reaches the shared loop, and answer without polling."""
     seen: dict = {}
 
-    def fake(cursors, *, timeout, want_text, first, wait_background=False, ephemeral_ids=frozenset()):
+    def fake(cursors, *, timeout, want_text, first, wait_background=False, ephemeral_ids=frozenset(),
+             ephemeral_states=None):
         seen.update(cursors=dict(cursors), timeout=timeout,
                     want_text=want_text, first=first, wait_background=wait_background,
-                    ephemeral_ids=ephemeral_ids)
+                    ephemeral_ids=ephemeral_ids, ephemeral_states=ephemeral_states)
         return {sid: {"outcome": "replied", "line_num": 9, "since_line_num": c}
                 for sid, c in cursors.items()} | {
                 sid: {"outcome": "replied", "line_num": None, "since_line_num": None}
@@ -631,7 +632,7 @@ def ephemeral_lookup(monkeypatch):
     lookup.calls = []
     lookup.states = {}
 
-    def fetch(session_ids, *, max_wait, want_text):
+    def fetch(session_ids, *, max_wait, want_text, timeout_seconds=None):
         lookup.calls.append((list(session_ids), max_wait, want_text))
         return None if lookup.states is None else {
             sid: lookup.states.get(sid, {"state": "unknown"}) for sid in session_ids
@@ -648,9 +649,13 @@ def test_sessions_wait_reply_mixes_ephemeral_ids(project, capsysbinary, loop, ep
 
     payload = run(capsysbinary, "a", "eph-live", "ghost", "eph-ended")
 
-    assert ephemeral_lookup.calls == [(["eph-live", "ghost", "eph-ended"], 0, False)]
+    assert ephemeral_lookup.calls == [(["eph-live", "ghost", "eph-ended"], 0, True)]
     assert list(loop["cursors"]) == ["a"]
     assert loop["ephemeral_ids"] == frozenset({"eph-live", "eph-ended"})
+    # The entries just read reach the wait: the ended one concludes with no request.
+    assert loop["ephemeral_states"] == {
+        "eph-live": {"state": "live"}, "eph-ended": {"state": "ended", "outcome": "ended"},
+    }
     assert {sid: block["outcome"] for sid, block in payload["results"].items()} == {
         "a": "replied", "eph-live": "replied", "ghost": "unknown_session", "eph-ended": "replied",
     }

@@ -40,6 +40,7 @@ def stop_cmd(
     )
     from twicc.cli._drop_request.validation import ValidationError
     from twicc.cli._output import emit_error
+    from twicc.cli._stop_batch import rejected_as_not_found
 
     try:
         transport.ensure_server_available()
@@ -85,11 +86,3 @@ def stop_cmd(
     if outcome.status == "failed":
         raise typer.Exit(4)
     raise typer.Exit(5)  # timeout
-
-
-def rejected_as_not_found(outcome) -> bool:
-    """Whether the backend rejected a ``process:stop`` because it knows no such id."""
-    if outcome.status != "rejected" or not isinstance(outcome.data, dict):
-        return False
-    errors = outcome.data.get("errors") or []
-    return bool(errors) and isinstance(errors[0], dict) and errors[0].get("code") == "session_not_found"

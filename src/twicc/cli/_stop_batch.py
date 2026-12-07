@@ -26,6 +26,14 @@ _LOOKUP_CODE_TO_SKIP_STATUS = {
 }
 
 
+def rejected_as_not_found(outcome) -> bool:
+    """Whether the backend rejected a ``process:stop`` because it knows no such id."""
+    if outcome.status != "rejected" or not isinstance(outcome.data, dict):
+        return False
+    errors = outcome.data.get("errors") or []
+    return bool(errors) and isinstance(errors[0], dict) and errors[0].get("code") == "session_not_found"
+
+
 def stop_session_ids(
     unique_ids, *, timeout: int, force: bool, twicc_pid: int, caller_id: str | None = None,
 ) -> list[dict]:
@@ -47,7 +55,6 @@ def stop_session_ids(
         SessionLookupError,
         lookup_session,
     )
-    from twicc.cli.session_stop import rejected_as_not_found
     from twicc.core.models import ProcessRun, Session
 
     info = type("I", (), {"pid": twicc_pid})()
@@ -152,6 +159,9 @@ def stop_session_ids(
                     if status == "stopped":
                         # A known agent-created ephemeral run: TwiCC has a trace of it.
                         entry["session_known"] = True
+                        for field in ("provider", "project_id"):
+                            if data.get(field) is not None:
+                                entry[field] = data[field]
                 entry["status"] = status
                 if status == "rejected":
                     errors = data.get("errors", [])

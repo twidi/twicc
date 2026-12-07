@@ -349,8 +349,8 @@ def test_create_ephemeral_wait_reply(submitted, args):
     ["--from-line", "5", "--after-turn-id", "x"],
 ])
 def test_session_wait_reply_on_an_ephemeral_id(submitted, args):
+    # The lookup reads the entry with the text: an ended run concludes from it, with no second request.
     submitted.answers["ephemeral:wait"] = [
-        fetched(**{EPHEMERAL_ID: {"state": "ended", "outcome": "replied"}}),
         fetched(**{EPHEMERAL_ID: {"state": "ended", "outcome": "replied", "text": "answer"}}),
     ]
 
@@ -362,10 +362,69 @@ def test_session_wait_reply_on_an_ephemeral_id(submitted, args):
     assert output["reply"]["outcome"] == "replied"
     assert output["reply"]["text"] == "answer"
     assert output["reply"]["line_num"] is None
-    first, second = submitted.payloads("ephemeral:wait")
-    assert (first["max_wait"], first["want_text"]) == (0, False)
-    assert second["want_text"] is True
-    assert submitted.kinds() == ["ephemeral:wait", "ephemeral:wait"]
+    [lookup] = submitted.payloads("ephemeral:wait")
+    assert lookup == {"session_ids": [EPHEMERAL_ID], "max_wait": 0, "want_text": True}
+
+
+def test_session_wait_reply_on_a_live_ephemeral_id(submitted):
+    submitted.answers["ephemeral:wait"] = [
+        fetched(**{EPHEMERAL_ID: {"state": "live"}}),
+        fetched(**{EPHEMERAL_ID: {"state": "ended", "outcome": "ended"}}),
+    ]
+
+    result = _invoke("session", EPHEMERAL_ID, "wait-reply", "--no-reply-text")
+
+    assert result.exit_code == 5, result.output
+    assert orjson.loads(result.stdout)["reply"]["outcome"] == "ended"
+    lookup, wait = submitted.payloads("ephemeral:wait")
+    assert (lookup["max_wait"], lookup["want_text"]) == (0, False)
+    assert (wait["max_wait"], wait["want_text"]) == (5.0, False)
+
+
+@pytest.mark.parametrize("wait_timeout, expected", [(None, 10.0), ("3", 3.0), ("0.2", 1.0)])
+def test_the_lookup_is_bounded_by_the_wait_budget(submitted, monkeypatch, wait_timeout, expected):
+    """The lookup waits for its answer at most the budget (1 s floor, 10 s ceiling), and counts in it."""
+    seen = {}
+
+    def wait(submission, timeout_seconds):
+        seen["lookup_timeout"] = timeout_seconds
+        return fetched(**{EPHEMERAL_ID: {"state": "live"}})
+
+    def probe(session_id, *, timeout, **kwargs):
+        seen.update(timeout=timeout, **kwargs)
+        return {"outcome": "replied"}
+
+    monkeypatch.setattr(transport, "wait", wait)
+    monkeypatch.setattr("twicc.cli._wait_reply.wait_for_reply_or_degrade", probe)
+    args = [] if wait_timeout is None else ["--wait-timeout", wait_timeout]
+
+    result = _invoke("session", EPHEMERAL_ID, "wait-reply", *args)
+
+    assert result.exit_code == 0, result.output
+    assert seen["lookup_timeout"] == expected
+    budget = 300.0 if wait_timeout is None else float(wait_timeout)
+    assert 0 <= seen["timeout"] <= budget
+    assert seen["ephemeral"] is True
+    assert seen["ephemeral_state"] == {"state": "live"}
+
+
+def test_sessions_wait_reply_looks_up_more_than_100_ids(submitted, capsysbinary):
+    from twicc.cli import sessions_wait_reply
+
+    ids = [f"eph-{index:03}" for index in range(150)]
+    submitted.answers["ephemeral:wait"] = lambda payload: fetched(**{
+        sid: ({"state": "ended", "outcome": "replied", "text": "hi"} if sid == "eph-140" else {"state": "unknown"})
+        for sid in payload["session_ids"]
+    })
+
+    sessions_wait_reply.main(ids, timeout=5.0)
+
+    output = orjson.loads(capsysbinary.readouterr().out)
+    assert [len(wait["session_ids"]) for wait in submitted.payloads("ephemeral:wait")] == [100, 50]
+    assert output["results"]["eph-140"]["outcome"] == "replied"
+    assert output["results"]["eph-140"]["text"] == "hi"
+    assert output["results"]["eph-000"]["outcome"] == "unknown_session"
+    assert output["summary"]["total"] == 150
 
 
 def test_session_wait_reply_on_an_unknown_ephemeral_id(submitted):

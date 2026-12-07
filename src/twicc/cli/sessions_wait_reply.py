@@ -69,14 +69,8 @@ def main(
         reject_conflicting_scopes,
         resolve_explicit_ids,
     )
-    from twicc.cli._twicc_info import resolve_live_twicc
-    from twicc.cli._wait_reply import (
-        default_wait_cursors,
-        degraded_reply,
-        fetch_ephemeral_states,
-        wait_for_replies,
-    )
-    from twicc.cli.session import _cursor_at, _parse_instant
+    from twicc.cli._wait_reply import default_wait_cursors, degraded_reply, wait_for_replies
+    from twicc.cli.session import _cursor_at, _parse_instant, ephemeral_lookup
     from twicc.cli.sessions import build_filtered_queryset
     from twicc.core.models import Session
     from twicc.core.session_availability import SESSION_UNAVAILABLE, session_unavailable_reason, unavailable_message
@@ -193,20 +187,20 @@ def main(
     # row, a result kept by the backend. Asked once for all of them, and only
     # with a live backend, so that no request file waits for the next boot. A
     # failed request keeps them all unknown.
-    ephemeral_ids: frozenset = frozenset()
-    unknown = [sid for sid in targets if sid not in refused and sid not in cursors]
-    if unknown and resolve_live_twicc() is not None:
-        states = fetch_ephemeral_states(unknown, max_wait=0, want_text=False) or {}
-        ephemeral_ids = frozenset(
-            sid for sid in unknown
-            if isinstance(states.get(sid), dict) and states[sid].get("state") in ("live", "ended")
-        )
-
+    # The lookup counts in the budget; an ended run concludes from its entry,
+    # with no request.
     started = time.monotonic()
+    unknown = [sid for sid in targets if sid not in refused and sid not in cursors]
+    ephemeral_states = ephemeral_lookup(unknown, timeout=timeout, want_text=want_text)
+    ephemeral_ids = frozenset(ephemeral_states)
+    if unknown:
+        timeout = max(0.0, timeout - (time.monotonic() - started))
+
     try:
         replies = wait_for_replies(
-            cursors, timeout=timeout, want_text=want_text, first=first,
-            wait_background=wait_background, ephemeral_ids=ephemeral_ids,
+            cursors, timeout=timeout, want_text=want_text,
+            first=first, wait_background=wait_background, ephemeral_ids=ephemeral_ids,
+            ephemeral_states=ephemeral_states,
         ) if cursors or ephemeral_ids else {}
     except BaseException as exc:  # noqa: BLE001 - deliberate, as in `send-messages`
         # N sessions means N times the queries, so this command is the one most

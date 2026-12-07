@@ -246,7 +246,7 @@ def test_an_unknown_session_is_refused(db, capsysbinary, monkeypatch):
     # An id with no session is asked to the backend once: it may be an agent-created ephemeral run.
     asked = []
 
-    def fetch(session_ids, *, max_wait, want_text):
+    def fetch(session_ids, *, max_wait, want_text, **kwargs):
         asked.append(list(session_ids))
         return {sid: {"state": "unknown"} for sid in session_ids}
 
