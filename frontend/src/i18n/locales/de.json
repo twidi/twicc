@@ -1099,6 +1099,8 @@
     "home.modules.projectless.label": "Sitzungen ohne Projekt",
     "home.modules.projectless.viewAll": "Alle Sitzungen ohne Projekt anzeigen",
     "home.modules.projects.label": "Projekte",
+    "home.modules.quotaDetails.label": "Details der Nutzungskontingente",
+    "home.modules.quotas.label": "Nutzungskontingente",
     "home.modules.recent.empty": "Noch keine Sitzung",
     "home.modules.recent.label": "Letzte Sitzungen",
     "home.modules.statistics.label": "Statistiken",

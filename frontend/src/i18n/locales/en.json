@@ -1099,6 +1099,8 @@
     "home.modules.projectless.label": "Projectless sessions",
     "home.modules.projectless.viewAll": "View all projectless sessions",
     "home.modules.projects.label": "Projects",
+    "home.modules.quotaDetails.label": "Usage quota details",
+    "home.modules.quotas.label": "Usage quotas",
     "home.modules.recent.empty": "No session yet",
     "home.modules.recent.label": "Recent sessions",
     "home.modules.statistics.label": "Statistics",

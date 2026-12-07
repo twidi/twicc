@@ -32,6 +32,8 @@ const props = defineProps({
     roundToHour: { type: Boolean, default: false },
     showCosts: { type: Boolean, default: false },
     externalLink: { type: Object, default: null },
+    /** The provider in the header. Off where a block shows several periods of one provider under its name. */
+    showProvider: { type: Boolean, default: true },
 })
 
 const emit = defineEmits(['open-graph', 'cycle-provider', 'cycle-period'])
@@ -130,6 +132,7 @@ const timeWidth = computed(() => `${Math.max(0, Math.min(props.quota.timePct ?? 
         <div class="quota-tip-head">
             <div class="quota-tip-title">
                 <button
+                    v-if="showProvider"
                     type="button"
                     class="quota-tip-control"
                     :disabled="!canCycleProvider"
@@ -140,7 +143,7 @@ const timeWidth = computed(() => `${Math.max(0, Math.min(props.quota.timePct ?? 
                     <span class="quota-tip-provider-name">{{ providerLabel }}</span>
                     <wa-icon v-if="canCycleProvider" class="quota-tip-switch" name="repeat"></wa-icon>
                 </button>
-                <span class="quota-tip-period">·</span>
+                <span v-if="showProvider" class="quota-tip-period">·</span>
                 <button
                     type="button"
                     class="quota-tip-control quota-tip-period"

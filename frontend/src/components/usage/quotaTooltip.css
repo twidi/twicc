@@ -1,0 +1,29 @@
+/* The small quota tooltips (stale data, extra usage): label/value rows over a
+   column of full-width buttons. Shared by QuotaStaleContent and
+   QuotaExtraUsageContent (scoped in each). */
+.quota-tooltip {
+    display: flex;
+    flex-direction: column;
+    gap: var(--wa-space-xs);
+}
+
+.quota-tooltip-row {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--wa-space-l);
+    white-space: nowrap;
+}
+
+.quota-tooltip-label {
+    font-weight: var(--wa-font-weight-bold);
+}
+
+.quota-tooltip-buttons {
+    display: flex;
+    flex-direction: column;
+    gap: var(--wa-space-xs);
+}
+
+.quota-tooltip-buttons wa-button {
+    width: 100%;
+}

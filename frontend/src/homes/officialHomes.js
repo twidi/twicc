@@ -46,6 +46,8 @@ export const OFFICIAL_HOMES = [
             { key: 'projects', type: 'projects', span: 2 },
             { key: 'timeline', type: 'timeline', span: 1 },
             { key: 'workspaces', type: 'workspaces', span: 2 },
+            { key: 'quotas', type: 'quotas', span: 1 },
+            { key: 'quotaDetails', type: 'quotaDetails', span: FULL_SPAN },
             { key: 'statistics', type: 'statistics', span: FULL_SPAN },
         ],
     },

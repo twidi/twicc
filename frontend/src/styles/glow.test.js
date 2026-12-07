@@ -311,7 +311,7 @@ test('7. context ring: a real colour at every percentage, glow on the base part'
 })
 
 test('8. quota bars: the colour as --usage-fill, gradient and glow in CSS', () => {
-    const sfc = read('../views/ProjectView.vue')
+    const sfc = read('../components/usage/UsageQuotaCard.vue')
     const fills = [...templateOf(sfc).matchAll(/<div class="usage-lane-fill[^"]*"[^>]*>/g)].map((m) => m[0])
     assert.ok(fills.length >= 5, 'the usage lanes are found')
     for (const tag of fills) assert.doesNotMatch(tag, /background:/, `inline background left: ${tag}`)
@@ -320,7 +320,7 @@ test('8. quota bars: the colour as --usage-fill, gradient and glow in CSS', () =
     for (const tag of severity) assert.match(tag, /'--usage-fill': /, tag)
     // The balance dot is not a bar: it keeps its inline background.
     const dot = templateOf(sfc).match(/<span class="usage-balance-dot"[^>]*>/)[0]
-    assert.match(dot, /background: quotaExtraUsageRingColor/, dot)
+    assert.match(dot, /background: extraColor/, dot)
 
     const css = rule(parseCss(styleOf(sfc)), ['.usage-lane-fill:not(.usage-lane-time)'], topLevel)
     assert.match(css.decls.background, /^linear-gradient\(.*var\(--usage-fill\)/)

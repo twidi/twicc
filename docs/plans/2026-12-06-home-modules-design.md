@@ -100,7 +100,7 @@ shows the default home. The home menu has "Make it the default home".
 | Id | Width | Modules |
 | --- | --- | --- |
 | `classic` (default) | narrow | projectless, workspaces, projects (all full width). Same page as before this change. Shown as "Default home": the name tells the user it can be changed. The id stays `classic` (stored as `defaultHomeId`). |
-| `overview` | wide | composer (full), attention (1), drafts (1), recent (1), projectless (1), projects (2), timeline (1), workspaces (2), statistics (full). |
+| `overview` | wide | composer (full), attention (1), drafts (1), recent (1), projectless (1), projects (2), timeline (1), workspaces (2), quotas (1), quotaDetails (full), statistics (full). Every new module type is added here, so the user can see it; its arrangement comes later. |
 
 Official ids never start with `custom-`. Custom ids always do. A future official
 home cannot collide with a home a user already created.
@@ -117,6 +117,8 @@ home cannot collide with a home a user already created.
 | `drafts` | `DraftsModule`: the user's drafts (see "Session modules") | 1 |
 | `recent` | `RecentSessionsModule`: the last touched sessions (see "Session modules") | 1 |
 | `timeline` | `TimelinePanel` for all projects, 600px box (see below) | 1 |
+| `quotas` | `QuotasModule`: the usage quotas, compact (see "Quota modules") | 1 |
+| `quotaDetails` | `QuotaDetailsModule`: the usage quotas, detailed (see "Quota modules") | full |
 | `statistics` | `ContributionGraphs` for all projects | full |
 
 - Each type appears once per home in this version. The "Add a module" menu offers the missing types.
@@ -166,12 +168,42 @@ home cannot collide with a home a user already created.
   title does. It loads the first page of the projectless project when nobody
   did. Empty: the module renders nothing.
 
+### Quota modules
+
+- The readings of one provider come from `useProviderQuota()`
+  (`composables/useProviderQuota.js`), shared with the sidebar footer: 5h and
+  7d quotas, extra usage, staleness, manual refresh. The providers are the
+  enabled ones that track usage (`useUsageProviders()`); a module lists those
+  with usage data (`providerHasUsage`). Without any, the module is hidden.
+- `quotas`: the sidebar footer's card (`UsageQuotaCard`, extracted from
+  `ProjectView`), one per provider, one under the other in one home card. No
+  provider cycling: every provider is shown. The row tooltips open above the
+  rows.
+- `quotaDetails`: the bodies of the sidebar's quota tooltips
+  (`QuotaTooltipContent` for 5h and 7d, `QuotaExtraUsageContent`,
+  `QuotaStaleContent` when the data is stale), each in its own card. The cards
+  of every provider share one grid, as many per line as fit
+  (`UsageQuotaDetails`, one per provider, has `display: contents`). The
+  extra usage and stale cards get a title line (provider, block name): in the
+  sidebar, their row says what they are.
+- With both the 5h and 7d quotas (the 5h one not hidden by the settings), one
+  card holds the two periods: the provider's name once, the 5h body, a line,
+  the 7d body. The bodies drop their provider (`QuotaTooltipContent`
+  `showProvider`, on by default: the tooltips do not change). Each period
+  keeps its "View graph" button, which opens the graph on that period; the
+  provider's usage page shows once, with the 7d period. With one period, the
+  card holds the tooltip's body as is.
+- "View graph" opens `UsageGraphDialog` for that provider.
+- Only the card around the content is the home's (block-card colours, panel
+  border and radius). The content is the sidebar's and the tooltips': the
+  sidebar footer and its tooltips do not change by one pixel.
+
 ### Adding a module
 
 1. Write the component in `frontend/src/components/home/modules/`.
 2. Add an entry to `HOME_MODULE_TYPES` (type, icon, spans, default span, lazy `load`).
 3. Add `home.modules.<type>.label` to every catalog.
-4. Optionally add it to an official home.
+4. Add it to the `overview` official home.
 
 `homeConfig.test.js` checks the catalog keys and the official homes.
 
@@ -322,4 +354,4 @@ The home menu's "Manage homes" opens the settings on this section
 - Module options (for example a timeline limited to one workspace) and several modules of one type.
 - Per-device arrangements.
 - A help page for homes.
-- New-concept modules (active sessions, quotas, bookmarks…). They plug into the registry.
+- New-concept modules (active sessions, bookmarks…). They plug into the registry.

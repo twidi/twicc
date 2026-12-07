@@ -1,7 +1,7 @@
 <script setup>
 import { useI18n } from 'vue-i18n'
 
-const { t, locale } = useI18n()
+const { t } = useI18n()
 
 import { createRailScopeNavigation, isRailScopeRootNavigation, openSidebarCheckbox } from '../utils/railScopeNavigation.js'
 import { computed, ref, watch, onMounted, onUnmounted, onBeforeUnmount, provide, nextTick, shallowRef } from 'vue'
@@ -12,10 +12,9 @@ import { useSettingsStore } from '../stores/settings'
 import { usePeersStore } from '../stores/peers'
 import { useTextToSpeechStore } from '../stores/textToSpeech'
 import { useWorkspacesStore } from '../stores/workspaces'
-import { MOBILE_BREAKPOINT, PROJECTLESS_PROJECT_ID, SESSION_TIME_FORMAT } from '../constants'
+import { MOBILE_BREAKPOINT, PROJECTLESS_PROJECT_ID } from '../constants'
 import { isProjectlessProjectId } from '../utils/projectless.js'
 import { PROJECTLESS_ICON_SRC } from '../utils/projectlessIcon'
-import { formatDate } from '../utils/date'
 import { useCommandRegistry } from '../composables/useCommandRegistry'
 import { useStartupPolling } from '../composables/useStartupPolling'
 import { useToast } from '../composables/useToast'
@@ -24,8 +23,7 @@ import { useNewSessionCreation } from '../composables/useNewSessionCreation'
 import { useDeferredBody } from '../composables/useDeferredBody'
 import { useTerminalCommandStore } from '../stores/terminalCommand'
 import { useSessionSelectionStore } from '../stores/sessionSelection'
-import { getRegisteredProviders, getProviderHelpers, getProviderStore, getProviderLabel, getProviderIcon } from '../providers'
-import ProviderIcon from '../components/ui/ProviderIcon.vue'
+import { getRegisteredProviders, getProviderHelpers, getProviderStore, getProviderLabel } from '../providers'
 import { toWorkspaceProjectId } from '../utils/workspaceIds'
 import SessionList from '../components/session/list/SessionList.vue'
 import SessionLinkDragGhost from '../components/session/list/SessionLinkDragGhost.vue'
@@ -51,13 +49,13 @@ import ProjectEditDialog from '../components/project/ProjectEditDialog.vue'
 import ProjectMissingDirectoryDialog from '../components/project/ProjectMissingDirectoryDialog.vue'
 import WorkspaceManageDialog from '../components/workspace/WorkspaceManageDialog.vue'
 import BulkArchiveConfirmDialog from '../components/sidebar/BulkArchiveConfirmDialog.vue'
-import { getUsageRingColor, formatBurnChip, formatExtraUsageAmount, formatResetTime } from '../utils/usage'
 import { flatProjectGroups } from '../utils/projectTree'
 import { useHomeDirectory } from '../composables/useHomeDirectory'
 import { sessionRouteLocation } from '../utils/sessionRoute'
 import { artifactBookmarkRouteLocation } from '../utils/artifactBookmark'
 import AppTooltip, { hideAllTooltips } from '../components/ui/AppTooltip.vue'
-import QuotaTooltipContent from '../components/app/QuotaTooltipContent.vue'
+import UsageQuotaCard from '../components/usage/UsageQuotaCard.vue'
+import { useUsageProviders } from '../composables/useProviderQuota'
 import UsageGraphDialog from '../components/app/UsageGraphDialog.vue'
 import AggregatedProcessIndicator from '../components/ui/AggregatedProcessIndicator.vue'
 import CodeCommentsIndicator from '../components/ui/CodeCommentsIndicator.vue'
@@ -94,8 +92,6 @@ const { dragging: sidebarResizing } = useSplitDividerDragFlag(projectSplitRef)
 // as sessions are indexed by background compute.
 useStartupPolling(() => store.loadHomeData())
 
-// Costs setting
-const showCosts = computed(() => settingsStore.areCostsShown)
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Provider authentication callouts
@@ -184,12 +180,7 @@ function copyLoginCommand(loginCommand) {
 
 const USAGE_ROTATION_INTERVAL_MS = 15000
 
-const usageProviders = computed(() => {
-    const enabled = new Set(settingsStore.enabledProviders)
-    return getRegisteredProviders().filter(
-        provider => enabled.has(provider) && getProviderHelpers(provider).tracksUsage()
-    )
-})
+const usageProviders = useUsageProviders()
 
 const currentUsageProviderIndex = ref(0)
 
@@ -199,12 +190,7 @@ const currentUsageProvider = computed(() => {
     return list[currentUsageProviderIndex.value % list.length]
 })
 
-const currentUsageHelpers = computed(() => currentUsageProvider.value ? getProviderHelpers(currentUsageProvider.value) : null)
-const currentUsageStore = computed(() => currentUsageProvider.value ? getProviderStore(currentUsageProvider.value) : null)
-const currentUsageProviderIcon = computed(() => currentUsageProvider.value ? getProviderIcon(currentUsageProvider.value) : null)
-const currentUsageProviderLabel = computed(() => currentUsageProvider.value ? getProviderLabel(currentUsageProvider.value) : null)
 const hasMultipleUsageProviders = computed(() => usageProviders.value.length > 1)
-const usageExternalLink = computed(() => currentUsageHelpers.value?.getUsageExternalLink() ?? null)
 
 const usageBlockRef = ref(null)
 const isUsageBlockHovered = useElementHover(usageBlockRef)
@@ -234,198 +220,12 @@ onBeforeUnmount(() => {
     if (_usageRotationTimer) clearInterval(_usageRotationTimer)
 })
 
-const quotaData = computed(() => currentUsageStore.value?.usage ?? null)
+const quotaData = computed(() => currentUsageProvider.value ? getProviderStore(currentUsageProvider.value)?.usage ?? null : null)
 const quotaComputed = computed(() => quotaData.value?.computed ?? null)
 // Show the usage block whenever usage data is available — the source can be
 // OAuth credentials or a local JSON file; either way the backend signals
 // availability by sending usage data (raw=null when no source).
 const quotaHasUsage = computed(() => !!quotaData.value?.raw)
-
-const quotaFiveHour = computed(() => settingsStore.isFiveHourUsageHidden ? null : quotaComputed.value?.fiveHour ?? null)
-const quotaSevenDay = computed(() => quotaComputed.value?.sevenDay ?? null)
-
-const quotaExtraUsage = computed(() => {
-    const extra = quotaComputed.value?.extraUsage
-    if (!extra || !extra.isEnabled) return null
-    // "Only when needed" mode: show if a standard quota is saturated, OR if
-    // extra usage was consumed in the last ~hour (fast mode can burn extra
-    // credits mid-period before the 5h / 7d quotas reach 100%).
-    if (settingsStore.isExtraUsageOnlyWhenNeeded) {
-        const fh = quotaFiveHour.value
-        const sd = quotaSevenDay.value
-        const saturated = (fh && fh.utilization >= 100) || (sd && sd.utilization >= 100)
-        if (!saturated && !extra.recentlyActive) return null
-    }
-    return extra
-})
-
-const quotaFiveHourCost = computed(() => quotaComputed.value?.fiveHourCost ?? null)
-const quotaSevenDayCost = computed(() => quotaComputed.value?.sevenDayCost ?? null)
-
-const quotaFiveHourRingColor = computed(() => getUsageRingColor(quotaFiveHour.value))
-const quotaSevenDayRingColor = computed(() => getUsageRingColor(quotaSevenDay.value))
-
-// Keep the tooltip anchored to its row while its displayed period changes.
-const fiveHourTooltipPeriod = ref('five-hour')
-const sevenDayTooltipPeriod = ref('seven-day')
-const canCycleQuotaPeriod = computed(() => !!quotaFiveHour.value && !!quotaSevenDay.value)
-function quotaTooltipData(period) {
-    const sevenDay = period === 'seven-day' ? !!quotaSevenDay.value : !quotaFiveHour.value
-    return {
-        quota: sevenDay ? quotaSevenDay.value : quotaFiveHour.value,
-        cost: sevenDay ? quotaSevenDayCost.value : quotaFiveHourCost.value,
-        color: sevenDay ? quotaSevenDayRingColor.value : quotaFiveHourRingColor.value,
-        periodLabel: sevenDay ? t('usage.period.sevenDays') : t('usage.period.fiveHours'),
-        periodShort: sevenDay ? t('usage.period.sevenDaysShort') : t('usage.period.fiveHoursShort'),
-        roundToHour: sevenDay,
-    }
-}
-const fiveHourTooltipData = computed(() => quotaTooltipData(fiveHourTooltipPeriod.value))
-const sevenDayTooltipData = computed(() => quotaTooltipData(sevenDayTooltipPeriod.value))
-function resetQuotaTooltipPeriod(event, period) {
-    if (event.target.localName !== 'wa-tooltip') return
-    if (period === 'five-hour') fiveHourTooltipPeriod.value = period
-    else sevenDayTooltipPeriod.value = period
-}
-
-// Burn-rate chip shown at the end of each paced quota bar (5h / 7d).
-const quotaFiveHourChip = computed(() => formatBurnChip(quotaFiveHour.value))
-const quotaSevenDayChip = computed(() => formatBurnChip(quotaSevenDay.value))
-
-// Inline style for a burn chip: severity-tinted fill + severity text (read through a variable,
-// so a stylesheet rule can still darken the text for one severity).
-function burnChipStyle(color) {
-    return { '--chip-color': color, background: `color-mix(in srgb, ${color} 20%, transparent)` }
-}
-// Text nudged per severity and scheme (all tuned by eye): light, the yellow is too pale (a lot), the
-// green and the red a little; dark, the green and the red are a little too deep.
-function burnChipClass(color) {
-    return {
-        'usage-burn-chip-warning': color === 'var(--wa-color-warning)',
-        'usage-burn-chip-success': color === 'var(--wa-color-success)',
-        'usage-burn-chip-danger': color === 'var(--wa-color-danger)',
-    }
-}
-
-// Bar width helpers (clamped percentages) for the dual usage/time lanes.
-function usageLaneWidth(quota) {
-    return `${Math.min(quota?.utilization ?? 0, 100)}%`
-}
-function timeLaneWidth(quota) {
-    return `${Math.max(0, Math.min(quota?.timePct ?? 0, 100))}%`
-}
-const quotaExtraUsageRingColor = computed(() => {
-    const extra = quotaExtraUsage.value
-    if (!extra) return 'var(--wa-color-neutral)'
-    // Remaining-only mode (Codex): no utilization to tier on — color reflects
-    // whether there's any balance left, not how much of a limit was consumed.
-    if (extra.utilization == null && extra.remainingCredits != null) {
-        return extra.remainingCredits > 0 ? 'var(--wa-color-success)' : 'var(--wa-color-danger)'
-    }
-    if (extra.utilization == null) return 'var(--wa-color-neutral)'
-    if (extra.utilization >= 75) return 'var(--wa-color-danger)'
-    if (extra.utilization >= 50) return 'var(--wa-color-warning)'
-    return 'var(--wa-color-success)'
-})
-
-const quotaExtraUsageRingValue = computed(() => {
-    const extra = quotaExtraUsage.value
-    if (!extra || extra.utilization == null) return 0
-    return Math.min(extra.utilization, 100)
-})
-
-// Money figures for the extra-usage block, when the provider reports a currency
-// alongside the credit counts (Anthropic does, Codex doesn't yet). Null keeps
-// every call site on the legacy bare-credits rendering.
-const quotaExtraUsageMoney = computed(() => {
-    const extra = quotaExtraUsage.value
-    if (!extra || !extra.currency) return null
-    const used = formatExtraUsageAmount(extra.usedCredits ?? 0, extra.decimalPlaces)
-    if (used == null) return null
-    return {
-        used,
-        limit: formatExtraUsageAmount(extra.monthlyLimit, extra.decimalPlaces),
-        currency: extra.currency,
-    }
-})
-
-// Chip at the end of the extra-usage bar: the spent amount over its monthly
-// limit ("44.19 EUR / 80") when money figures are available, else the raw
-// percentage.
-const quotaExtraUsageChipText = computed(() => {
-    const extra = quotaExtraUsage.value
-    if (!extra || extra.utilization == null) return null
-    const money = quotaExtraUsageMoney.value
-    if (!money) return new Intl.NumberFormat(locale.value, { style: 'percent', maximumFractionDigits: 0 }).format(extra.utilization / 100)
-    return money.limit != null
-        ? `${money.used} ${money.currency} / ${money.limit}`
-        : `${money.used} ${money.currency}`
-})
-
-function formatCreditCount(value) {
-    return typeof value === 'number' ? new Intl.NumberFormat(locale.value).format(value) : value
-}
-
-function resetsAtToDate(resetsAt) {
-    if (!resetsAt) return new Date()
-    return new Date(resetsAt)
-}
-
-function extraUsageResetDate() {
-    const now = new Date()
-    return new Date(now.getFullYear(), now.getMonth() + 1, 1)
-}
-
-// Stale data detection: data older than 15 minutes
-const STALE_THRESHOLD_MS = 15 * 60 * 1000
-const STALE_CHECK_INTERVAL_MS = 60 * 1000 // Re-check every minute
-
-// Reactive "now" that ticks every minute to trigger stale re-evaluation
-const now = ref(Date.now())
-const staleCheckInterval = setInterval(() => { now.value = Date.now() }, STALE_CHECK_INTERVAL_MS)
-onUnmounted(() => clearInterval(staleCheckInterval))
-
-const quotaIsStale = computed(() => {
-    const fetchedAt = quotaComputed.value?.fetchedAt
-    if (!fetchedAt) return false
-    const fetchedDate = new Date(fetchedAt)
-    return (now.value - fetchedDate.getTime()) > STALE_THRESHOLD_MS
-})
-
-const quotaLastUpdateFormatted = computed(() => {
-    const fetchedAt = quotaComputed.value?.fetchedAt
-    if (!fetchedAt) return '?'
-    const date = new Date(fetchedAt)
-    return date.toLocaleString(locale.value, {
-        day: '2-digit',
-        month: '2-digit',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-    })
-})
-
-// "Last updated" date for the header's relative time ("2 min ago").
-const quotaFetchedDate = computed(() => {
-    const fetchedAt = quotaComputed.value?.fetchedAt
-    return fetchedAt ? new Date(fetchedAt) : null
-})
-
-// Honor the global "session time format" setting for the inline usage times
-// (last-update + resets), same as the session list: relative short/narrow, or
-// an absolute clock/date under the "time" setting.
-const usageUseRelativeTime = computed(() =>
-    settingsStore.getSessionTimeFormat === SESSION_TIME_FORMAT.RELATIVE_SHORT ||
-    settingsStore.getSessionTimeFormat === SESSION_TIME_FORMAT.RELATIVE_NARROW
-)
-const usageRelativeFormat = computed(() =>
-    settingsStore.getSessionTimeFormat === SESSION_TIME_FORMAT.RELATIVE_SHORT ? 'short' : 'narrow'
-)
-// Absolute rendering of a JS Date under the "time" setting (formatDate takes seconds).
-function formatUsageDateAbsolute(date) {
-    return date ? formatDate(date.getTime() / 1000, { smart: true }) : ''
-}
-
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Usage Graph Dialog
@@ -436,45 +236,6 @@ const usageGraphDialogRef = ref(null)
 function openUsageGraph(period) {
     usageGraphDialogRef.value?.open(period)
 }
-
-// ═══════════════════════════════════════════════════════════════════════════
-// Manual usage refresh (Claude Code only)
-// ═══════════════════════════════════════════════════════════════════════════
-//
-// On macOS the background loop never auto-refreshes the OAuth token (it would
-// rewrite the Keychain item and pop an unprompted authorization dialog), so the
-// usage data goes stale once the token expires. The "Refresh now" button in the
-// stale-warning tooltip lets the user trigger the refresh explicitly — any
-// Keychain prompt then follows a deliberate click. The button shows a spinner
-// until the matching usage_updated (reason === 'manual') comes back.
-
-// Manual usage refresh is a per-provider capability: the helper exposes
-// ``supportsUsageRefresh()`` (gates the "Refresh now" button) and
-// ``requestUsageRefresh()`` (fires the provider's own check_usage WS action,
-// lazy-importing its ws module to avoid an import cycle). Both Claude Code and
-// Codex opt in; the button targets whichever provider is currently displayed.
-const canRefreshUsage = computed(() => currentUsageHelpers.value?.supportsUsageRefresh() ?? false)
-const usageRefreshing = computed(() => currentUsageStore.value?.usageRefreshing ?? false)
-
-// Safety net: clear the spinner if no manual usage_updated arrives (e.g. a WS
-// hiccup) within the backend's worst-case refresh window (SDK refresh timeout
-// is 30s; 40s leaves margin).
-const USAGE_REFRESH_SAFETY_MS = 40000
-let _usageRefreshTimer = null
-
-async function refreshUsage() {
-    const helpers = currentUsageHelpers.value
-    const store = currentUsageStore.value
-    if (!helpers || !store || store.usageRefreshing || !helpers.supportsUsageRefresh()) return
-    store.setUsageRefreshing(true)
-    if (_usageRefreshTimer) clearTimeout(_usageRefreshTimer)
-    _usageRefreshTimer = setTimeout(() => store.setUsageRefreshing(false), USAGE_REFRESH_SAFETY_MS)
-    await helpers.requestUsageRefresh()
-}
-
-onBeforeUnmount(() => {
-    if (_usageRefreshTimer) clearTimeout(_usageRefreshTimer)
-})
 
 // Pending drop data: set when files/text are dropped on a session list item.
 // SessionView watches this and forwards to SessionItemsList once mounted.
@@ -1205,18 +966,6 @@ const SIDEBAR_COLLAPSE_THRESHOLD = 120
 // stays fully visible.
 const isNarrowViewport = useMediaQuery(`(width < ${MOBILE_BREAKPOINT}px)`)
 const usageTooltipPlacement = computed(() => (isNarrowViewport.value ? 'top-end' : 'right'))
-
-// Tooltip trigger: a pointer that hovers keeps hover/focus; a touch pointer uses
-// click only, so a tap toggles the tooltip (re-tapping the same row hides it,
-// freeing the view to reach another row). Mixing hover with click on touch would
-// race (synthetic mouseover re-shows what the click just hid), hence click-only.
-//
-// The condition is the pointer's hover capability, NOT the viewport width used
-// just above for the placement: a wide touch screen (unfolded foldable, tablet)
-// would otherwise keep the hover trigger, where the tap-emulated mouseover opens
-// the tooltip and nothing ever closes it — the sticky :hover stays on the anchor,
-// so wa-tooltip's mouseout handler returns before it schedules the hide.
-const usageTooltipTrigger = computed(() => (settingsStore.isTouchDevice ? 'click' : 'hover focus'))
 
 // Load sidebar state from localStorage
 function loadSidebarState() {
@@ -2190,159 +1939,16 @@ function openPeerInbox() {
             <wa-divider v-if="hasSidebarFooter" :class="{ 'sidebar-footer-divider--usage': quotaHasUsage && quotaComputed }"></wa-divider>
 
             <div v-if="hasSidebarFooter" v-show="sidebarOpen" class="sidebar-footer">
-                <div v-if="quotaHasUsage && quotaComputed" ref="usageBlockRef" class="sidebar-footer-usage panel-card">
-                    <div class="usage-header">
-                        <div
-                            id="usage-provider-group"
-                            class="usage-provider-group"
-                            :class="{ 'usage-provider-group-clickable': hasMultipleUsageProviders }"
-                            @click="hasMultipleUsageProviders && cycleUsageProvider()"
-                        >
-                            <ProviderIcon
-                                v-if="currentUsageProviderIcon"
-                                class="usage-provider-icon"
-                                :provider="currentUsageProvider"
-                            />
-                            <span class="usage-provider-name">{{ currentUsageProviderLabel }}</span>
-                            <wa-icon v-if="hasMultipleUsageProviders" class="usage-switch" name="repeat"></wa-icon>
-                        </div>
-                        <AppTooltip for="usage-provider-group" hoist>
-                            <div class="usage-provider-tooltip">
-                                <span class="usage-provider-tooltip-name">{{ $t('usage.provider.label', { provider: currentUsageProviderLabel }) }}</span>
-                                <span v-if="hasMultipleUsageProviders" class="usage-provider-tooltip-hint">{{ $t('usage.provider.next') }}</span>
-                            </div>
-                        </AppTooltip>
-                        <div class="usage-header-when">
-                            <wa-icon v-if="quotaIsStale" id="quota-stale-warning" name="triangle-exclamation" class="quota-stale-icon"></wa-icon>
-                            <span v-if="quotaFetchedDate" class="usage-when-time">
-                                <wa-relative-time v-if="usageUseRelativeTime" :date.prop="quotaFetchedDate" :format="usageRelativeFormat" numeric="always" sync></wa-relative-time>
-                                <template v-else>{{ formatUsageDateAbsolute(quotaFetchedDate) }}</template>
-                            </span>
-                        </div>
-                        <AppTooltip v-if="quotaIsStale" for="quota-stale-warning" hoist force interactive :placement="usageTooltipPlacement" :trigger="usageTooltipTrigger">
-                            <div class="quota-tooltip">
-                                <div class="quota-stale-header"><wa-icon name="triangle-exclamation" class="quota-stale-header-icon"></wa-icon><span>{{ $t('usage.staleWarning') }}</span></div>
-                                <div class="quota-tooltip-row"><span class="quota-tooltip-label">{{ $t('usage.lastUpdate') }}</span><span>{{ quotaLastUpdateFormatted }}</span></div>
-                                <div class="quota-tooltip-buttons">
-                                    <wa-button v-if="canRefreshUsage" size="small" variant="brand" appearance="outlined" :loading="usageRefreshing" :disabled="usageRefreshing" class="quota-stale-button" @click="refreshUsage()"><wa-icon slot="start" name="arrow-rotate-right"></wa-icon>{{ $t('usage.refreshNow') }}</wa-button>
-                                    <wa-button v-if="usageExternalLink" size="small" variant="brand" appearance="outlined" :href="usageExternalLink.url" target="_blank" rel="noopener" class="quota-stale-button"><wa-icon slot="start" name="up-right-from-square"></wa-icon>{{ usageExternalLink.label }}</wa-button>
-                                </div>
-                            </div>
-                        </AppTooltip>
-                    </div>
-                    <div id="quota-five-hour" class="usage-quota" v-if="quotaFiveHour">
-                        <div class="usage-bar">
-                            <div class="usage-lane">
-                                <div class="usage-lane-fill" :style="{ width: usageLaneWidth(quotaFiveHour), '--usage-fill': quotaFiveHourRingColor }"></div>
-                            </div>
-                            <div class="usage-lane">
-                                <div class="usage-lane-fill usage-lane-time" :style="{ width: timeLaneWidth(quotaFiveHour) }"></div>
-                                <template v-if="quotaFiveHourCost && quotaFiveHourCost.cutoffPct != null">
-                                    <div class="usage-cutoff-hatch" :style="{ left: quotaFiveHourCost.cutoffPct + '%' }"></div>
-                                    <div class="usage-cutoff-tick" :style="{ left: quotaFiveHourCost.cutoffPct + '%' }"></div>
-                                </template>
-                            </div>
-                        </div>
-                        <span v-if="quotaFiveHourChip" class="usage-burn-chip" :class="burnChipClass(quotaFiveHourRingColor)" :style="burnChipStyle(quotaFiveHourRingColor)">{{ quotaFiveHourChip.text }}</span>
-                        <div class="usage-quota-info">
-                            <span class="usage-quota-label">{{ $t('usage.period.fiveHoursShort') }}</span>
-                            <span v-if="quotaFiveHour.resetsAt" class="usage-quota-reset">
-                                <wa-relative-time v-if="usageUseRelativeTime" :date.prop="resetsAtToDate(quotaFiveHour.resetsAt)" :format="usageRelativeFormat" numeric="always" sync></wa-relative-time>
-                                <template v-else>{{ formatUsageDateAbsolute(resetsAtToDate(quotaFiveHour.resetsAt)) }}</template>
-                            </span>
-                        </div>
-                    </div>
-                    <AppTooltip v-if="quotaFiveHour" for="quota-five-hour" hoist force interactive class="quota-tooltip-wide" :placement="usageTooltipPlacement" :trigger="usageTooltipTrigger" @wa-show="resetQuotaTooltipPeriod($event, 'five-hour')">
-                        <QuotaTooltipContent
-                            v-bind="fiveHourTooltipData"
-                            :provider="currentUsageProvider"
-                            :provider-label="currentUsageProviderLabel"
-                            :can-cycle-provider="hasMultipleUsageProviders"
-                            :can-cycle-period="canCycleQuotaPeriod"
-                            :show-costs="showCosts"
-                            :external-link="usageExternalLink"
-                            @cycle-provider="cycleUsageProvider()"
-                            @cycle-period="fiveHourTooltipPeriod = fiveHourTooltipData.roundToHour ? 'five-hour' : 'seven-day'"
-                            @open-graph="openUsageGraph(fiveHourTooltipData.roundToHour ? 'seven-day' : 'five-hour')"
-                        />
-                    </AppTooltip>
-                    <div id="quota-seven-day" class="usage-quota" v-if="quotaSevenDay">
-                        <div class="usage-bar">
-                            <div class="usage-lane">
-                                <div class="usage-lane-fill" :style="{ width: usageLaneWidth(quotaSevenDay), '--usage-fill': quotaSevenDayRingColor }"></div>
-                            </div>
-                            <div class="usage-lane">
-                                <div class="usage-lane-fill usage-lane-time" :style="{ width: timeLaneWidth(quotaSevenDay) }"></div>
-                                <template v-if="quotaSevenDayCost && quotaSevenDayCost.cutoffPct != null">
-                                    <div class="usage-cutoff-hatch" :style="{ left: quotaSevenDayCost.cutoffPct + '%' }"></div>
-                                    <div class="usage-cutoff-tick" :style="{ left: quotaSevenDayCost.cutoffPct + '%' }"></div>
-                                </template>
-                            </div>
-                        </div>
-                        <span v-if="quotaSevenDayChip" class="usage-burn-chip" :class="burnChipClass(quotaSevenDayRingColor)" :style="burnChipStyle(quotaSevenDayRingColor)">{{ quotaSevenDayChip.text }}</span>
-                        <div class="usage-quota-info">
-                            <span class="usage-quota-label">{{ $t('usage.period.sevenDaysShort') }}</span>
-                            <span v-if="quotaSevenDay.resetsAt" class="usage-quota-reset">
-                                <wa-relative-time v-if="usageUseRelativeTime" :date.prop="resetsAtToDate(quotaSevenDay.resetsAt)" :format="usageRelativeFormat" numeric="always" sync></wa-relative-time>
-                                <template v-else>{{ formatUsageDateAbsolute(resetsAtToDate(quotaSevenDay.resetsAt)) }}</template>
-                            </span>
-                        </div>
-                    </div>
-                    <AppTooltip v-if="quotaSevenDay" for="quota-seven-day" hoist force interactive class="quota-tooltip-wide" :placement="usageTooltipPlacement" :trigger="usageTooltipTrigger" @wa-show="resetQuotaTooltipPeriod($event, 'seven-day')">
-                        <QuotaTooltipContent
-                            v-bind="sevenDayTooltipData"
-                            :provider="currentUsageProvider"
-                            :provider-label="currentUsageProviderLabel"
-                            :can-cycle-provider="hasMultipleUsageProviders"
-                            :can-cycle-period="canCycleQuotaPeriod"
-                            :show-costs="showCosts"
-                            :external-link="usageExternalLink"
-                            @cycle-provider="cycleUsageProvider()"
-                            @cycle-period="sevenDayTooltipPeriod = sevenDayTooltipData.roundToHour ? 'five-hour' : 'seven-day'"
-                            @open-graph="openUsageGraph(sevenDayTooltipData.roundToHour ? 'seven-day' : 'five-hour')"
-                        />
-                    </AppTooltip>
-                    <div id="quota-extra-usage" class="usage-quota" v-if="quotaExtraUsage">
-                        <div class="usage-bar usage-bar-extra">
-                            <div v-if="quotaExtraUsage.utilization != null" class="usage-lane usage-lane-solo">
-                                <div class="usage-lane-fill" :style="{ width: quotaExtraUsageRingValue + '%', '--usage-fill': quotaExtraUsageRingColor }"></div>
-                            </div>
-                            <span v-else-if="quotaExtraUsage.remainingCredits != null" class="usage-balance">
-                                <span class="usage-balance-dot" :style="{ background: quotaExtraUsageRingColor }"></span>{{ $t('usage.extra.credits', { count: formatCreditCount(Math.round(quotaExtraUsage.remainingCredits)) }, Math.round(quotaExtraUsage.remainingCredits)) }}
-                            </span>
-                        </div>
-                        <span v-if="quotaExtraUsageChipText" class="usage-burn-chip usage-burn-chip-neutral">{{ quotaExtraUsageChipText }}</span>
-                        <div class="usage-quota-info">
-                            <span class="usage-quota-label">{{ $t('usage.extra.label') }}</span>
-                            <span v-if="quotaExtraUsage.utilization != null" class="usage-quota-reset">
-                                <wa-relative-time v-if="usageUseRelativeTime" :date.prop="extraUsageResetDate()" :format="usageRelativeFormat" numeric="always" sync></wa-relative-time>
-                                <template v-else>{{ formatUsageDateAbsolute(extraUsageResetDate()) }}</template>
-                            </span>
-                        </div>
-                    </div>
-                    <AppTooltip v-if="quotaExtraUsage" for="quota-extra-usage" hoist force interactive :placement="usageTooltipPlacement" :trigger="usageTooltipTrigger">
-                        <div class="quota-tooltip">
-                            <template v-if="quotaExtraUsage.utilization != null">
-                                <template v-if="quotaExtraUsageMoney">
-                                    <div class="quota-tooltip-row"><span class="quota-tooltip-label">{{ $t('usage.extra.used') }}</span><span>{{ quotaExtraUsageMoney.used }} {{ quotaExtraUsageMoney.currency }}</span></div>
-                                    <div class="quota-tooltip-row"><span class="quota-tooltip-label">{{ $t('usage.extra.monthlyLimit') }}</span><span><template v-if="quotaExtraUsageMoney.limit != null">{{ quotaExtraUsageMoney.limit }} {{ quotaExtraUsageMoney.currency }}</template><template v-else>?</template></span></div>
-                                    <div class="quota-tooltip-row"><span class="quota-tooltip-label">{{ $t('usage.extra.usage') }}</span><span>{{ new Intl.NumberFormat(locale, { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(quotaExtraUsage.utilization / 100) }}</span></div>
-                                </template>
-                                <template v-else>
-                                    <div class="quota-tooltip-row"><span class="quota-tooltip-label">{{ $t('usage.extra.used') }}</span><span>{{ $t('usage.extra.credits', { count: formatCreditCount(quotaExtraUsage.usedCredits ?? 0) }, quotaExtraUsage.usedCredits ?? 0) }}</span></div>
-                                    <div class="quota-tooltip-row"><span class="quota-tooltip-label">{{ $t('usage.extra.monthlyLimit') }}</span><span>{{ $t('usage.extra.credits', { count: formatCreditCount(quotaExtraUsage.monthlyLimit ?? '?') }, quotaExtraUsage.monthlyLimit ?? 2) }}</span></div>
-                                </template>
-                            </template>
-                            <template v-else-if="quotaExtraUsage.remainingCredits != null">
-                                <div class="quota-tooltip-row"><span class="quota-tooltip-label">{{ $t('usage.extra.remaining') }}</span><span>{{ $t('usage.extra.credits', { count: formatCreditCount(Math.round(quotaExtraUsage.remainingCredits)) }, Math.round(quotaExtraUsage.remainingCredits)) }}</span></div>
-                            </template>
-                            <div v-if="quotaExtraUsage.utilization != null" class="quota-tooltip-row"><span class="quota-tooltip-label">{{ $t('usage.extra.reset') }}</span><span>{{ formatResetTime(extraUsageResetDate()) }}</span></div>
-                            <div class="quota-tooltip-buttons">
-                               <wa-button v-if="usageExternalLink" size="small" variant="brand" appearance="outlined" :href="usageExternalLink.url" target="_blank" rel="noopener" class="quota-stale-button"><wa-icon slot="start" name="up-right-from-square"></wa-icon>{{ usageExternalLink.label }}</wa-button>
-                            </div>
-                        </div>
-                    </AppTooltip>
-                </div>
+                <UsageQuotaCard
+                    v-if="quotaHasUsage && quotaComputed"
+                    ref="usageBlockRef"
+                    class="sidebar-footer-usage panel-card"
+                    :provider="currentUsageProvider"
+                    :can-cycle-provider="hasMultipleUsageProviders"
+                    :tooltip-placement="usageTooltipPlacement"
+                    @cycle-provider="cycleUsageProvider()"
+                    @open-graph="openUsageGraph"
+                />
 
                 <template v-for="entry in unauthenticatedProviders" :key="entry.provider">
                     <div class="sidebar-footer-provider-auth">
@@ -3023,61 +2629,6 @@ div.sidebar-header.sidebar-header--list-has-items.sidebar-header--list-has-items
     display: none;
 }
 
-.usage-header {
-    display: flex;
-    align-items: center;
-    gap: var(--wa-space-2xs);
-    padding: var(--wa-space-3xs) 0;
-}
-
-/* Provider icon + name + switch icon: one clickable group that cycles providers. */
-.usage-provider-group {
-    display: flex;
-    align-items: center;
-    gap: var(--wa-space-2xs);
-    min-width: 0;
-    padding: var(--wa-space-3xs) var(--wa-space-2xs);
-    margin: calc(-1 * var(--wa-space-3xs)) calc(-1 * var(--wa-space-2xs));
-    border-radius: var(--wa-border-radius-m);
-    transition: background 0.12s;
-}
-.usage-provider-group-clickable {
-    cursor: pointer;
-}
-.usage-provider-group-clickable:hover {
-    background: var(--wa-color-neutral-fill-quiet);
-}
-
-.usage-provider-name {
-    font-size: var(--wa-font-size-xs);
-    font-weight: var(--wa-font-weight-semibold);
-    color: var(--wa-color-text-normal);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.usage-switch {
-    font-size: var(--wa-font-size-s);
-    color: var(--wa-color-text-quiet);
-    transition: color 0.12s;
-}
-.usage-provider-group-clickable:hover .usage-switch {
-    color: var(--wa-color-text-normal);
-}
-
-.usage-header-when {
-    margin-left: auto;
-    display: flex;
-    align-items: center;
-    gap: var(--wa-space-3xs);
-}
-
-.usage-when-time {
-    font-size: var(--wa-font-size-2xs);
-    color: var(--wa-color-text-quiet);
-}
-
 .sidebar-footer-provider-auth {
     padding: var(--wa-space-xs) var(--wa-space-s);
 }
@@ -3153,300 +2704,6 @@ div.sidebar-header.sidebar-header--list-has-items.sidebar-header--list-has-items
             line-height: calc(var(--wa-form-control-height) - var(--border-width) * 2);
         }
     }
-}
-
-.usage-quota {
-    display: flex;
-    align-items: center;
-    gap: var(--wa-space-xs);
-    max-width: 100%;
-    padding: var(--wa-space-3xs) 0;
-    position: relative;
-}
-.usage-quota + .usage-quota {
-    border-top: 1px solid var(--divider-color);
-}
-
-/* Hover-safe bridge for the interactive quota tooltips.
- *
- * These tooltips hold buttons ("View graph", the external link) on their last
- * row, i.e. right at the ~8px gap wa-tooltip leaves between the anchor and the
- * tooltip body (its `distance` default). To reach a button the pointer must
- * cross that gap. wa-tooltip bridges it with its own "hover-bridge" — but that
- * bridge is a `position: fixed` element clipped via `clip-path` to viewport
- * coordinates from getBoundingClientRect(), while the tooltip body itself is
- * rendered in the browser top layer (native popover). The two only line up when
- * nothing displaces the fixed element: any ancestor establishing a containing
- * block for fixed descendants (a page-level `filter`/`transform`, e.g. injected
- * by an extension such as Dark Reader) or fractional display scaling shifts the
- * bridge off the gap, so the tooltip is dismissed the instant the pointer leaves
- * the ring — before it reaches the buttons. Reported by users on Chromium; not
- * reproducible on a plain 100%/integer-DPR setup.
- *
- * On desktop the quota tooltips are placed to the right of their row, so the gap
- * to bridge is on the right edge. Extending the anchor's own hit-area rightward
- * keeps `anchor:matches(':hover')` true across the gap (the condition wa-tooltip
- * re-checks on mouseout), independent of that coordinate math. The strip is
- * transparent, sits beside the row (never over it), and stays below the top-layer
- * tooltip, so it never blocks the buttons. (On a touch device the tooltip is shown
- * on tap, not on hover, so this bridge is a no-op there.)
- *
- * This strip only covers the row's own height, so it misses a diagonal move
- * towards a button further down a tall tooltip. AppTooltip's `interactive` prop
- * is what actually makes the crossing safe, whatever its shape; the strip stays
- * because it keeps the straight-across move instant, with no timer involved. */
-.usage-quota::after,
-.quota-stale-icon::after {
-    content: '';
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: 100%;
-    /* Slightly wider than the tooltip's 8px distance so it overlaps the
-       tooltip body with no bare pixel in between. */
-    width: 12px;
-}
-
-.usage-provider-icon {
-    font-size: var(--wa-font-size-l);
-    color: var(--wa-color-text-normal);
-    flex: 0 0 auto;
-}
-
-.usage-provider-tooltip {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: var(--wa-space-3xs);
-}
-
-.usage-provider-tooltip-name {
-    font-weight: var(--wa-font-weight-bold);
-}
-
-.usage-provider-tooltip-hint {
-    font-size: var(--wa-font-size-2xs);
-    color: var(--wa-color-text-quiet);
-}
-
-/* ── C′ quota bar: dual usage/time lanes + burn chip + stacked meta ── */
-.usage-bar {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-}
-
-.usage-lane {
-    position: relative;
-    height: 6px;
-    border-radius: var(--wa-border-radius-pill);
-    /* The shared track token (neutral-tint.css): one step darker than the light canvas the
-       footer sits on (fill-quiet has the canvas's own lightness and vanished there), a lifted
-       grey in dark so the unfilled part stays readable on the footer. */
-    background: var(--progress-track);
-}
-
-.usage-lane-fill {
-    position: absolute;
-    inset: 0 auto 0 0;
-    border-radius: var(--wa-border-radius-pill);
-}
-
-/* Severity fills: a gradient from a lighter step of the colour, with a soft glow of it. */
-.usage-lane-fill:not(.usage-lane-time) {
-    background: linear-gradient(90deg, oklch(from var(--usage-fill) calc(l + 0.08) c h), var(--usage-fill));
-    box-shadow: 0 0 0.25rem color-mix(in oklab, var(--usage-fill) 30%, transparent);
-}
-
-/* Time-elapsed reference lane — a neutral fill, distinct from the severity-colored
-   usage fill. A softer mid grey in light (the loud fill reads too heavy there);
-   the near-text light grey in dark (kept, reads well against the dark track). */
-.usage-lane-time {
-    background: var(--wa-color-neutral-border-loud);
-}
-html.wa-dark .usage-lane-time {
-    background: var(--wa-color-neutral-fill-loud);
-}
-
-/* Projected cutoff on the time lane (shown when burning over 100%): the tail of
-   the window from the forecast cutoff to the reset is hatched red, with a 2px
-   vertical tick marking the exact cutoff point. Same "cutoff" the tooltip reports.
-   left is set inline to the cutoff percentage on both. */
-.usage-cutoff-hatch {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    right: 0;
-    background: repeating-linear-gradient(135deg, var(--wa-color-danger) 0 3px, transparent 3px 7px);
-    border-radius: 0 var(--wa-border-radius-pill) var(--wa-border-radius-pill) 0;
-    pointer-events: none;
-}
-
-.usage-cutoff-tick {
-    position: absolute;
-    top: -1px;
-    bottom: -1px;
-    width: 2px;
-    border-radius: 1px;
-    background: var(--wa-color-danger);
-    transform: translateX(-50%);
-    pointer-events: none;
-    z-index: 1;
-}
-
-/* Extra usage has no pace: a single solo lane (Claude %) or a balance readout (Codex). */
-.usage-bar-extra {
-    justify-content: center;
-    min-height: 15px;
-}
-.usage-lane-solo {
-    height: 8px;
-}
-
-.usage-balance {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--wa-space-2xs);
-    font-size: var(--wa-font-size-xs);
-    font-variant-numeric: tabular-nums;
-    color: var(--wa-color-text-normal);
-    white-space: nowrap;
-}
-.usage-balance-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: var(--wa-border-radius-circle);
-    flex: 0 0 auto;
-}
-
-.usage-burn-chip {
-    color: var(--chip-color);
-    flex: 0 0 auto;
-    font-size: var(--wa-font-size-2xs);
-    font-weight: var(--wa-font-weight-bold);
-    font-variant-numeric: tabular-nums;
-    line-height: 1.4;
-    padding: 0 var(--wa-space-2xs);
-    border-radius: var(--wa-border-radius-pill);
-    white-space: nowrap;
-}
-.usage-burn-chip-warning {
-    color: oklch(from var(--wa-color-warning) 0.38 c h);
-}
-.usage-burn-chip-success {
-    color: oklch(from var(--wa-color-success) calc(l - 0.12) c h);
-}
-.usage-burn-chip-danger {
-    color: oklch(from var(--wa-color-danger) calc(l - 0.08) c h);
-}
-html.wa-dark .usage-burn-chip-warning {
-    color: var(--chip-color);
-}
-html.wa-dark .usage-burn-chip-success {
-    color: oklch(from var(--wa-color-success) calc(l + 0.08) c h);
-}
-html.wa-dark .usage-burn-chip-danger {
-    color: oklch(from var(--wa-color-danger) calc(l + 0.1) c h);
-}
-.usage-burn-chip-neutral {
-    color: var(--wa-color-text-normal);
-    background: var(--wa-color-neutral-fill-quiet);
-}
-
-/* Two stacked lines (period label + reset time), but the reset line only exists
-   once the period has started. Reserve its height and center the block, so a row
-   without a reset time keeps the same height (the label stays centered instead of
-   jumping up) and the footer no longer resizes when switching provider. */
-.usage-quota-info {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    justify-content: center;
-    min-height: calc(1.2 * (var(--wa-font-size-xs) + var(--wa-font-size-2xs)));
-    line-height: 1.2;
-    flex: 0 0 auto;
-}
-
-/* Hide the labels only in a genuinely narrow sidebar. The stacked one-row-per-quota
-   layout leaves more horizontal room than the old side-by-side rings, so this kicks
-   in much later (150px) than the original ≤13rem breakpoint. */
-@container sidebar (width <= 150px) {
-    .usage-quota-info,
-    .usage-provider-name {
-        display: none;
-    }
-}
-
-.usage-quota-label {
-    font-size: var(--wa-font-size-xs);
-    font-weight: var(--wa-font-weight-bold);
-    color: var(--wa-color-text-normal);
-}
-
-.usage-quota-reset {
-    font-size: var(--wa-font-size-2xs);
-    color: var(--wa-color-text-quiet);
-}
-
-/* The rich 5h / 7d body sizes the tooltip (wa-tooltip caps it at 30ch by default); it stays
-   inside the viewport. */
-.quota-tooltip-wide {
-    --max-width: min(24rem, calc(100vw - 2rem));
-}
-/* One even inset all around (the theme's body padding is tighter and uneven). */
-.quota-tooltip-wide::part(body) {
-    padding: var(--wa-space-m);
-}
-
-.quota-tooltip {
-    display: flex;
-    flex-direction: column;
-    gap: var(--wa-space-xs);
-}
-
-.quota-tooltip-row {
-    display: flex;
-    justify-content: space-between;
-    gap: var(--wa-space-l);
-    white-space: nowrap;
-}
-
-.quota-tooltip-label {
-    font-weight: var(--wa-font-weight-bold);
-}
-
-.quota-stale-icon {
-    color: var(--wa-color-warning);
-    font-size: var(--wa-font-size-l);
-    /* position: relative — see .usage-quota::after (hover-safe tooltip bridge). */
-    position: relative;
-}
-
-.quota-stale-header {
-    display: flex;
-    align-items: center;
-    gap: var(--wa-space-xs);
-    font-weight: var(--wa-font-weight-bold);
-}
-
-.quota-stale-header-icon {
-    color: var(--wa-color-warning);
-}
-
-.quota-stale-button {
-    align-self: stretch;
-}
-
-.quota-tooltip-buttons {
-    display: flex;
-    flex-direction: column;
-    gap: var(--wa-space-xs);
-}
-
-.quota-tooltip-buttons wa-button {
-    width: 100%;
 }
 
 /* The floating reopen control keeps its rect while its tooltip hides. */
@@ -3591,7 +2848,7 @@ html.wa-dark .usage-burn-chip-danger {
     /* Dark: the drawer repaints the canvas from its own box, so the end aura lands behind the
        footer and the page-fixed grey of the empty bar rails reads as a dark band on it. A
        translucent light lets the drawer show through instead of inventing another grey. */
-    .wa-dark .usage-lane {
+    .wa-dark .sidebar-footer-usage :deep(.usage-lane) {
         background: color-mix(in oklab, white 14%, transparent);
     }
 

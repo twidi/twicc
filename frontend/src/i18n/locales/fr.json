@@ -1099,6 +1099,8 @@
     "home.modules.projectless.label": "Sessions hors projet",
     "home.modules.projectless.viewAll": "Voir toutes les sessions hors projet",
     "home.modules.projects.label": "Projets",
+    "home.modules.quotaDetails.label": "Détail des quotas d'utilisation",
+    "home.modules.quotas.label": "Quotas d'utilisation",
     "home.modules.recent.empty": "Aucune session pour l’instant",
     "home.modules.recent.label": "Sessions récentes",
     "home.modules.statistics.label": "Statistiques",

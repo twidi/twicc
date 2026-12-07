@@ -10,6 +10,7 @@ import { i18n, loadLocaleMessages } from '../../i18n/index.js'
 import { localUiMessage, localUiError, resolveUiMessage } from '../../i18n/uiMessages.js'
 import { remoteUiMessage } from '../../i18n/remoteMessages.js'
 import { normalizeBrowserUrl } from '../../utils/browserUrl.js'
+import { formatCreditCount } from '../../utils/usage.js'
 
 // These rendering tests exercise both catalogs; production loads them on demand.
 await loadLocaleMessages('pt-BR')
@@ -246,15 +247,18 @@ test('command target messages can move their complete rich project slot in both 
     instance.global.locale.value = 'en'
 })
 
+// The quota card's balance readout and the extra usage tooltip body.
+const CREDIT_FILES = ['../usage/UsageQuotaCard.vue', '../usage/QuotaExtraUsageContent.vue']
+
 test('credit count parameters use selected locale while cardinal plural counts stay numeric', () => {
-    const locale = Vue.ref('en')
-    const format = handler('../../views/ProjectView.vue', 'formatCreditCount', { locale })
-    assert.equal(format(1234567), '1,234,567')
-    locale.value = 'pt-BR'
-    assert.equal(format(1234567), '1.234.567')
-    assert.equal(format('?'), '?')
-    const template = component('../../views/ProjectView.vue').descriptor.template.content
-    const creditCalls = [...template.matchAll(/\$t\('usage.extra.credits', \{ count: ([^]*?) \}, ([^]*?)\) \}\}/g)]
+    i18n.global.locale.value = 'en'
+    assert.equal(formatCreditCount(1234567), '1,234,567')
+    i18n.global.locale.value = 'pt-BR'
+    assert.equal(formatCreditCount(1234567), '1.234.567')
+    assert.equal(formatCreditCount('?'), '?')
+    i18n.global.locale.value = 'en'
+    const creditCalls = CREDIT_FILES.flatMap(file =>
+        [...component(file).descriptor.template.content.matchAll(/\$t\('usage.extra.credits', \{ count: ([^]*?) \}, ([^]*?)\) \}\}/g)])
     assert.equal(creditCalls.length, 4)
     for (const [, display, plural] of creditCalls) {
         assert.ok(display.startsWith('formatCreditCount('))
@@ -291,20 +295,20 @@ test('changelog preview keeps external alt text and a local fallback key', () =>
 })
 
 test('all extra-credit readouts render grouped locale numbers and keep the plural branch', async () => {
-    const renders = renderFragment('../../views/ProjectView.vue', node =>
+    const extraUsage = { usedCredits: 1234567, monthlyLimit: 1234567, remainingCredits: 1234567 }
+    const bindings = {
+        '../usage/UsageQuotaCard.vue': { extraUsage, extraColor: 'green' },
+        '../usage/QuotaExtraUsageContent.vue': { quota: { extraUsage: { value: extraUsage }, extraMoney: { value: null }, externalLink: { value: null } } },
+    }
+    const renders = CREDIT_FILES.flatMap(file => renderFragment(file, node =>
         node.tag === 'span' && node.loc.source.includes("$t('usage.extra.credits'") &&
         !node.children?.some(child => child.tag === 'span' && child.loc.source.includes("$t('usage.extra.credits'")))
+        .map(render => ({ render, file })))
     assert.equal(renders.length, 4)
-    const locale = Vue.ref('en')
-    const formatCreditCount = handler('../../views/ProjectView.vue', 'formatCreditCount', { locale })
     for (const language of ['en', 'pt-BR']) {
-        locale.value = language
         i18n.global.locale.value = language
-        for (const render of renders) {
-            const app = Vue.createSSRApp({ render, setup: () => ({ formatCreditCount,
-                quotaExtraUsage: { usedCredits: 1234567, monthlyLimit: 1234567, remainingCredits: 1234567 },
-                quotaExtraUsageRingColor: 'green',
-            }) })
+        for (const { render, file } of renders) {
+            const app = Vue.createSSRApp({ render, setup: () => ({ formatCreditCount, ...bindings[file] }) })
             app.use(i18n)
             const html = await renderToString(app)
             assert.ok(html.includes(new Intl.NumberFormat(language).format(1234567)), html)

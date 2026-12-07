@@ -94,6 +94,18 @@ export function formatExtraUsageAmount(value, decimalPlaces) {
 }
 
 /**
+ * A credit count in the UI locale ("1,234,567"). A non-number (the "?" of an
+ * unknown limit) is returned as is. The plural form of the message keeps the
+ * raw number: only the displayed figure is formatted.
+ *
+ * @param {number|string} value
+ * @returns {number|string}
+ */
+export function formatCreditCount(value) {
+    return typeof value === 'number' ? new Intl.NumberFormat(i18n.global.locale.value).format(value) : value
+}
+
+/**
  * Window durations in milliseconds.
  */
 const FIVE_HOURS_MS = 5 * 60 * 60 * 1000

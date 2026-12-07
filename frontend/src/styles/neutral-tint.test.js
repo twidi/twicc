@@ -70,7 +70,7 @@ test('4. dividers and progress tracks read the softer tokens, in every place tha
     const css = strip(read('neutral-tint.css'))
     assert.match(css, /wa-divider \{\s*--color: var\(--divider-color\);\s*\}/)
     assert.match(css, /wa-progress-bar,\s*wa-progress-ring \{\s*--track-color: var\(--progress-track\);\s*\}/)
-    for (const f of ['../views/ProjectView.vue', '../components/tasks/TaskPane.vue', '../components/files/UploadStrip.vue']) {
+    for (const f of ['../components/usage/UsageQuotaCard.vue', '../components/tasks/TaskPane.vue', '../components/files/UploadStrip.vue']) {
         const s = strip(read(f))
         assert.ok(s.includes('var(--progress-track)'), `${f}: reads the track token`)
     }

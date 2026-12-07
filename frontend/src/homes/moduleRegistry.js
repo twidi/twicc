@@ -80,6 +80,20 @@ export const HOME_MODULE_TYPES = [
         load: () => import('../components/home/modules/TimelineModule.vue'),
     },
     {
+        type: 'quotas',
+        icon: 'gauge',
+        spans: ALL_SPANS,
+        defaultSpan: 1,
+        load: () => import('../components/home/modules/QuotasModule.vue'),
+    },
+    {
+        type: 'quotaDetails',
+        icon: 'gauge-high',
+        spans: ALL_SPANS,
+        defaultSpan: FULL_SPAN,
+        load: () => import('../components/home/modules/QuotaDetailsModule.vue'),
+    },
+    {
         type: 'statistics',
         icon: 'chart-simple',
         spans: ALL_SPANS,
