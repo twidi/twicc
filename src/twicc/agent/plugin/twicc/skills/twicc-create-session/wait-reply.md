@@ -63,7 +63,7 @@ For the same input after an ordinary timeout, prefer `$TWICC session <SESSION_ID
 
 ### An ephemeral run
 
-With `--ephemeral` (`SKILL.md`, section "Ephemeral runs"), the wait reads the result that TwiCC keeps in memory. There is no transcript.
+With `--ephemeral` (file: `ephemeral.md`), the wait reads the result that TwiCC keeps in memory. There is no transcript.
 
 - The create result has no `wait_token` and no `last_line`. The `reply` has `line_num: null` and `since_line_num: null`.
 - `outcome` is `replied` (a final text), `ended` (no text, a stopped run, or a result lost during the wait), `provider_error` (the message is in `error`, not `text`), `timeout`, `backend_gone` or `wait_failed`. Never `awaiting_user_input`: TwiCC resolves every request of the run at once.

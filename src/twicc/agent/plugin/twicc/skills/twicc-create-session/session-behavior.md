@@ -8,7 +8,7 @@ Hide the session, turn off question widgets, mute its notifications, detach it f
 $TWICC create-session [--hidden] [--question-widget|--no-question-widget] [--mute-on-user-turn] [--tree-detached] [--annotation KEY=VALUE]... [--annotations-file PATH] [--attach VALUE]... '<PROMPT>'
 ```
 
-With `--ephemeral`, only `--attach` and `--no-question-widget` apply: the question widget is off by force, and the other options of this file are refused (`ephemeral_option_unsupported`, or `hidden_incompatible_with_question_widget` for `--question-widget`). See `SKILL.md`, section "Ephemeral runs".
+With `--ephemeral`, only `--attach` and `--no-question-widget` apply: the question widget is off by force, and the other options of this file are refused (`ephemeral_option_unsupported`, or `hidden_incompatible_with_question_widget` for `--question-widget`). See `ephemeral.md`.
 
 ### `--mute-on-user-turn`
 

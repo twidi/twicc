@@ -50,7 +50,7 @@ $TWICC create-session [OPTIONS] '<PROMPT>'
   - A missing file expands to nothing — a marker alone on its line takes the whole line with it, so includes are optional. A directory, unreadable or non-UTF-8 file is an error.
   - `@@@@` escapes a literal `@@`. The final text is capped at 500 KB.
   - Over `--remote`, markers resolve on the client; use `@@remote:/abs/path` for a file on the remote server.
-- `--ephemeral` — start an ephemeral run: no transcript, no session row. Read the section "Ephemeral runs" before you use it.
+- `--ephemeral` — start an ephemeral run: no transcript, no session row. Read `ephemeral.md` before you use it.
 - `--timeout SECONDS` — seconds to wait for the server's response (default 30). If the CLI times out (exit `5`, or exit `7` over `--remote`), the session may still get created: check `$TWICC sessions --limit 5` before creating it again.
 
 ## Output format
@@ -64,7 +64,7 @@ $TWICC create-session [OPTIONS] '<PROMPT>'
 {"status":"timeout","received_seen":true,"message":"...","request_uuid":"..."}
 ```
 
-An accepted create can return `wait_token`; prefer `session <ID> wait-reply --wait-token <TOKEN>` for a later wait. Reuse that token after an ordinary timeout to wait for the same input. If no token is available, use the cursors described in `wait-reply.md`. An ephemeral run returns no `wait_token` and no `last_line` (section "Ephemeral runs").
+An accepted create can return `wait_token`; prefer `session <ID> wait-reply --wait-token <TOKEN>` for a later wait. Reuse that token after an ordinary timeout to wait for the same input. If no token is available, use the cursors described in `wait-reply.md`. An ephemeral run returns no `wait_token` and no `last_line` (file: `ephemeral.md`).
 
 The `reply` block comes only with `--wait-reply` (file: `wait-reply.md`). A `created` status only means the session started and the prompt was handed to the agent — not that the agent has finished; it keeps working in the background.
 
@@ -89,7 +89,7 @@ The `reply` block comes only with `--wait-reply` (file: `wait-reply.md`). A `cre
   - `manager_busy` — transient; retry.
   - `agent_start_failed` — the agent did not start, and the message was not delivered: a new send is safe. `reason` is `working_directory_missing`, `cli_not_found`, `permission_denied` or `start_failed`.
 
-Codes specific to a topic (annotations, `--hidden`, worktree) are in its file. The `--ephemeral` codes are in the section "Ephemeral runs".
+Codes specific to a topic (annotations, `--hidden`, worktree, `--ephemeral`) are in its file.
 
 ## Examples
 
@@ -102,54 +102,6 @@ $TWICC create-session --provider claude_code 'Hello'
 # → {"status":"created","session_id":"...","provider":"claude_code","project_id":"...","request_uuid":"..."}
 ```
 
-## Ephemeral runs
-
-`--ephemeral` (MCP: the `ephemeral` parameter) starts an ephemeral run: no transcript, no session row, nothing in the UI. Use it for a one-off answer that you read once.
-
-- **Where it runs:**
-  - Any registered project (`--project`).
-  - `--projectless`, or `--project projectless` (or the projectless root path) when you are not a projectless session: a **new folder that TwiCC deletes when the run ends**, unless another session uses it. Put the full result in the final answer.
-  - From a projectless session: `--project projectless` (or the projectless root path), or no `--project` (CLI only), runs in your own folder. The folder stays.
-  - A `--project` path in an existing session folder runs in that folder. The folder stays.
-- **Rules:**
-  - A non-interactive permission mode is required: Claude Code `bypassPermissions`/`dontAsk`, Codex `yolo`/`strict` (alias `open` or `strict`).
-  - The question widget is off by force. An explicit `--question-widget` is refused.
-  - Refused options: `--hidden`, `--mute-on-user-turn`, `--tree-detached`, `--title`, `--annotation`, `--annotations-file`, and the worktree options. Attachments are allowed.
-  - No spawner is recorded: `sessions --spawned-by` and `topology` do not list the run.
-  - No project registration: a directory that is not a registered project is refused (`ephemeral_project_unregistered`).
-  - The refusal codes are in "Errors" below.
-- **Permission requests:** nobody can answer them. TwiCC approves a request at once only when the approval-timeout setting ("When an approval request gets no answer") would approve it. It denies every other request at once, and declines every question. The run goes on.
-- **The result:** `--wait-reply` returns it (file: `wait-reply.md`). Later, `$TWICC session <SESSION_ID> wait-reply` (skill: `twicc-session`) returns it **within 1 hour** after the run ends. TwiCC keeps at most 100 results (the oldest goes first), and a backend restart loses them all. After that, the id is an unknown session.
-  - No `wait_token`, no `last_line`. The `reply` has `line_num: null` and `since_line_num: null`.
-  - `stop` (`session` and `sessions`) stops a live run. Every command other than `wait-reply` and `stop` answers as for an unknown session.
-- **Untrusted folders and projects:** the run gets only Claude Code `dontAsk` or Codex `strict`. With the default rules, the run can read and answer, but cannot write files or run commands. A new session folder is untrusted unless the user setting "Trust new projectless sessions" is on.
-- **No TwiCC CLI inside the run.** The run has no TwiCC MCP tools. Every `twicc` command from the run, or from a process that it started, exits `1` with `ephemeral_caller_unsupported` (plain text on stderr). So a run cannot create sessions through TwiCC.
-  - This refusal is a guard, **not a sandbox**: a run with a shell can still reach the backend by other means (a raw request), or start a provider directly. It is not a security boundary.
-  - Limit: a Codex administrator config (`managed_config.toml`, or macOS MDM) with a legacy `shell_environment_policy.include_only` list replaces the TwiCC list. It drops the `TWICC_EPHEMERAL_RUN` marker, so the CLI refusal does not apply in that setup. A managed `filters` or `set` merges and keeps the marker.
-
-### Errors
-
-Local (exit 1), re-checked server-side (exit 3):
-
-- `ephemeral_option_unsupported` — the message names the refused option.
-- `ephemeral_worktree_unsupported` — `--worktree-branch` or `--worktree-path`.
-- `ephemeral_project_unregistered`
-- `hidden_requires_non_interactive` — an interactive permission mode; the message names `--ephemeral`.
-- `hidden_incompatible_with_question_widget` — `--question-widget`; the message names `--ephemeral`.
-- `hidden_unsupported_provider` — the provider has no non-interactive mode.
-
-Server (exit 3):
-
-- `ephemeral_command_unsupported` — a Codex built-in command as the prompt.
-
-### Examples
-
-```bash
-$TWICC create-session --ephemeral --project /home/twidi/dev/myproj --permission-mode strict --wait-reply 'Summarize the architecture of src/'
-$TWICC create-session --ephemeral --projectless --permission-mode strict --wait-reply 'Compute the first 20 primes and give them in the answer'
-# → {"status":"created","session_id":"...","reply":{"outcome":"replied","line_num":null,"is_final":true,"since_line_num":null,"waited_seconds":6.1,"text":"..."}}
-```
-
 ## Topics
 
 **ALWAYS READ THE TOPIC'S FILE BEFORE YOU USE ITS OPTIONS.** It holds the topic's options, their constraints, errors and examples; this file holds the base options, the general errors and basic examples, plus a short preview of some topic items. The files sit next to this `SKILL.md`. MCP tool for all: `mcp__twicc__create_session`.
@@ -160,6 +112,7 @@ $TWICC create-session --ephemeral --projectless --permission-mode strict --wait-
 | Wait for the answer, follow up | `--wait-reply`, `--wait-timeout`, `--no-reply-text`, `--wait-background`, the `outcome` table; then how to track, read, and continue the child. | `wait-reply.md` |
 | Worktree | `--worktree-branch`, `--worktree-path`, `--worktree-start-from`: land the session in a new or existing git worktree. | `worktree.md` |
 | Session behavior | `--hidden`, `--no-question-widget`, `--mute-on-user-turn`, `--tree-detached`, annotations, attachments. | `session-behavior.md` |
+| Ephemeral runs | `--ephemeral`: no transcript, no session row; where it runs, rules, permission requests, result retention, refusal codes. | `ephemeral.md` |
 
 ## Related commands
 

@@ -45,10 +45,10 @@ Filters: `--project`, `--workspace`, `--provider`, `--state`, `--active`, `--onl
 
 ### An ephemeral id
 
-The id of an ephemeral run created by an agent (skill: `twicc-create-session`, section "Ephemeral runs") has no transcript and no session row. No filter selects it: **name it**. TwiCC keeps the result of the run in memory **for 1 hour** after the run ends: at most 100 results, all lost on a backend restart.
+The id of an ephemeral run created by an agent (skill: `twicc-create-session`, file `ephemeral.md`) has no transcript and no session row. No filter selects it: **name it**. TwiCC keeps the result of the run in memory **for 1 hour** after the run ends: at most 100 results, all lost on a backend restart.
 
 - Its block is the one the singular returns for an ephemeral id (skill: `twicc-session`, file `wait-reply.md`): `line_num: null`, `since_line_num: null`, never `awaiting_user_input`. A `provider_error` carries its message in `error`, not `text`.
-- `--since` is ignored for it. `--wait-background` has no effect.
+- A valid `--since` is ignored for it (an invalid one is refused, exit `1`). `--wait-background` has no effect.
 - An ended run concludes at once with its kept outcome. A live run concludes when it ends.
 - After 1 hour, after a backend restart, or with no live backend, it comes back as `outcome: unknown_session`.
 

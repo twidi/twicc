@@ -15,7 +15,7 @@ $TWICC session <SESSION_ID|self> stop [--timeout N] [--force]
 
 ### An ephemeral id
 
-The id of an ephemeral run created by an agent (skill: `twicc-create-session`, section "Ephemeral runs") has no session row, but `stop` accepts it while TwiCC keeps the run:
+The id of an ephemeral run created by an agent (skill: `twicc-create-session`, file `ephemeral.md`) has no session row, but `stop` accepts it while TwiCC keeps the run:
 
 - A live run is stopped and answers `stopped`. Its kept result becomes `outcome: ended` for `wait-reply` (file: `wait-reply.md`).
 - An ended run answers `stopped`, as a session with no live agent does, for 1 hour after its end.

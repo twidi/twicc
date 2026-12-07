@@ -46,10 +46,10 @@ To continue after a concluded logical turn, pass its `logical_turn_id` as `--aft
 
 ### An ephemeral id
 
-The id of an ephemeral run created by an agent (skill: `twicc-create-session`, section "Ephemeral runs") has no transcript and no session row. TwiCC keeps the result of the run in memory **for 1 hour** after the run ends: at most 100 results, all lost on a backend restart.
+The id of an ephemeral run created by an agent (skill: `twicc-create-session`, file `ephemeral.md`) has no transcript and no session row. TwiCC keeps the result of the run in memory **for 1 hour** after the run ends: at most 100 results, all lost on a backend restart.
 
 - The wait returns the kept result, or waits for the end of a live run. An ended run answers at once, and again on each wait while TwiCC keeps it.
-- `--wait-token`, `--after-turn-id`, `--from-line` and `--since` are ignored. `--wait-background` has no effect.
+- Valid `--wait-token`, `--after-turn-id`, `--from-line` and `--since` values are ignored. The checks listed under exit code `1` still apply: an invalid value or combination is refused. `--wait-background` has no effect.
 - The `reply` has `line_num: null` and `since_line_num: null`. `outcome` is `replied` (a final text), `ended` (no text, a stopped run, or a result lost during the wait), `provider_error` (the message is in `error`, not `text`), `timeout`, `backend_gone` or `wait_failed`. Never `awaiting_user_input`: TwiCC resolves every request of the run at once.
 - After 1 hour, after a backend restart, or with no live backend, the id is unknown: exit `1`, session not found. The id of an ephemeral session started from the UI is always unknown here.
 

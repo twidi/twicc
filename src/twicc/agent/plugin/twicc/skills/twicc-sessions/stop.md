@@ -27,7 +27,7 @@ Filters `--project`, `--workspace`, `--provider`, `--state`, `--spawned-by`, `--
 
 ### An ephemeral id
 
-The id of an ephemeral run created by an agent (skill: `twicc-create-session`, section "Ephemeral runs") has no session row. No filter selects it: **name it**. `stop` accepts it while the run lives and for 1 hour after it ends:
+The id of an ephemeral run created by an agent (skill: `twicc-create-session`, file `ephemeral.md`) has no session row. No filter selects it: **name it**. `stop` accepts it while the run lives and for 1 hour after it ends:
 
 - A live run is stopped. An ended run has nothing to stop, as a session with no live agent.
 - Both entries carry `status: stopped`, `session_known: true`, the run's `provider` and `project_id`, and `session_title: null`.
