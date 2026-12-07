@@ -206,7 +206,8 @@ def decline_response_for_tool(tool_name: str) -> dict:
 
     A refusal, not a dismissal: an elicitation gets ``decline``. Used for the
     requests of an agent-created ephemeral run, which nobody can answer, and by
-    ``CodexWSHandler._safe_default_for`` for every tool but the elicitations.
+    ``CodexWSHandler._safe_default_for`` for every tool except ``mcpToolCall``,
+    ``elicitationForm`` and ``elicitationUrl``, which keep ``cancel`` there.
 
     - ``mcpToolCall`` / ``elicitationForm`` / ``elicitationUrl``: ``{"action": "decline", ...}``
     - ``toolRequestUserInput``: ``{"answers": {}}``

@@ -1513,7 +1513,7 @@ class BaseAgent(StopOriginMixin):
         declined at once (``_immediate_decline``), never registered nor broadcast
         (design ``docs/plans/2026-12-06-projectless-ephemeral-sessions-design.md`` §4.4).
         """
-        if self.agent_created:
+        if getattr(self, "agent_created", False):
             self._log_immediate_resolution(request, "decline")
             return self._immediate_decline(request)
         try:
@@ -1555,7 +1555,7 @@ class BaseAgent(StopOriginMixin):
             return ArmedOutcome(values.deny, AutoResolution.RELEASED)
         covered = self._interrupt_requested_at is not None and values.origin_at <= self._interrupt_requested_at
         action = "deny" if covered or self._approve_blocked or timeout.action == "deny" else "approve"
-        if self.agent_created:
+        if getattr(self, "agent_created", False):
             # ``action`` ignores ``wait``: nobody can answer here, so ``wait`` counts as ``deny``.
             if timeout.action == "approve" and action == "approve":
                 self._log_immediate_resolution(request, "approve")

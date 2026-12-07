@@ -4435,8 +4435,10 @@ class CodexAgent(BaseAgent):
             response = await self._await_pending_request(request)
             # Record refusals in _user_terminated_tool_ids so the Codex compute
             # can surface them as ToolResultLink.error when the matching
-            # function_call_output lands in the JSONL.
-            self._record_decision_outcome(method, params, response)
+            # function_call_output lands in the JSONL. Not for an agent-created
+            # run: TwiCC declined at once, no user refused (design 2026-12-06 §4.4).
+            if not getattr(self, "agent_created", False):
+                self._record_decision_outcome(method, params, response)
             return response
         if self._is_released_on_arrival(method, params, request):
             # Rule 2: Codex already dropped this approval with the aborted main

@@ -35,6 +35,8 @@ from twicc.providers.helpers import AgentSettings
 
 DANGEROUS = {"command": "rm -rf /tmp/ephemeral-immediate-test"}
 COMMAND = "item/commandExecution/requestApproval"
+FILE_CHANGE = "item/fileChange/requestApproval"
+PERMISSIONS = "item/permissions/requestApproval"
 ELICITATION = "mcpServer/elicitation/request"
 USER_INPUT = "item/tool/requestUserInput"
 MAIN = "main-thread"
@@ -183,6 +185,99 @@ def test_codex_untrusted_command_request_declined(monkeypatch):
     assert _codex_ask(agent, COMMAND, _command_params()) == {"decision": "decline"}
 
     _assert_nothing_shown(agent)
+    # Nobody answered: no "User denied this action" label.
+    assert agent._user_terminated_tool_ids == {}
+
+
+@pytest.mark.parametrize("action,expected", [
+    ("approve", {"decision": "accept"}),
+    ("deny", {"decision": "decline"}),
+    ("wait", {"decision": "decline"}),
+])
+def test_codex_file_change_request(monkeypatch, action, expected):
+    _set_timeout(monkeypatch, action)
+    agent = _codex_agent(monkeypatch)
+    params = {"threadId": MAIN, "turnId": "turn-1", "itemId": "patch-1"}
+
+    assert _codex_ask(agent, FILE_CHANGE, params) == expected
+
+    _assert_nothing_shown(agent)
+    assert agent._user_terminated_tool_ids == {}
+
+
+def test_codex_permissions_request_declined(monkeypatch):
+    _set_timeout(monkeypatch, "approve")
+    agent = _codex_agent(monkeypatch)
+    params = {"threadId": MAIN, "turnId": "turn-1", "itemId": "perm-1", "permissions": {}}
+
+    assert _codex_ask(agent, PERMISSIONS, params) == {"permissions": {}, "scope": "turn"}
+
+    _assert_nothing_shown(agent)
+    # Nobody answered: no "User refused permissions" label.
+    assert agent._user_terminated_tool_ids == {}
+
+
+@pytest.mark.parametrize("before_interrupt,expected", [
+    (True, {"decision": "decline"}),
+    (False, {"decision": "accept"}),
+])
+def test_codex_request_covered_by_an_interrupt_is_declined(monkeypatch, before_interrupt, expected):
+    """Rule 1 alone (the approve block cleared): a request Codex created before the interrupt is never approved.
+
+    A sub-agent thread: the queued-request release (rule 2) concerns the main thread only.
+    """
+    _set_timeout(monkeypatch, "approve")
+    agent = _codex_agent(monkeypatch)
+    agent.mark_interrupt_requested(stop=False)
+    agent.clear_approve_block()
+    offset_ms = -1000 if before_interrupt else 1000
+    params = {**_command_params(), "threadId": "sub-thread",
+              "startedAtMs": int(agent._interrupt_requested_at * 1000) + offset_ms}
+
+    assert _codex_ask(agent, COMMAND, params) == expected
+
+    _assert_nothing_shown(agent)
+    assert agent._user_terminated_tool_ids == {}
+
+
+def test_codex_plan_implementation_prompt_stays_in_plan_mode(monkeypatch):
+    """The real caller: the plan prompt resolves at once to ``stay``, no implement turn."""
+    _set_timeout(monkeypatch, "approve")
+    agent = _codex_agent(monkeypatch)
+    agent._thread = AsyncMock()
+    agent._run_turn = AsyncMock()
+    agent._broadcast_stream_event = AsyncMock()
+
+    asyncio.run(asyncio.wait_for(agent._prompt_plan_implementation(), 1))
+
+    assert agent.pending_requests == ()
+    agent._run_turn.assert_not_awaited()
+    agent._thread.update_settings_with_policy.assert_not_awaited()
+
+
+def test_codex_auto_review_denial_is_kept(monkeypatch):
+    """The real caller: an Auto-review denial is kept, no native override, no retry."""
+    from openai_codex.generated.v2_all import ItemGuardianApprovalReviewCompletedNotification
+
+    _set_timeout(monkeypatch, "approve")
+    agent = _codex_agent(monkeypatch)
+    agent._thread = SimpleNamespace(id=MAIN, approve_guardian_denied_action=AsyncMock())
+    agent._current_turn = SimpleNamespace(steer=AsyncMock())
+    payload = ItemGuardianApprovalReviewCompletedNotification.model_validate({
+        "threadId": MAIN, "turnId": "turn-1", "targetItemId": None, "reviewId": "review-1",
+        "startedAtMs": 10, "completedAtMs": 20, "decisionSource": "agent",
+        "review": {"status": "denied", "riskLevel": "medium", "userAuthorization": "low",
+                   "rationale": "Not authorized."},
+        "action": {"type": "networkAccess", "target": "https://example.com", "host": "example.com",
+                   "protocol": "https", "port": 443},
+    })
+
+    asyncio.run(asyncio.wait_for(agent._handle_auto_review_completed(payload), 1))
+
+    _assert_nothing_shown(agent)
+    agent._thread.approve_guardian_denied_action.assert_not_awaited()
+    agent._current_turn.steer.assert_not_awaited()
+    assert agent._auto_review_retry_after_turn is False
 
 
 _FORM_PARAMS = {"threadId": MAIN, "turnId": "turn-1", "itemId": "elicit-1", "mode": "form",
