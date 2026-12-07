@@ -171,6 +171,13 @@ centered in the module.
   the free width of the actions row); the summary reads the natural width of
   each item on an invisible copy and picks what to show. Below 21.5rem the
   paddings tighten.
+- The settings popover fits the room around the pill, which can sit anywhere
+  in the scrolling home. It opens above when it fits there whole, else on the
+  side with the most room. Its height is then capped to the room on that side
+  (8px from the viewport edge), and its content scrolls. It keeps its
+  horizontal position while the pill's width changes, but follows a page
+  scroll. A scroll that reaches the end of its content does not scroll the
+  page.
 
 The module shows one draft, its slot:
 

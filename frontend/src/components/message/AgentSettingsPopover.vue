@@ -318,7 +318,9 @@ function resetField(field) {
 
 const popoverRef = ref(null)
 let frozenAnchorRect = null
+let trigger = null
 let resizeTimer = null
+let scrollFrame = null
 
 // The popover body, and the presets menu inside it, are built at the first idle period or at
 // their first opening, whichever comes first (useDeferredBody), then stay mounted. The body is
@@ -326,18 +328,67 @@ let resizeTimer = null
 const { bodyMounted, mountBody } = useDeferredBody(null, { priority: 'high' })
 const { bodyMounted: presetsMenuMounted, mountBody: mountPresetsMenu } = useDeferredBody()
 
+// Gap kept between the popover and the viewport edges when its height is fitted.
+const VIEWPORT_MARGIN = 8
+
 function handleShow(e) {
     // Opened by its anchor before the idle mount: build the body now, before the first frame.
     mountBody()
-    // The trigger's width changes with the settings summary, and the Reset
-    // button can appear beside it after the first edit. Freeze the trigger's
-    // current viewport rect for this opening so Floating UI does not move the
-    // popover while the controls underneath it reflow.
     if (e.target !== popoverRef.value) return
     // Every opening starts with older models hidden and auto-select off.
     taskStore.resetTransientControls()
-    const trigger = document.getElementById(props.for)
+    const pop = popoverRef.value
+    if (pop?.popup) {
+        // The trigger can be anywhere in the viewport (the home page scrolls).
+        // Flip keeps the top side when the whole popover fits there, else takes
+        // the side with the most room (WaPopup's default best-fit strategy).
+        // Auto-size then caps the height to the room on that side: the body
+        // scrolls, so every control stays reachable. Once capped, the popover
+        // always fits its side, so it does not flip when its content grows.
+        pop.popup.flipPadding = VIEWPORT_MARGIN
+        pop.popup.autoSize = 'vertical'
+        pop.popup.autoSizePadding = VIEWPORT_MARGIN
+        // The cap of the previous opening can outlive its closing. Left in
+        // place, it would make the first flip measure a shrunk popover and
+        // keep a side that no longer has the most room.
+        pop.popup.style.removeProperty('--auto-size-available-height')
+    }
+    trigger = document.getElementById(props.for)
+    // The trigger's width changes with the settings summary, and the Reset
+    // button can appear beside it after the first edit. Freeze the trigger's
+    // horizontal extent for this opening so the popover does not move sideways
+    // while the controls underneath it reflow.
     frozenAnchorRect = trigger?.getBoundingClientRect() ?? null
+    window.addEventListener('scroll', handlePageScroll, { capture: true, passive: true })
+}
+
+// Viewport rect of the anchor during an opening: the frozen horizontal extent,
+// the live vertical position. Settings changes do not move the trigger
+// vertically, but a page scroll does, and the popover must follow it.
+function anchorRect() {
+    const live = trigger?.isConnected ? trigger.getBoundingClientRect() : null
+    if (!frozenAnchorRect) return live ?? new DOMRect()
+    if (!live) return frozenAnchorRect
+    return new DOMRect(frozenAnchorRect.x, live.y, frozenAnchorRect.width, live.height)
+}
+
+// Floating UI watches the scroll containers of an element anchor only. The
+// anchor is virtual during an opening, so a page scroll repositions it here.
+function handlePageScroll(e) {
+    const pop = popoverRef.value
+    // A scroll inside the popover does not move the trigger.
+    if (!pop?.open || pop.contains(e.target)) return
+    if (scrollFrame !== null) return
+    scrollFrame = requestAnimationFrame(() => {
+        scrollFrame = null
+        if (pop.open) pop.popup?.reposition()
+    })
+}
+
+function stopFollowingScroll() {
+    window.removeEventListener('scroll', handlePageScroll, { capture: true })
+    if (scrollFrame !== null) cancelAnimationFrame(scrollFrame)
+    scrollFrame = null
 }
 
 function handleAfterHide(e) {
@@ -349,14 +400,16 @@ function handleAfterHide(e) {
     const pop = popoverRef.value
     if (resizeTimer !== null) clearTimeout(resizeTimer)
     resizeTimer = null
+    stopFollowingScroll()
     frozenAnchorRect = null
+    trigger = null
     if (pop?.popup) pop.popup.anchor = pop.anchor
 }
 
 function repositionFromTrigger() {
     const pop = popoverRef.value
     if (!pop?.open || !pop.popup || !frozenAnchorRect) return
-    const trigger = document.getElementById(props.for)
+    trigger = document.getElementById(props.for)
     if (!trigger) return
     // A real viewport resize is allowed to move the frozen reference: the
     // toolbar itself may have reflowed, and the old coordinates may now be
@@ -400,8 +453,7 @@ function handleAfterShow(e) {
     // WaPopover writes its live element anchor during the opening update, after
     // wa-show. Replace it only once that update and animation have completed.
     if (pop?.popup && frozenAnchorRect) {
-        const initialRect = frozenAnchorRect
-        pop.popup.anchor = { getBoundingClientRect: () => frozenAnchorRect ?? initialRect }
+        pop.popup.anchor = { getBoundingClientRect: anchorRect }
     }
     focusFirstElement()
 }
@@ -446,6 +498,7 @@ onBeforeUnmount(() => {
     window.removeEventListener('twicc:toggle-agent-settings', handleToggleShortcut)
     window.removeEventListener('resize', handleViewportResize)
     if (resizeTimer !== null) clearTimeout(resizeTimer)
+    stopFollowingScroll()
 })
 </script>
 
@@ -647,7 +700,9 @@ onBeforeUnmount(() => {
            appear. The Web Awesome default is width:max-content, which made
            this panel grow from its matrix width to --max-width and recenter. */
         width: var(--max-width);
-        max-height: calc(100vh - 8rem);
+        /* WaPopup's auto-size sets the room left on the popover's side of the
+           trigger (see handleShow). */
+        max-height: min(calc(100vh - 8rem), var(--auto-size-available-height, 100vh));
         display: flex;
         flex-direction: column;
         /* The padding is the scrolling zone's own (.settings-scroll), so its scrollbar and
@@ -660,6 +715,8 @@ onBeforeUnmount(() => {
     display: flex;
     flex-direction: column;
     overflow-y: auto;
+    /* At the end of its content, a scroll gesture does not scroll the page behind. */
+    overscroll-behavior: contain;
     flex: 1;
     min-height: 0;
     padding: var(--wa-space-l);
