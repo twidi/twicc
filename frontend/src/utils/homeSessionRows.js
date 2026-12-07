@@ -7,7 +7,7 @@
  * rules (no archived or hidden session, no archived project, the projectless
  * setting). Pure: `node --test` imports this file directly.
  */
-import { isRailSessionProcess } from './railActiveSessions.js'
+import { isRailActiveSession, isRailSessionProcess } from './railActiveSessions.js'
 import { isSessionUnread } from './sessions.js'
 
 /** The number of sessions of the "Recent sessions" module. */
@@ -49,4 +49,24 @@ export function needsAttention(session, processState) {
  */
 export function attentionSessions(sessions, processStates) {
     return sessions.filter(session => needsAttention(session, processStates[session.id]))
+}
+
+/**
+ * The sessions with a live process, as the rail lists them (an idle session
+ * whose only activity is a cron is left out), kept in the order of `sessions`.
+ *
+ * @param {object[]} sessions
+ * @param {Object<string, object>} processStates - live process state by session id.
+ */
+export function activeSessions(sessions, processStates) {
+    return sessions.filter(session => isRailActiveSession(processStates[session.id], session, session.id))
+}
+
+/**
+ * The pinned sessions, kept in the order of `sessions`.
+ *
+ * @param {object[]} sessions
+ */
+export function pinnedSessions(sessions) {
+    return sessions.filter(session => session.pinned)
 }

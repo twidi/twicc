@@ -100,7 +100,7 @@ shows the default home. The home menu has "Make it the default home".
 | Id | Width | Modules |
 | --- | --- | --- |
 | `classic` (default) | narrow | projectless, workspaces, projects (all full width). Same page as before this change. Shown as "Default home": the name tells the user it can be changed. The id stays `classic` (stored as `defaultHomeId`). |
-| `overview` | wide | composer (full), attention (1), drafts (1), recent (1), projectless (1), projects (2), timeline (1), workspaces (2), quotas (1), quotaDetails (full), statistics (full). Every new module type is added here, so the user can see it; its arrangement comes later. |
+| `overview` | wide | composer (full), attention (1), drafts (1), recent (1), active (1), pinned (1), projectless (1), projects (2), timeline (1), workspaces (2), quotas (1), quotaDetails (full), statistics (full). Every new module type is added here, so the user can see it; its arrangement comes later. |
 
 Official ids never start with `custom-`. Custom ids always do. A future official
 home cannot collide with a home a user already created.
@@ -116,6 +116,8 @@ home cannot collide with a home a user already created.
 | `attention` | `AttentionModule`: sessions waiting for the user (see "Session modules") | 1 |
 | `drafts` | `DraftsModule`: the user's drafts (see "Session modules") | 1 |
 | `recent` | `RecentSessionsModule`: the last touched sessions (see "Session modules") | 1 |
+| `active` | `ActiveSessionsModule`: the sessions with a live process (see "Session modules") | 1 |
+| `pinned` | `PinnedSessionsModule`: the pinned sessions (see "Session modules") | 1 |
 | `timeline` | `TimelinePanel` for all projects, 600px box (see below) | 1 |
 | `quotas` | `QuotasModule`: the usage quotas, compact (see "Quota modules") | 1 |
 | `quotaDetails` | `QuotaDetailsModule`: the usage quotas, detailed (see "Quota modules") | full |
@@ -162,6 +164,13 @@ home cannot collide with a home a user already created.
   Independent of the composer's "Drafts" menu, which lists the same drafts.
   No title link (no page lists the drafts). No load: every draft lives in the
   store (IndexedDB of the browser). Empty: the module renders nothing.
+- `active`: the sessions with a live process, as the rail lists them
+  (`isRailActiveSession`, shared with the rail: an idle session whose only
+  activity is a cron is left out). No load: the startup load
+  (`loadStickySessions`) puts them in the store. Empty: the module renders
+  nothing.
+- `pinned`: the pinned sessions of every project. No load: the startup load
+  puts them in the store. Empty: the module renders nothing.
 - `projectless`: the sessions of the projectless project, all of them, in the
   sidebar's order, without the project column, at most 30. Past 30: "View all
   projectless sessions", which leads to that project's sessions list, as the

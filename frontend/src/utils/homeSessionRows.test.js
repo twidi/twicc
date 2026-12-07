@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { attentionSessions, needsAttention, recentSessions, RECENT_SESSIONS_LIMIT } from './homeSessionRows.js'
+import { activeSessions, attentionSessions, needsAttention, pinnedSessions, recentSessions, RECENT_SESSIONS_LIMIT } from './homeSessionRows.js'
 
 const LONG_AGO = 1_000_000
 
@@ -53,4 +53,29 @@ test('attention sessions: kept in the given order', () => {
     const sessions = [unread({ id: 'a' }), quiet, unread({ id: 'b' }), { id: 'w', mtime: 1 }]
     const processStates = { w: { state: 'user_turn', pending_requests: [{ id: 'r' }] } }
     assert.deepEqual(attentionSessions(sessions, processStates).map(session => session.id), ['a', 'b', 'w'])
+})
+
+test('active sessions: a live process, as the rail lists them, kept in the given order', () => {
+    const cron = { state: 'user_turn', active_crons: [{ id: 'c', recurring: true }] }
+    const sessions = [
+        { id: 'idle-cron', mtime: 1 },
+        { id: 'working', mtime: 2 },
+        { id: 'none', mtime: 3 },
+        { id: 'dead', mtime: 4 },
+        { id: 'hidden', mtime: 5, hidden: true },
+        { id: 'waiting', mtime: 6 },
+    ]
+    const processStates = {
+        'idle-cron': cron,
+        working: { state: 'assistant_turn' },
+        dead: { state: 'dead' },
+        hidden: { state: 'assistant_turn' },
+        waiting: { ...cron, pending_requests: [{ id: 'r' }] },
+    }
+    assert.deepEqual(activeSessions(sessions, processStates).map(session => session.id), ['working', 'waiting'])
+})
+
+test('pinned sessions: kept in the given order', () => {
+    const sessions = [{ id: 'a', pinned: true }, { id: 'b' }, { id: 'c', pinned: true }]
+    assert.deepEqual(pinnedSessions(sessions).map(session => session.id), ['a', 'c'])
 })

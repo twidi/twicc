@@ -10,6 +10,22 @@ export function isRailSessionProcess(processState, session) {
 }
 
 /**
+ * Whether the rail lists a session: a real, live and visible process, except an
+ * idle one (user turn) whose only visible indicator would be the cron clock.
+ *
+ * @param {?object} processState
+ * @param {?object} session - the stored session (may be missing).
+ * @param {string} sessionId
+ * @param {?string} currentSessionId - the open session: its unread content does not count.
+ */
+export function isRailActiveSession(processState, session, sessionId, currentSessionId = null) {
+    if (!isRailSessionProcess(processState, session)) return false
+    if (processState.state !== PROCESS_STATE.USER_TURN || activeCronCount(processState) === 0) return true
+    const hasUnread = isSessionUnread(session, processState) && sessionId !== currentSessionId
+    return hasUnread || (processState.pending_requests?.length || 0) > 0 || userTurnBackgroundShellCount(processState) > 0
+}
+
+/**
  * Global rail rows, independent of project filters and sidebar mode.
  * Metadata stays authoritative; a process snapshot supplies only the fallback.
  * Use the All Projects comparator and its stable session collection order.
@@ -23,7 +39,7 @@ export function selectRailActiveSessions(processStates, sessions, currentSession
     for (const sessionId of sessionIds) {
         const processState = processStates[sessionId]
         const storedSession = sessions[sessionId]
-        if (!isRailSessionProcess(processState, storedSession)) continue
+        if (!isRailActiveSession(processState, storedSession, sessionId, currentSessionId)) continue
         const session = storedSession || {
             id: sessionId,
             title: processState.session_title || sessionId,
@@ -35,9 +51,6 @@ export function selectRailActiveSessions(processStates, sessions, currentSession
         const pendingRequest = (processState.pending_requests?.length || 0) > 0
         const userTurnBackgroundShells = userTurnBackgroundShellCount(processState)
         const hasActiveCrons = activeCronCount(processState) > 0
-        // Exclude only entries whose visible indicator would be the cron clock.
-        if (processState.state === PROCESS_STATE.USER_TURN && hasActiveCrons
-            && !hasUnread && !pendingRequest && !userTurnBackgroundShells) continue
         rows.push({
             session, processState, unread, hasUnread, pendingRequest,
             indicatorKind: hasUnread ? 'unread' : pendingRequest ? 'pending' : 'process',

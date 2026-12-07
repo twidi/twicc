@@ -42,6 +42,8 @@ export const OFFICIAL_HOMES = [
             { key: 'attention', type: 'attention', span: 1 },
             { key: 'drafts', type: 'drafts', span: 1 },
             { key: 'recent', type: 'recent', span: 1 },
+            { key: 'active', type: 'active', span: 1 },
+            { key: 'pinned', type: 'pinned', span: 1 },
             { key: 'projectless', type: 'projectless', span: 1 },
             { key: 'projects', type: 'projects', span: 2 },
             { key: 'timeline', type: 'timeline', span: 1 },
