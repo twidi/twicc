@@ -99,10 +99,9 @@ const props = defineProps({
         default: null
     },
     // The list outside the sidebar (a home module): it shows the sessions the
-    // store holds, it loads no next page, and its rows only open their session.
-    // No multi-selection, no drag (to the chat or in the tree), no drop on a
-    // row, no actions menu (its rename and share dialogs belong to the
-    // session view).
+    // store holds and loads no next page. Its rows open their session and keep
+    // their actions menu (its dialogs live in App.vue). No multi-selection, no
+    // drag (to the chat or in the tree), no drop on a row, no tree detach.
     embedded: {
         type: Boolean,
         default: false
@@ -1098,7 +1097,6 @@ defineExpose({
                     :session="session"
                     :link-source="!embedded"
                     :selection-enabled="!embedded"
-                    :show-menu="!embedded"
                     :sidebar-drop="embedded ? null : sidebarDrop"
                     :active="session.id === sessionId"
                     :highlighted="index === highlightedIndex"

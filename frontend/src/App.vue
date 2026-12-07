@@ -4,7 +4,7 @@ import { localUiMessage, resolveUiMessage } from './i18n/uiMessages.js'
 
 const { t } = useI18n()
 
-import { ref, onMounted, onBeforeUnmount, watch, computed, defineAsyncComponent } from 'vue'
+import { ref, onMounted, onBeforeUnmount, watch, computed, defineAsyncComponent, provide } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Notivue, Notification, lightTheme, slateTheme } from 'notivue'
 import { useWebSocket, sendWsMessage, versionMismatchDetected } from './composables/useWebSocket'
@@ -43,6 +43,8 @@ import ProjectEditDialog from './components/project/ProjectEditDialog.vue'
 import ProjectlessSessionTrustDialog from './components/project/ProjectlessSessionTrustDialog.vue'
 import WorktreeDialog from './components/project/WorktreeDialog.vue'
 import ShareManagerDialog from './components/share/ShareManagerDialog.vue'
+import ShareDialogsHost from './components/share/ShareDialogsHost.vue'
+import SessionRenameDialog from './components/session/detail/SessionRenameDialog.vue'
 import PeersManagerDialog from './components/peer/PeersManagerDialog.vue'
 import PeerInboxDialog from './components/peer/PeerInboxDialog.vue'
 import PeerMessageReviewDialog from './components/peer/PeerMessageReviewDialog.vue'
@@ -659,6 +661,24 @@ const androidShare = ref(null)
 // them from anywhere — home, a project, or a session. Driven by window events,
 // matching the existing dialog-event pattern.
 const globalProjectEditRef = ref(null)
+// The app's one rename dialog: the session menus (sidebar and home lists) and the
+// session header open it through `inject('openRenameDialog')`, from any page.
+const renameDialogRef = ref(null)
+const sessionToRename = ref(null)
+
+/**
+ * Open the rename dialog for a session.
+ * @param {Object} session - The session object to rename
+ * @param {Object} [options] - Options passed to the dialog's open method
+ * @param {boolean} [options.showHint] - Show contextual hint (for needs-title flow)
+ */
+function openRenameDialog(session, options = {}) {
+    sessionToRename.value = session
+    renameDialogRef.value?.open({ ...options, session })
+}
+
+provide('openRenameDialog', openRenameDialog)
+
 const SessionMoveDialog = defineAsyncComponent(() => import('./components/session/SessionMoveDialog.vue'))
 function reconcileMoveProject(sessionId, projectId) {
     const row = dataStore.getSession(sessionId)
@@ -1007,6 +1027,10 @@ const toastTheme = computed(() => {
     <WorktreeDialog ref="worktreeDialogRef" @resolved="handleWorktreeResolved" />
     <!-- Shared-links manager (command palette: "Manage shared links"). -->
     <ShareManagerDialog :open="showShareManager" @close="showShareManager = false" />
+    <!-- Share dialogs of the session menus, the command palette and the artifacts. -->
+    <ShareDialogsHost />
+    <!-- Rename dialog of the session menus and the session header (inject). -->
+    <SessionRenameDialog ref="renameDialogRef" :session="sessionToRename" />
     <!-- Peer messaging: manager, inbox, read-and-route dialog and the
          owner-written composer. -->
     <PeersManagerDialog :open="showPeersManager" :focus-peer-id="peersManagerFocusId" @close="showPeersManager = false" />

@@ -1,9 +1,10 @@
 <script setup>
 // HomeSessionListModule.vue - Base of the home modules that list sessions
-// ("Recent sessions", "Needs your attention"). The list is the sidebar's own
-// `SessionList` for "All projects", with the sidebar's settings (compact rows,
-// tree, provider icons, projectless sessions in "All projects"), embedded (see
-// its prop: no next page, rows that only open their session). A module only
+// ("Recent sessions", "Needs your attention", "Drafts"). The list is the
+// sidebar's own `SessionList` for "All projects", with the sidebar's settings
+// (compact rows, tree, provider icons, projectless sessions in "All projects"),
+// embedded (see its prop: no next page, no selection or drag; the rows keep
+// their actions menu). A module only
 // says which sessions it keeps (`sessionFilter`, see utils/homeSessionRows.js).
 //
 // A click opens the session. Without sessions, `emptyText` shows; without

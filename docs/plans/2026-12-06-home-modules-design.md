@@ -133,9 +133,9 @@ home cannot collide with a home a user already created.
   (`utils/homeSessionRows.js`): given the sidebar's natural block, in its
   order, it returns the sessions to keep.
 - `SessionList` `embedded` mode: no next page (the module decides what it
-  loads), and the rows only open their session: no actions menu (its rename
-  and share dialogs belong to the session view), no multi-selection, no drag
-  and drop, no tree detach. A click opens the session.
+  loads); no multi-selection, no drag and drop, no tree detach. A click opens
+  the session. The rows keep the sidebar's actions menu: its dialogs (rename,
+  share, move, trust) are mounted once in `App.vue`, for every page.
 - The list sits in a card with the composer module's look (`--block-card-bg`,
   `--block-card-border`), under the module title. The separator lines stop
   where the rows' content does (project icon, state icon), and the first one

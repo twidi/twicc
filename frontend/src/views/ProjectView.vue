@@ -9,10 +9,8 @@ import { useElementHover, useMediaQuery } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { useDataStore, ALL_PROJECTS_ID } from '../stores/data'
 import { useSettingsStore } from '../stores/settings'
-import { useSharesStore } from '../stores/shares'
 import { usePeersStore } from '../stores/peers'
 import { useTextToSpeechStore } from '../stores/textToSpeech'
-import { useHelpStore } from '../stores/help'
 import { useWorkspacesStore } from '../stores/workspaces'
 import { MOBILE_BREAKPOINT, PROJECTLESS_PROJECT_ID, SESSION_TIME_FORMAT } from '../constants'
 import { isProjectlessProjectId } from '../utils/projectless.js'
@@ -49,13 +47,9 @@ import ProjectMark from '../components/project/ProjectMark.vue'
 import ProjectSelectorRow from '../components/project/ProjectSelectorRow.vue'
 import WorktreeSelectorRows from '../components/project/WorktreeSelectorRows.vue'
 import ProjectDetailPanel from '../components/project/ProjectDetailPanel.vue'
-import SessionRenameDialog from '../components/session/detail/SessionRenameDialog.vue'
 import ProjectEditDialog from '../components/project/ProjectEditDialog.vue'
 import ProjectMissingDirectoryDialog from '../components/project/ProjectMissingDirectoryDialog.vue'
 import WorkspaceManageDialog from '../components/workspace/WorkspaceManageDialog.vue'
-import ShareDialog from '../components/share/ShareDialog.vue'
-import ShareTargetDialog from '../components/share/ShareTargetDialog.vue'
-import { getSessionGrantsForBookmark } from '../artifact-broker/host'
 import BulkArchiveConfirmDialog from '../components/sidebar/BulkArchiveConfirmDialog.vue'
 import { getUsageRingColor, formatBurnChip, formatExtraUsageAmount, formatResetTime } from '../utils/usage'
 import { flatProjectGroups } from '../utils/projectTree'
@@ -78,11 +72,9 @@ const navigateRailScope = createRailScopeNavigation(router)
 const store = useDataStore()
 const homeDirectory = useHomeDirectory()
 const settingsStore = useSettingsStore()
-const sharesStore = useSharesStore()
 const peersStore = usePeersStore()
 const tts = useTextToSpeechStore()
 const peerSystemConfigured = usePeerSystemConfigured()
-const helpStore = useHelpStore()
 const { registerCommands, unregisterCommands, openPalette } = useCommandRegistry()
 
 // Persistent-frame host. hostMounted must be true BEFORE any child mounts
@@ -483,82 +475,6 @@ async function refreshUsage() {
 onBeforeUnmount(() => {
     if (_usageRefreshTimer) clearTimeout(_usageRefreshTimer)
 })
-
-// ═══════════════════════════════════════════════════════════════════════════
-// Shared Rename Dialog (single instance for both sidebar and session header)
-// ═══════════════════════════════════════════════════════════════════════════
-
-const renameDialogRef = ref(null)
-const sessionToRename = ref(null)
-
-/**
- * Open the rename dialog for a session.
- * Provided to child components via provide/inject.
- * @param {Object} session - The session object to rename
- * @param {Object} [options] - Options passed to the dialog's open method
- * @param {boolean} [options.showHint] - Show contextual hint (for needs-title flow)
- */
-function openRenameDialog(session, options = {}) {
-    sessionToRename.value = session
-    renameDialogRef.value?.open({ ...options, session })
-}
-
-provide('openRenameDialog', openRenameDialog)
-
-// Share entry points driven by the twicc:open-share-dialog window event — the
-// sidebar session menu, the "Share Session…" command, and every artifact entry
-// point (browser-view header, bookmark-list row, FilePane bookmark button). The
-// session header and the bookmark-edit dialog own their own instances for their
-// currently-open target; everything else routes here so there's one mount, not
-// one per row. Detail shape: { sessionId } for a session, or
-// { bookmarkId, allowedHosts, title } for an artifact.
-//
-// The target's existing links decide which surface opens: none yet → the create
-// ShareDialog directly; at least one (any status) → ShareTargetDialog, the
-// per-target manager (list + a "Create new share" button). Both read the same
-// target refs below.
-const shareDialogOpen = ref(false)
-const shareTargetOpen = ref(false)
-const shareDialogKind = ref('session')
-const shareDialogSessionId = ref(null)
-const shareDialogBookmarkId = ref(null)
-const shareDialogAllowedHosts = ref({})
-const shareDialogSessionGrants = ref({})
-const shareDialogTitle = ref('')
-function openShareDialog(e) {
-    const d = e?.detail || {}
-    let hasShares = false
-    if (d.bookmarkId != null) {
-        shareDialogKind.value = 'artifact'
-        shareDialogBookmarkId.value = d.bookmarkId
-        shareDialogAllowedHosts.value = d.allowedHosts || {}
-        // Session-only broker grants of the (currently/last) open artifact,
-        // resolved from the broker host registry — the create dialog offers to
-        // promote them so viewers aren't left with an empty allowlist.
-        shareDialogSessionGrants.value = getSessionGrantsForBookmark(d.bookmarkId)
-        shareDialogTitle.value = d.title || ''
-        hasShares = sharesStore.forBookmark(d.bookmarkId).length > 0
-    } else if (d.sessionId) {
-        shareDialogKind.value = 'session'
-        shareDialogSessionId.value = d.sessionId
-        shareDialogSessionGrants.value = {}
-        shareDialogTitle.value = store.getSession(d.sessionId)?.title || d.title || ''
-        hasShares = sharesStore.forSession(d.sessionId).length > 0
-    } else {
-        return
-    }
-    if (hasShares) shareTargetOpen.value = true
-    else shareDialogOpen.value = true
-    // First time someone reaches sharing, surface the help page on top of the
-    // dialog that just opened (with the dismiss switch). Every share button
-    // funnels through here, so this is the single trigger. maybeAutoShow no-ops
-    // once seen or if another help is already open.
-    helpStore.maybeAutoShow('sharing', {
-        platform: settingsStore._isTouchDevice ? 'mobile' : 'desktop',
-        os: settingsStore.os,
-        enabledProviders: settingsStore.enabledProviders,
-    })
-}
 
 // Pending drop data: set when files/text are dropped on a session list item.
 // SessionView watches this and forwards to SessionItemsList once mounted.
@@ -1563,7 +1479,6 @@ onMounted(() => {
     window.addEventListener('twicc:open-new-workspace-dialog', openNewWorkspaceDialog)
     window.addEventListener('twicc:open-manage-workspaces-dialog', openManageWorkspacesDialog)
     window.addEventListener('twicc:open-edit-workspace-dialog', openEditWorkspaceDialog)
-    window.addEventListener('twicc:open-share-dialog', openShareDialog)
     // Alt+Shift+B sidebar toggle shortcut (dispatched by App.vue)
     window.addEventListener('twicc:toggle-sidebar', handleToggleSidebarShortcut)
     window.addEventListener('twicc:open-sidebar', handleOpenSidebar)
@@ -1588,7 +1503,6 @@ onBeforeUnmount(() => {
     window.removeEventListener('twicc:open-new-workspace-dialog', openNewWorkspaceDialog)
     window.removeEventListener('twicc:open-manage-workspaces-dialog', openManageWorkspacesDialog)
     window.removeEventListener('twicc:open-edit-workspace-dialog', openEditWorkspaceDialog)
-    window.removeEventListener('twicc:open-share-dialog', openShareDialog)
     window.removeEventListener('twicc:toggle-sidebar', handleToggleSidebarShortcut)
     window.removeEventListener('twicc:open-sidebar', handleOpenSidebar)
 })
@@ -2516,12 +2430,6 @@ function openPeerInbox() {
          overflow, which a sticky/translated box inside the sidebar was not. -->
     <label for="sidebar-toggle-state" class="sidebar-backdrop glass-veil"></label>
 
-    <!-- Shared rename dialog (single instance for sidebar + session header) -->
-    <SessionRenameDialog
-        ref="renameDialogRef"
-        :session="sessionToRename"
-    />
-
     <!-- Create project dialog (opened from the command palette) -->
     <ProjectEditDialog ref="createProjectDialogRef" @saved="handleProjectCreated" />
 
@@ -2537,26 +2445,6 @@ function openPeerInbox() {
 
     <!-- Workspace management dialog -->
     <WorkspaceManageDialog ref="manageWorkspacesDialogRef" />
-
-    <!-- Global share surfaces (sidebar menu + command palette + artifact entry
-         points), driven by the twicc:open-share-dialog event. The create
-         ShareDialog opens for a target with no links yet; ShareTargetDialog (the
-         per-target manager) opens when the target already has links. -->
-    <ShareDialog v-if="shareDialogKind === 'session' && shareDialogSessionId"
-                 :open="shareDialogOpen" kind="session"
-                 :session-id="shareDialogSessionId" :default-title="shareDialogTitle"
-                 @close="shareDialogOpen = false" />
-    <ShareDialog v-if="shareDialogKind === 'artifact' && shareDialogBookmarkId != null"
-                 :open="shareDialogOpen" kind="artifact"
-                 :bookmark-id="shareDialogBookmarkId" :allowed-hosts="shareDialogAllowedHosts"
-                 :session-grants="shareDialogSessionGrants"
-                 :default-title="shareDialogTitle" @close="shareDialogOpen = false" />
-    <ShareTargetDialog v-if="shareDialogKind === 'artifact' ? shareDialogBookmarkId != null : !!shareDialogSessionId"
-                       :open="shareTargetOpen" :kind="shareDialogKind"
-                       :session-id="shareDialogSessionId" :bookmark-id="shareDialogBookmarkId"
-                       :allowed-hosts="shareDialogAllowedHosts" :session-grants="shareDialogSessionGrants"
-                       :default-title="shareDialogTitle"
-                       @close="shareTargetOpen = false" />
 
     <!-- Bulk archive confirmation dialog -->
     <BulkArchiveConfirmDialog
