@@ -41,6 +41,7 @@ from typing import BinaryIO
 import orjson
 from asgiref.sync import sync_to_async
 
+from twicc import backend_stop
 from twicc.core.enums import Provider
 from twicc.core.models import ProjectlessFolder
 from twicc.core.services import temporary_folders
@@ -810,12 +811,16 @@ def schedule_run_ended(run_id: str, *, shutdown: bool = False) -> None:
 
     Sync, never awaits; call it on the event loop. The single entry point of
     the run-end hooks. ``shutdown`` (a backend stop or a provider hot-disable)
-    only marks the entry ended: the next run end or startup decides. A run
-    with no entry still starts a task when a retryable entry is listed.
+    only marks the entry ended: the next run end or startup decides. So does
+    any run end once a backend stop is requested: the stop can kill a
+    provider process before TwiCC sets its ``kill_reason="shutdown"``, and
+    a decision started during the stop could not be cancelled while its
+    deletion runs. A run with no entry still starts a task when a retryable
+    entry is listed.
     """
     global _rerun_requested
     entry = temporary_folders.mark_ended(run_id)
-    if shutdown or _closed:
+    if shutdown or _closed or backend_stop.backend_stop_requested():
         return
     if entry is None:
         if temporary_folders.get_by_run(run_id) is not None:

@@ -22,6 +22,7 @@ import pytest
 from tests import test_projectless_creation as creation
 from tests.test_ephemeral_lifecycle import Agent, Manager
 from tests.test_projectless_creation import SESSION_ID, make_folder, payload, run
+from twicc import backend_stop
 from twicc.agent import ephemeral as ephemeral_runs
 from twicc.agent.states import AgentState
 from twicc.core.models import ProjectlessFolder
@@ -340,6 +341,72 @@ def test_start_skips_projection_in_a_temporary_folder(monkeypatch, listed):
         projected.assert_not_awaited()
     else:
         projected.assert_awaited_once()
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_restore_skips_a_missing_temporary_folder(monkeypatch, listed):
+    """A send's restore never re-creates nor projects a listed folder (it may be under deletion)."""
+    if listed:
+        folder = list_existing()
+        os.remove(os.path.join(folder, "notes.txt"))
+    else:
+        folder = make_folder()
+    os.rmdir(folder)
+    projected = AsyncMock()
+    monkeypatch.setattr(folders, "ensure_folder_projected", projected)
+
+    run(lambda: Manager()._restore_session_folder(PROJECTLESS_PROJECT_ID, folder))
+
+    if listed:
+        assert not os.path.exists(folder)
+        projected.assert_not_awaited()
+    else:
+        assert os.path.isdir(folder)
+        projected.assert_awaited_once()
+
+
+def test_backend_stop_defers_the_decision_of_a_dead_agent():
+    """A backend stop can kill the provider before TwiCC sets ``kill_reason="shutdown"``."""
+    folder = list_existing(run_id="draft")
+    agent_manager = Manager()
+    agent_manager.notify_session_bound = AsyncMock()
+    agent_manager._ensure_timeout_monitor_running = Mock()
+    agent_manager._broadcast_info = AsyncMock()
+    set_pending_session_attributes("draft", ephemeral=True)
+
+    async def scenario():
+        with patch("channels.layers.get_channel_layer", return_value=Mock(group_send=AsyncMock())):
+            sid = await agent_manager._start_agent(
+                "draft", "p", folder, "prompt", False, settings=AgentSettings(), ephemeral=True,
+            )
+            backend_stop.mark_backend_stop_requested()
+            await agent_manager.kill_agent(sid, reason="manual")
+        assert not agent_manager._agents
+        assert not cleanup._tasks
+        await cleanup.drain()
+
+    run(scenario)
+
+    assert temporary_folders.get_by_run("draft").live is False
+    assert os.path.isdir(folder)
+    ephemeral_runs.clear()
+
+
+def test_failed_creation_during_a_backend_stop_starts_no_decision(manager):
+    manager.create_session.side_effect = RuntimeError("boom")
+
+    async def scenario():
+        backend_stop.mark_backend_stop_requested()
+        result = await create_session_from_payload(ephemeral_payload(), allow_ephemeral=True)
+        assert not cleanup._tasks
+        return result
+
+    result = run(scenario)
+
+    assert error_of(result) == ("session", "manager_busy")
+    folder = manager.create_session.await_args.args[2]
+    assert temporary_folders.get_by_run(SESSION_ID).live is False
+    assert os.path.isdir(folder)
 
 
 class FailingAgent(Agent):

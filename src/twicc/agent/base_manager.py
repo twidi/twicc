@@ -2413,7 +2413,9 @@ class BaseAgentManager:
 
         Never awaits: safe under the manager lock and inside the DEAD callback.
         The folder decision runs in its own task. A run that owns no temporary
-        folder costs a dict read. A backend stop only marks the folder ended.
+        folder costs a dict read. During a backend stop (a ``shutdown`` kill
+        reason, or a stop requested before the reason is set), the folder is
+        only marked ended: :func:`schedule_run_ended` starts no decision.
         """
         if not getattr(agent, "ephemeral", False):
             return
