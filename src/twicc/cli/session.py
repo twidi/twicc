@@ -2,7 +2,7 @@
 
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, NoReturn
 
 import orjson
 
@@ -645,14 +645,7 @@ def wait_reply(session_id: str, *, from_line: int | None = None, since: str | No
 
     django.setup()
 
-    from twicc.cli._wait_reply import (
-        AWAITING,
-        BACKEND_GONE,
-        REPLIED,
-        WAIT_FAILED,
-        default_wait_cursors,
-        wait_for_reply_or_degrade,
-    )
+    from twicc.cli._wait_reply import default_wait_cursors, wait_for_reply_or_degrade
 
     # Every argument check before the lookup, so a bad flag is named as a bad
     # flag rather than being pre-empted by a session that does not exist.
@@ -674,9 +667,14 @@ def wait_reply(session_id: str, *, from_line: int | None = None, since: str | No
     if session is not None:
         # The reply is the session's content.
         _refuse_unavailable(session)
-    if not lookup.indexed:
-        if not lookup.live:
+    if not lookup.indexed and not lookup.live:
+        # Maybe an agent-created ephemeral run: no session row, a result kept
+        # by the backend. Its wait ignores the cursor and receipt options.
+        if not _is_ephemeral_run(session_id):
             emit_error(f"Error: session '{session_id}' not found.", code=1)
+        reply = wait_for_reply_or_degrade(session_id, timeout=timeout, want_text=want_text, ephemeral=True)
+        _emit_wait_reply(session_id, reply)
+    if not lookup.indexed:
         cursor = from_line if from_line is not None else 0
     elif instant is not None:
         cursor = _cursor_at(session, instant)
@@ -693,6 +691,13 @@ def wait_reply(session_id: str, *, from_line: int | None = None, since: str | No
         **({"wait_token": wait_token} if wait_token is not None else {}),
         **({"after_turn_id": after_turn_id} if after_turn_id is not None else {}),
     )
+    _emit_wait_reply(session_id, reply)
+
+
+def _emit_wait_reply(session_id: str, reply: dict) -> NoReturn:
+    """Print the result of ``session <ID> wait-reply`` and exit with its code."""
+    from twicc.cli._wait_reply import AWAITING, BACKEND_GONE, REPLIED, WAIT_FAILED
+
     emit_json({"session_id": session_id, "reply": reply})
 
     # Unlike `--wait-reply`, nothing was sent that must not be reported as a
@@ -706,6 +711,23 @@ def wait_reply(session_id: str, *, from_line: int | None = None, since: str | No
     if outcome == WAIT_FAILED:
         raise typer.Exit(1)
     raise typer.Exit(5)  # timeout, ended, provider_error: no answer came
+
+
+def _is_ephemeral_run(session_id: str) -> bool:
+    """Whether the backend keeps an agent-created ephemeral run under this id.
+
+    Asked only for an id with no session: the normal path costs nothing. Not
+    asked with no live backend, so that no request file waits for the next
+    boot. A failed request reads as "no such run".
+    """
+    from twicc.cli._twicc_info import resolve_live_twicc
+    from twicc.cli._wait_reply import fetch_ephemeral_states
+
+    if resolve_live_twicc() is None:
+        return False
+    states = fetch_ephemeral_states([session_id], max_wait=0, want_text=False)
+    entry = (states or {}).get(session_id)
+    return isinstance(entry, dict) and entry.get("state") in ("live", "ended")
 
 
 class WaitSessionLookup(NamedTuple):

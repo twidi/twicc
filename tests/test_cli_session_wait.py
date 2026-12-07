@@ -242,11 +242,20 @@ def test_bad_arguments_are_refused(session, capsysbinary, kwargs, message):
     assert message in capsysbinary.readouterr().err.decode()
 
 
-def test_an_unknown_session_is_refused(db, capsysbinary):
+def test_an_unknown_session_is_refused(db, capsysbinary, monkeypatch):
+    # An id with no session is asked to the backend once: it may be an agent-created ephemeral run.
+    asked = []
+
+    def fetch(session_ids, *, max_wait, want_text):
+        asked.append(list(session_ids))
+        return {sid: {"state": "unknown"} for sid in session_ids}
+
+    monkeypatch.setattr("twicc.cli._wait_reply.fetch_ephemeral_states", fetch)
     with pytest.raises(typer.Exit) as exc:
         cli_session.wait_reply("nope", timeout=1.0)
 
     assert exc.value.exit_code == 1
+    assert asked == [["nope"]]
 
 
 # ---------------------------------------------------------------------------

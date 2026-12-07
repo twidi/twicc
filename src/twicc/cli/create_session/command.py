@@ -191,6 +191,23 @@ def create_session_cmd(
             "Codex) and question_widget=False."
         ),
     ),
+    ephemeral: bool = typer.Option(
+        False,
+        "--ephemeral",
+        help=(
+            "Start an ephemeral run: no transcript, no session row. Requires a "
+            "non-interactive permission mode. Cannot be combined with --hidden, "
+            "--mute-on-user-turn, --tree-detached, --title, --annotation or "
+            "--annotations-file. A permission request is approved only when the "
+            "approval-timeout setting would approve it, else denied; questions "
+            "are declined. With the default rules, in an untrusted folder the "
+            "run cannot write files or run commands. The result is kept 1 hour "
+            "in the backend memory; read it with --wait-reply or `session <id> "
+            "wait-reply`. With --projectless (or the projectless value from a "
+            "session that is not projectless), the run gets a new folder that "
+            "TwiCC deletes when the run ends."
+        ),
+    ),
     mute_on_user_turn: bool = typer.Option(
         False,
         "--mute-on-user-turn",
@@ -387,6 +404,30 @@ def create_session_cmd(
     if wait_timeout is None:
         wait_timeout = DEFAULT_WAIT_TIMEOUT_SECONDS
 
+    # An agent-created ephemeral run has no session row: these options have no
+    # meaning for it. Same code as the server (design 2026-12-06
+    # projectless-ephemeral §4.4).
+    if ephemeral:
+        option_errors = [
+            ValidationError(flag, "ephemeral_option_unsupported", f"--ephemeral cannot be combined with {flag}.")
+            for flag, given in (
+                ("--hidden", hidden), ("--mute-on-user-turn", mute_on_user_turn),
+                ("--tree-detached", tree_detached), ("--title", title is not None),
+                ("--annotation", bool(annotation)), ("--annotations-file", annotations_file is not None),
+            ) if given
+        ]
+        if option_errors:
+            emit_validation_errors(option_errors)
+            raise typer.Exit(1)
+        # Before the project checks, as on the server: the answer does not
+        # depend on the project.
+        if worktree_branch is not None or worktree_path is not None:
+            emit_validation_errors([ValidationError(
+                "--worktree-branch", "ephemeral_worktree_unsupported",
+                "--ephemeral cannot be combined with --worktree-branch or --worktree-path.",
+            )])
+            raise typer.Exit(1)
+
     if projectless:
         conflicting = [flag for flag, given in (
             ("--project", project is not None), ("--worktree-branch", worktree_branch is not None),
@@ -411,7 +452,8 @@ def create_session_cmd(
         current = resolve_current_session()
     except Exception:
         current = None
-    spawned_by_session_id = current.id if current is not None else None
+    # An ephemeral run records no spawner; it still runs in the caller's folder.
+    spawned_by_session_id = current.id if current is not None and not ephemeral else None
     caller_folder = (
         current.projectless_folder
         if current is not None and is_projectless(current.project_id) else None
@@ -530,6 +572,16 @@ def create_session_cmd(
             )],
         )
         raise typer.Exit(1)
+    if ephemeral and target is None and not resolved_project.exists:
+        # An ephemeral creation never registers a project. Same code as the server.
+        emit_validation_errors(
+            [ValidationError(
+                "--project", "ephemeral_project_unregistered",
+                f"--project: {resolved_project.directory!r} is not a registered project. "
+                f"An ephemeral session never registers one.",
+            )],
+        )
+        raise typer.Exit(1)
 
     errors: list[ValidationError] = []
     annotations, annotation_errors = parse_annotations(annotation or [], annotations_file)
@@ -544,7 +596,8 @@ def create_session_cmd(
     # in an interactive state nobody can see. Only error when the user
     # explicitly contradicts that with --question-widget — the validator
     # below catches that case once the effective bundle is built.
-    if hidden and settings.question_widget is not True:
+    # --ephemeral follows the same rule: nobody sees an agent-created run.
+    if (hidden or ephemeral) and settings.question_widget is not True:
         settings = settings._replace(question_widget=False)
 
     # Resolve effective settings (None → synced default, then consistency
@@ -558,7 +611,10 @@ def create_session_cmd(
         effective_settings = helpers_obj.enforce_agent_settings_consistency(
             effective_settings
         )
-        errors.extend(validate_hidden_constraints(provider, effective_settings, hidden=hidden))
+        errors.extend(validate_hidden_constraints(
+            provider, effective_settings, hidden=hidden or ephemeral,
+            flag="--ephemeral" if ephemeral else "--hidden",
+        ))
 
     sources, attach_errors = attach_sources.resolve(attach or [], hint=INLINE_TOO_LARGE_HINT)
     errors.extend(attach_errors)
@@ -615,6 +671,8 @@ def create_session_cmd(
         "annotations": annotations,
         **settings._asdict(),
     }
+    if ephemeral:
+        payload["ephemeral"] = True
     # A projectless session runs in its session folder: no directory; the
     # folder to join, or none for a new folder (the server allocates it).
     if target is None:
@@ -654,6 +712,13 @@ def create_session_cmd(
         from twicc.cli._wait_reply import wait_for_reply_or_degrade
 
         final = build_final(outcome, request_uuid=sub.request_uuid, timeout=timeout)
+        if ephemeral:
+            # No transcript: no cursor, no wait token. The backend keeps the result.
+            final["reply"] = wait_for_reply_or_degrade(
+                final.get("session_id"), timeout=wait_timeout, want_text=not no_reply_text, ephemeral=True,
+            )
+            emit_json(final)
+            raise typer.Exit(0)
         final["reply"] = wait_for_reply_or_degrade(
             final.get("session_id"),
             since_line_num=0,

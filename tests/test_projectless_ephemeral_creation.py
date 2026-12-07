@@ -673,6 +673,18 @@ def test_agent_ephemeral_registered_directory_is_accepted(manager, tmp_path):
     assert manager.create_session.await_args.args[2] == directory
 
 
+def test_ephemeral_refusal_order_on_the_server(manager, tmp_path):
+    """The worktree refusal comes before the project checks: the CLI gives the same code (task 8)."""
+    directory = str(tmp_path / "unregistered")
+    os.makedirs(directory)
+
+    result = drop(agent_payload(project_id=path_to_project_id(directory), directory=directory,
+                                worktree_branch="b", worktree_path=str(tmp_path / "wt")))
+
+    assert error_of(result) == ("ephemeral", "ephemeral_worktree_unsupported")
+    manager.create_session.assert_not_awaited()
+
+
 @pytest.mark.parametrize("case", ["spawner", "hybrid", "worktree", "codex_goal"])
 def test_agent_ephemeral_kept_refusals(manager, case):
     extra, code = {

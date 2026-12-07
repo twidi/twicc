@@ -2121,3 +2121,218 @@ def test_compressed_wait_never_decodes_or_blocks_other_waiters(project, jsonl, m
     assert {sid: block['outcome'] for sid, block in result.items()} == {session.id: TIMEOUT, other.id: TIMEOUT}
     assert reads and max(reads) <= 18
     assert result[other.id]['waited_seconds'] <= .3 + TICK_SECONDS
+
+
+# ---------------------------------------------------------------------------
+# Agent-created ephemeral runs: no transcript, a kept result read with ``ephemeral:wait``
+# ---------------------------------------------------------------------------
+#
+# Design: docs/plans/2026-12-06-projectless-ephemeral-sessions-design.md §4.4.
+
+
+def fetched(states):
+    from twicc.cli._drop_request.polling import PollOutcome
+
+    return PollOutcome("fetched", {"status": "fetched", "results": states}, True)
+
+
+@pytest.fixture
+def ephemeral_server(monkeypatch, fast_loop):
+    """Answer each ``ephemeral:wait`` with ``server.script(payload)``.
+
+    A request whose answer says every id is still live holds the fake clock for
+    its ``max_wait``, as the backend does.
+    """
+    from twicc.cli._drop_request import transport
+
+    server = SimpleNamespace(requests=[], timeouts=[], cleanups=0, script=None)
+
+    class _Submission:
+        request_uuid = "req-ephemeral"
+
+        def __init__(self, payload):
+            self.payload = payload
+
+        def cleanup(self):
+            server.cleanups += 1
+
+    def submit(payload, *, kind):
+        assert kind == "ephemeral:wait"
+        server.requests.append(payload)
+        return _Submission(payload)
+
+    def wait(submission, timeout_seconds):
+        server.timeouts.append(timeout_seconds)
+        outcome = server.script(submission.payload)
+        results = (outcome.data or {}).get("results") or {}
+        if outcome.status == "fetched" and submission.payload["max_wait"] > 0 and all(
+            entry.get("state") == "live" for entry in results.values()
+        ):
+            fast_loop.sleep(submission.payload["max_wait"])
+        return outcome
+
+    monkeypatch.setattr(transport, "submit", submit)
+    monkeypatch.setattr(transport, "wait", wait)
+    return server
+
+
+def always_live(payload):
+    return fetched({session_id: {"state": "live"} for session_id in payload["session_ids"]})
+
+
+def test_wait_for_replies_with_only_ephemeral_ids(ephemeral_server):
+    ephemeral_server.script = lambda payload: fetched(
+        {"e1": {"state": "ended", "outcome": "replied", "text": "hi"}},
+    )
+
+    result = _wait_reply.wait_for_replies({}, ephemeral_ids=frozenset({"e1"}), timeout=10.0, want_text=True)
+
+    assert result == {"e1": {
+        "outcome": REPLIED, "line_num": None, "is_final": True, "since_line_num": None,
+        "waited_seconds": 0.0, "text": "hi",
+    }}
+    assert ephemeral_server.requests == [{"session_ids": ["e1"], "max_wait": 5.0, "want_text": True}]
+    assert ephemeral_server.timeouts == [15]
+
+
+@pytest.mark.parametrize("entry, expected", [
+    ({"state": "ended", "outcome": "ended", "text": ""}, {"outcome": ENDED, "is_final": None}),
+    ({"state": "ended", "outcome": "ended", "text": "partial"}, {"outcome": ENDED, "is_final": None, "text": "partial"}),
+    ({"state": "ended", "outcome": "provider_error", "text": "", "error": "quota"},
+     {"outcome": PROVIDER_ERROR, "is_final": None, "error": "quota"}),
+    ({"state": "unknown"}, {"outcome": ENDED, "is_final": None}),
+])
+def test_an_ephemeral_ending_has_the_reply_shape(ephemeral_server, entry, expected):
+    ephemeral_server.script = lambda payload: fetched({"e1": entry})
+
+    [block] = _wait_reply.wait_for_replies(
+        {}, ephemeral_ids=frozenset({"e1"}), timeout=10.0, want_text=True,
+    ).values()
+
+    assert block == {"line_num": None, "since_line_num": None, "waited_seconds": 0.0, **expected}
+
+
+def test_no_reply_text_drops_the_ephemeral_text(ephemeral_server):
+    ephemeral_server.script = lambda payload: fetched({"e1": {"state": "ended", "outcome": "replied"}})
+
+    block = _wait_reply.wait_for_reply("e1", timeout=10.0, want_text=False, ephemeral=True)
+
+    assert block["outcome"] == REPLIED
+    assert "text" not in block
+    assert ephemeral_server.requests[0]["want_text"] is False
+
+
+def test_ephemeral_only_wait_uses_the_slice(ephemeral_server):
+    ephemeral_server.script = always_live
+
+    block = _wait_reply.wait_for_reply("e1", timeout=12.0, want_text=True, ephemeral=True)
+
+    assert block["outcome"] == TIMEOUT
+    assert block["line_num"] is None
+    assert [request["max_wait"] for request in ephemeral_server.requests] == [5.0, 5.0, 2.0]
+    assert ephemeral_server.timeouts == [15, 15, 12]
+
+
+def test_mixed_wait_fetches_every_two_seconds(project, ephemeral_server):
+    session = make_session(project)
+    process(session, AgentState.ASSISTANT_TURN.value)
+    ephemeral_server.script = always_live
+
+    result = _wait_reply.wait_for_replies(
+        {session.id: 0}, ephemeral_ids=frozenset({"e1"}), timeout=5.0, want_text=True,
+    )
+
+    assert {sid: block["outcome"] for sid, block in result.items()} == {session.id: TIMEOUT, "e1": TIMEOUT}
+    assert [request["max_wait"] for request in ephemeral_server.requests] == [0, 0]
+    assert all(request["session_ids"] == ["e1"] for request in ephemeral_server.requests)
+
+
+@pytest.mark.parametrize("failure", ["failed", "rejected", "timeout", "backend_gone"])
+def test_ephemeral_fetch_failure_mid_wait(ephemeral_server, monkeypatch, failure):
+    from twicc.cli import _twicc_info
+    from twicc.cli._drop_request.polling import PollOutcome
+
+    gone = []
+    monkeypatch.setattr(
+        _twicc_info, "resolve_live_twicc",
+        lambda: None if gone else type("Info", (), {"pid": TWICC_PID})(),
+    )
+    answers = [fetched({"e1": {"state": "live"}})]
+
+    def script(payload):
+        if answers:
+            return answers.pop(0)
+        if failure == "backend_gone":
+            gone.append(True)
+            return PollOutcome(None, None, True)
+        return {
+            "failed": PollOutcome("failed", {"status": "failed", "error": "Unknown payload kind"}, True),
+            "rejected": PollOutcome("rejected", {"status": "rejected", "errors": []}, True),
+            "timeout": PollOutcome(None, None, True),
+        }[failure]
+
+    ephemeral_server.script = script
+
+    block = _wait_reply.wait_for_reply("e1", timeout=60.0, want_text=True, ephemeral=True)
+
+    if failure == "backend_gone":
+        assert block["outcome"] == BACKEND_GONE
+        assert "error" not in block
+    else:
+        assert block["outcome"] == WAIT_FAILED
+        assert block["error"] == "ephemeral:wait failed"
+    assert len(ephemeral_server.requests) == 2
+
+
+def test_every_fetch_cleans_up(ephemeral_server, monkeypatch):
+    from twicc.cli._drop_request import transport
+    from twicc.cli._drop_request.polling import PollOutcome
+
+    answers = [fetched({"e1": {"state": "live"}}), fetched({"e1": {"state": "live"}}),
+               PollOutcome("failed", {"status": "failed", "error": "boom"}, True)]
+    ephemeral_server.script = lambda payload: answers.pop(0)
+
+    _wait_reply.wait_for_reply("e1", timeout=60.0, want_text=True, ephemeral=True)
+
+    assert len(ephemeral_server.requests) == ephemeral_server.cleanups == 3
+
+    def broken_wait(submission, timeout_seconds):
+        raise RuntimeError("transport broke")
+
+    monkeypatch.setattr(transport, "wait", broken_wait)
+    with pytest.raises(RuntimeError):
+        _wait_reply.fetch_ephemeral_states(["e1"], max_wait=0, want_text=False)
+    assert ephemeral_server.cleanups == 4
+
+
+def test_sessions_wait_reply_first_with_an_ephemeral_id(project, ephemeral_server):
+    """``--first`` stops on an ephemeral answer like on any other one."""
+    session = make_session(project)
+    process(session, AgentState.ASSISTANT_TURN.value)
+    ephemeral_server.script = lambda payload: fetched({"e1": {"state": "ended", "outcome": "replied", "text": "a"}})
+
+    result = _wait_reply.wait_for_replies(
+        {session.id: 0}, ephemeral_ids=frozenset({"e1"}), timeout=30.0, want_text=True, first=True,
+    )
+
+    assert result["e1"]["outcome"] == REPLIED
+    assert result["e1"]["line_num"] is None
+    assert result[session.id]["outcome"] == "pending"
+    assert len(ephemeral_server.requests) == 1
+
+
+@pytest.mark.parametrize("entry", [{"state": "ended", "outcome": "ended"}, {"state": "unknown"}])
+def test_an_ephemeral_ending_with_no_answer_does_not_stop_a_first_wait(project, ephemeral_server, on_tick, entry):
+    session = make_session(project)
+    process(session, AgentState.ASSISTANT_TURN.value)
+    ephemeral_server.script = lambda payload: fetched({"e1": entry})
+    # The fetch comes after 2 s of waiting (100 ticks); the answer of the transcript waiter after it.
+    on_tick({150: lambda: assistant(session, 5, "here", "end_turn")})
+
+    result = _wait_reply.wait_for_replies(
+        {session.id: 0}, ephemeral_ids=frozenset({"e1"}), timeout=30.0, want_text=True, first=True,
+    )
+
+    assert result["e1"]["outcome"] == ENDED
+    assert result[session.id]["outcome"] == REPLIED
+    assert result[session.id]["text"] == "here"
