@@ -2376,14 +2376,17 @@ export const useDataStore = defineStore('data', {
          * Move a draft to another project. Its text, title and attachments stay
          * (keyed by the session id; staged uploads do not depend on the project);
          * its provider, agent settings, hybrid flag and layout are resolved again
-         * for the new project, as for a new draft.
+         * for the new project, as for a new draft. An ephemeral draft stays out of
+         * hybrid mode: the two modes exclude each other (`setDraftEphemeral`).
          * @param {string} sessionId
          * @param {string} projectId
          */
         moveDraftToProject(sessionId, projectId) {
             const session = this.sessions[sessionId]
             if (!session?.draft || session.project_id === projectId) return
-            Object.assign(session, { project_id: projectId, ...this._resolveDraftFields(projectId) })
+            const fields = this._resolveDraftFields(projectId)
+            if (session.ephemeral) fields.hybrid = false
+            Object.assign(session, { project_id: projectId, ...fields })
             this._saveDraftToIndexedDB(sessionId)
         },
 
