@@ -381,6 +381,8 @@ async def test_schedule_run_ended_never_awaits(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_run_without_entry_retries_failed_entries(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(cleanup, "_monotonic", lambda: now[0])
     folder = folder_path()
     listed(folder, "r1")
     with monkeypatch.context() as patch:
@@ -388,6 +390,7 @@ async def test_run_without_entry_retries_failed_entries(monkeypatch):
         await end_run("r1")
     assert listed_folders() == [folder]
     assert os.path.isdir(folder)
+    now[0] += cleanup.DECISION_RETRY_BACKOFF_SECONDS
 
     cleanup.schedule_run_ended("other")
     assert len(cleanup._tasks) == 1
@@ -775,11 +778,14 @@ async def test_remove_folder_tree_stops_at_another_device(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_failed_deletion_is_retried_at_a_later_run_end(monkeypatch, provider_home):
+    now = [1000.0]
+    monkeypatch.setattr(cleanup, "_monotonic", lambda: now[0])
     first = folder_path("aaaaaa")
     entry = listed(first, "r1")
-    temporary_folders.set_scanned_from(first, entry.listed_at - 100)
-    old = write_rollout(provider_home, [rollout_line(entry.listed_at - 60, "session_meta", {"cwd": "/elsewhere"})],
-                        mtime=entry.listed_at - 50)
+    temporary_folders.set_scanned_from(first, entry.listed_at - 200)
+    # Older than the first scan by more than the clock margin.
+    old = write_rollout(provider_home, [rollout_line(entry.listed_at - 100, "session_meta", {"cwd": "/elsewhere"})],
+                        mtime=entry.listed_at - 90)
     real_remove = cleanup.remove_folder_tree
     attempts = []
 
@@ -813,6 +819,7 @@ async def test_failed_deletion_is_retried_at_a_later_run_end(monkeypatch, provid
     # The scan start is taken before the Codex listing: nothing changed after it is missed.
     assert before_first_scan <= kept.scanned_from <= listed_at_times[0]
 
+    now[0] += cleanup.DECISION_RETRY_BACKOFF_SECONDS
     second = folder_path("bbbbbb")
     listed(second, "r2")
     await end_run("r2")
@@ -1146,3 +1153,200 @@ async def test_startup_pass_waits_for_the_initial_sync(monkeypatch):
     shutdown.set()
     await asyncio.wait_for(cleanup.temporary_folders_startup_pass(Registry(), shutdown), 10)
     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_rollout_mtime_within_the_clock_margin_counts(provider_home):
+    """A file system clock behind the backend clock: the mtime is before the listing."""
+    folder = folder_path()
+    entry = listed(folder)
+    write_rollout(provider_home, [rollout_line(entry.listed_at + 1, "turn_context", {"cwd": folder})],
+                  mtime=entry.listed_at - 1)
+
+    await end_run("r")
+
+    assert os.path.isdir(folder)
+    assert await row_exists(folder)
+
+
+@pytest.mark.asyncio
+async def test_failed_deletion_backs_off(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(cleanup, "_monotonic", lambda: now[0])
+    calls = {"used": 0, "listing": 0}
+    real_used = cleanup.folder_used
+    real_listing = cleanup.list_codex_candidates
+
+    def used(*args, **kwargs):
+        calls["used"] += 1
+        return real_used(*args, **kwargs)
+
+    def listing(*args, **kwargs):
+        calls["listing"] += 1
+        return real_listing(*args, **kwargs)
+
+    monkeypatch.setattr(cleanup, "folder_used", used)
+    monkeypatch.setattr(cleanup, "list_codex_candidates", listing)
+    monkeypatch.setattr(cleanup, "remove_folder_tree", lambda path: False)
+    folder = folder_path()
+    listed(folder)
+
+    await end_run("r")
+    assert calls == {"used": 1, "listing": 1}
+    (kept,) = temporary_folders.entries()
+    assert kept.retry_after == 1000.0 + cleanup.DECISION_RETRY_BACKOFF_SECONDS
+
+    for moment, run_id in ((1300.0, "o1"), (1599.0, "o2")):
+        now[0] = moment
+        cleanup.schedule_run_ended(run_id)
+        assert not cleanup._tasks
+    assert calls == {"used": 1, "listing": 1}
+
+    now[0] = 1600.0
+    await end_run("o3")
+    assert calls == {"used": 2, "listing": 2}
+    assert listed_folders() == [folder]
+
+    # The startup pass ignores the back-off.
+    write_previous(folder)
+    await cleanup.startup_pass()
+    assert calls == {"used": 3, "listing": 3}
+
+
+@pytest.mark.asyncio
+async def test_rerun_request_survives_a_failed_decision(monkeypatch):
+    gate = asyncio.Event()
+
+    async def failing_run_ended(run_id):
+        await gate.wait()
+        raise RuntimeError("decision failed")
+
+    monkeypatch.setattr(cleanup, "run_ended", failing_run_ended)
+    listed(folder_path("aaaaaa"), "r1")
+    cleanup.schedule_run_ended("r1")
+    second = folder_path("bbbbbb")
+    listed(second, "r2", ended=True)
+    cleanup.schedule_run_ended("other")
+    assert len(cleanup._tasks) == 1
+    assert cleanup._rerun_requested is True
+
+    gate.set()
+    await cleanup.drain()
+
+    assert not os.path.lexists(second)
+    assert cleanup._rerun_requested is False
+
+
+@pytest.mark.asyncio
+async def test_remove_folder_tree_unlinks_a_symlinked_folder(tmp_path):
+    folder = folder_path()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("x")
+    os.makedirs(projectless_root(), exist_ok=True)
+    os.symlink(outside, folder)
+    temporary_folders.list_folder(folder, run_id="r")
+
+    await end_run("r")
+
+    assert not os.path.lexists(folder)
+    assert (outside / "keep.txt").read_text() == "x"
+    assert temporary_folders.entries() == []
+
+
+def test_remove_folder_tree_skips_a_directory_replaced_during_the_walk(monkeypatch):
+    folder = folder_path()
+    os.makedirs(f"{folder}/sub")
+    Path(folder, "sub", "file").write_text("x")
+    Path(folder, "top").write_text("y")
+    real_open = os.open
+    swapped = []
+
+    def swapping_open(path, flags, *args, dir_fd=None, **kwargs):
+        if path == "sub" and dir_fd is not None and not swapped:
+            swapped.append(True)
+            os.rename("sub", "moved", src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            os.mkdir("sub", dir_fd=dir_fd)
+        return real_open(path, flags, *args, dir_fd=dir_fd, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", swapping_open)
+        assert cleanup.remove_folder_tree(folder) is False
+
+    assert swapped == [True]
+    assert Path(folder, "moved", "file").read_text() == "x"
+    assert os.path.isdir(f"{folder}/sub")
+    assert not os.path.lexists(f"{folder}/top")
+
+
+def test_remove_folder_tree_stops_at_the_depth_limit():
+    folder = folder_path()
+    # Deeper than the recursion limit: nothing may raise out of the walk.
+    os.makedirs(folder)
+    deepest = folder
+    for _ in range(1100):  # a loop: ``os.makedirs`` itself recurses per level
+        deepest = os.path.join(deepest, "d")
+        os.mkdir(deepest)
+    Path(deepest, "file").write_text("x")
+    try:
+        assert cleanup.remove_folder_tree(folder) is False
+        assert Path(deepest, "file").is_file()
+        assert os.path.isdir(os.path.join(folder, *(["d"] * cleanup._MAX_TREE_DEPTH)))
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_zst_rollout_is_read_and_its_decode_can_be_stopped(monkeypatch, provider_home):
+    import zstandard
+
+    folder = folder_path()
+    scanned_from = time.time()
+    rollout = provider_home.codex / "sessions" / "2026" / "12" / "07" / "rollout-2026-12-07T10-00-00-x.jsonl.zst"
+    rollout.parent.mkdir(parents=True)
+    rollout.write_bytes(zstandard.ZstdCompressor().compress(
+        rollout_line(scanned_from + 1, "session_meta", {"cwd": folder}) + b"\n"))
+    candidates = [(str(rollout), scanned_from + 5)]
+    assert scan(folder, scanned_from, candidates) is True
+
+    stop = threading.Event()
+    real_prepare = cleanup.prepare_rollout
+
+    def stopping(path, *, stop=None):
+        outer.set()  # cancel_all during the decode
+        return real_prepare(path, stop=stop)
+
+    outer = stop
+    monkeypatch.setattr(cleanup, "prepare_rollout", stopping)
+    assert cleanup.folder_used(folder, scanned_from, deadline=time.monotonic() + 30,
+                               codex_candidates=candidates, stop=stop) is None
+
+
+def test_codex_candidates_follow_directory_links(tmp_path, provider_home):
+    folder = folder_path()
+    sessions = provider_home.codex / "sessions"
+    sessions.mkdir()
+    elsewhere = tmp_path / "elsewhere-2026"
+    (elsewhere / "12" / "07").mkdir(parents=True)
+    rollout = elsewhere / "12" / "07" / "rollout-2026-12-07T10-00-00-x.jsonl"
+    rollout.write_bytes(rollout_line(time.time(), "session_meta", {"cwd": folder}) + b"\n")
+    os.symlink(elsewhere, sessions / "2026")
+    os.symlink(sessions, elsewhere / "loop")  # a cycle is walked once
+
+    candidates = cleanup.list_codex_candidates(0.0, deadline=time.monotonic() + 30, stop=threading.Event())
+
+    assert [Path(path).name for path, _mtime in candidates] == [rollout.name]
+    assert scan(folder, 0.0, candidates) is True
+
+
+def test_claude_directory_link_is_read_not_removed(tmp_path, provider_home):
+    folder = folder_path()
+    target = tmp_path / "claude-target"
+    write_transcript(target, [{"type": "summary"}])
+    projects = claude_projects(provider_home)
+    projects.mkdir(parents=True)
+    os.symlink(target, projects / exact_name(folder))
+
+    assert scan(folder) is True
+    cleanup.remove_provider_leftovers(folder, None)
+    assert (projects / exact_name(folder)).is_symlink()
+    assert len(list(target.iterdir())) == 1

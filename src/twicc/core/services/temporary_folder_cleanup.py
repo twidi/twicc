@@ -58,8 +58,14 @@ logger = logging.getLogger(__name__)
 DECISION_SCAN_SECONDS = 30.0
 # A decision that could not conclude in time is not retried at run ends before this delay.
 DECISION_RETRY_BACKOFF_SECONDS = 600.0
-# Margin for clock rounding on the Codex line timestamps.
+# Margin for clock skew on the Codex rollout times: the line timestamps, and the
+# file mtimes (a coarse kernel clock, or a network file system server clock).
 _TIMESTAMP_MARGIN_SECONDS = 60.0
+# Deepest directory level the deletion enters (one open fd per level): deeper
+# content stays and the folder is kept.
+_MAX_TREE_DEPTH = 128
+# Lines of a Claude Code transcript read between two checks of the scan bound.
+_LINES_PER_CHECK = 4096
 # Backward read size of a Codex rollout.
 _TAIL_CHUNK_SIZE = 64 * 1024
 # A leftover file larger than this is not read for a proof (leftovers are small).
@@ -83,6 +89,25 @@ _decision_lock = asyncio.Lock()
 # --- "used" check ------------------------------------------------------------------
 
 
+class _ScanStop:
+    """``is_set()`` is True once ``stop`` is set or the monotonic ``deadline`` passed.
+
+    Has the interface of ``threading.Event.is_set`` that ``prepare_rollout`` checks.
+    """
+
+    def __init__(self, stop: threading.Event, deadline: float) -> None:
+        self._stop = stop
+        self._deadline = deadline
+
+    def is_set(self) -> bool:
+        return self._stop.is_set() or _monotonic() > self._deadline
+
+
+def _check_scan(scan_stop: _ScanStop) -> None:
+    if scan_stop.is_set():
+        raise InterruptedError("Temporary folder scan stopped")
+
+
 def _claude_names(folder: str) -> tuple[str, str]:
     """Return the exact Claude Code folder name of ``folder`` and the prefix of the paths inside it."""
     exact = project_id_for_move(Provider.CLAUDE_CODE, folder)
@@ -90,19 +115,20 @@ def _claude_names(folder: str) -> tuple[str, str]:
     return exact, prefix
 
 
-def _claude_directories(folder: str) -> tuple[str, list[tuple[str, str]]]:
+def _claude_directories(folder: str, *, follow_links: bool) -> tuple[str, list[tuple[str, str]]]:
     """Return the exact name and the ``(name, path)`` of the Claude Code directories keyed on ``folder``.
 
     A directory matches when its name is the exact name or starts with the
-    prefix. Symbolic links are skipped. Raises ``OSError`` except when the
-    projects directory does not exist.
+    prefix. A link to a directory matches only with ``follow_links`` (the
+    "used" check reads through it; the removal never follows one). Raises
+    ``OSError`` except when the projects directory does not exist.
     """
     exact, prefix = _claude_names(folder)
     try:
         with os.scandir(claude_projects_dir()) as entries:
             matches = [
                 (entry.name, entry.path) for entry in entries
-                if (entry.name == exact or entry.name.startswith(prefix)) and entry.is_dir(follow_symlinks=False)
+                if (entry.name == exact or entry.name.startswith(prefix)) and entry.is_dir(follow_symlinks=follow_links)
             ]
     except FileNotFoundError:
         return exact, []
@@ -129,14 +155,17 @@ def _in_folder(value: object, folder: str) -> bool:
     return isinstance(value, str) and session_folder_of(value) == folder
 
 
-def _claude_transcript_in_folder(path: str, folder: str, needle: bytes) -> bool:
+def _claude_transcript_in_folder(path: str, folder: str, needle: bytes, scan_stop: _ScanStop) -> bool:
     """Return whether one line of a Claude Code transcript states a cwd in ``folder``.
 
     Any line counts: the top-level ``cwd``, or the ``relocatedCwd`` of a
-    ``relocated`` line, so a session that moved out still counts.
+    ``relocated`` line, so a session that moved out still counts. Raises
+    ``InterruptedError`` when the scan bound passes during the read.
     """
     with open(path, "rb") as file:
-        for line in file:
+        for number, line in enumerate(file, 1):
+            if number % _LINES_PER_CHECK == 0:
+                _check_scan(scan_stop)
             if needle not in line:
                 continue
             try:
@@ -196,12 +225,17 @@ def _read_chunk(file: BinaryIO, position: int, size: int) -> bytes:
     return file.read(size)
 
 
-def _lines_backward(file: BinaryIO) -> Iterator[bytes]:
-    """Yield the lines of ``file`` from the last one to the first, read in chunks from the end."""
+def _lines_backward(file: BinaryIO, scan_stop: _ScanStop | None = None) -> Iterator[bytes]:
+    """Yield the lines of ``file`` from the last one to the first, read in chunks from the end.
+
+    Checks ``scan_stop`` before each chunk (``InterruptedError``).
+    """
     position = file.seek(0, os.SEEK_END)
     # Pieces of the line being completed, latest piece first.
     pieces: list[bytes] = []
     while position > 0:
+        if scan_stop is not None:
+            _check_scan(scan_stop)
         size = min(_TAIL_CHUNK_SIZE, position)
         position -= size
         chunk = _read_chunk(file, position, size)
@@ -217,18 +251,27 @@ def _lines_backward(file: BinaryIO) -> Iterator[bytes]:
     yield b"".join(reversed(pieces))
 
 
-def _codex_rollout_in_folder(path: str, folder: str, needle: bytes, scanned_from: float) -> bool:
+def _codex_rollout_in_folder(
+    path: str, folder: str, needle: bytes, scanned_from: float, scan_stop: _ScanStop,
+) -> bool:
     """Return whether a Codex rollout states a cwd in ``folder``, in the lines written since ``scanned_from``.
 
     A plain rollout is read backward and the read stops at the first line
-    older than ``scanned_from`` (less a margin). A compressed one is read whole.
+    older than ``scanned_from`` (less a margin). A compressed one is read
+    whole. Raises ``InterruptedError`` when the scan bound passes.
     """
     if path.endswith(".zst"):
-        with prepare_rollout(Path(path)) as source, open(source.read_path, "rb") as file:
-            return any(_codex_line_in_folder(line, folder, needle) for line in file)
+        # ``prepare_rollout`` checks ``scan_stop`` during the decode.
+        with prepare_rollout(Path(path), stop=scan_stop) as source, open(source.read_path, "rb") as file:
+            for number, line in enumerate(file, 1):
+                if number % _LINES_PER_CHECK == 0:
+                    _check_scan(scan_stop)
+                if _codex_line_in_folder(line, folder, needle):
+                    return True
+            return False
     cutoff = scanned_from - _TIMESTAMP_MARGIN_SECONDS
     with open(path, "rb") as file:
-        for line in _lines_backward(file):
+        for line in _lines_backward(file, scan_stop):
             if _codex_line_in_folder(line, folder, needle):
                 return True
             moment = _leading_timestamp(line)
@@ -241,25 +284,32 @@ def list_codex_candidates(since: float, *, deadline: float, stop: threading.Even
     """Return ``(path, st_mtime)`` of the Codex rollouts changed since ``since``.
 
     One walk of every day directory of ``codex_sessions_dir()`` (Codex appends
-    to a rollout in the day directory of its creation). None when ``deadline``
-    (monotonic) passes, when ``stop`` is set (both checked between
-    directories), or when a directory cannot be read. A missing sessions
-    directory lists nothing.
+    to a rollout in the day directory of its creation). Links are followed,
+    each directory is walked once. The caller passes ``since`` with its clock
+    margin. None when ``deadline`` (monotonic) passes, when ``stop`` is set
+    (both checked between directories), or when a directory cannot be read.
+    A missing sessions directory lists nothing.
     """
     candidates: list[tuple[str, float]] = []
     pending = [str(codex_sessions_dir())]
+    visited: set[tuple[int, int]] = set()
     while pending:
         if stop.is_set() or _monotonic() > deadline:
             return None
         directory = pending.pop()
         try:
+            directory_stat = os.stat(directory)
+            identity = (directory_stat.st_dev, directory_stat.st_ino)
+            if identity in visited:
+                continue
+            visited.add(identity)
             with os.scandir(directory) as entries:
                 for entry in entries:
-                    if entry.is_dir(follow_symlinks=False):
+                    if entry.is_dir():
                         pending.append(entry.path)
                     elif is_rollout_path(Path(entry.name)):
                         try:
-                            mtime = entry.stat(follow_symlinks=False).st_mtime
+                            mtime = entry.stat().st_mtime
                         except FileNotFoundError:
                             continue
                         if mtime >= since:
@@ -291,40 +341,40 @@ def folder_used(
     than a file that vanished.
     """
     needle = orjson.dumps(os.path.basename(folder))[1:-1]
+    scan_stop = _ScanStop(stop, deadline)
 
-    def expired() -> bool:
-        return stop.is_set() or _monotonic() > deadline
-
-    if expired():
+    if scan_stop.is_set():
         return None
     try:
-        exact, directories = _claude_directories(folder)
+        exact, directories = _claude_directories(folder, follow_links=True)
         for name, directory in directories:
             for transcript in _transcripts(directory):
-                if expired():
+                if scan_stop.is_set():
                     return None
                 if name == exact:
                     return True
                 try:
-                    if _claude_transcript_in_folder(transcript, folder, needle):
+                    if _claude_transcript_in_folder(transcript, folder, needle, scan_stop):
                         return True
                 except FileNotFoundError:
                     continue
-    except OSError:
+    except OSError:  # InterruptedError (the scan bound) included
         logger.debug("Cannot read the Claude Code directories of %s", folder, exc_info=True)
         return None
 
+    # The same clock margin as the listing: a file system clock can lag.
+    oldest_mtime = scanned_from - _TIMESTAMP_MARGIN_SECONDS
     for path, mtime in codex_candidates:
-        if mtime < scanned_from:
+        if mtime < oldest_mtime:
             continue
-        if expired():
+        if scan_stop.is_set():
             return None
         try:
-            if _codex_rollout_in_folder(path, folder, needle, scanned_from):
+            if _codex_rollout_in_folder(path, folder, needle, scanned_from, scan_stop):
                 return True
         except FileNotFoundError:
             continue
-        except (RolloutSourceError, OSError):
+        except (RolloutSourceError, OSError):  # InterruptedError (the scan bound) included
             logger.debug("Cannot read the Codex rollout %s", path, exc_info=True)
             return None
     return False
@@ -349,10 +399,12 @@ def _remove_entry(remove: Callable[[], None], dir_fd: int, made_writable: list[b
         remove()
 
 
-def _clear_dir(dir_fd: int, device: int) -> bool:
+def _clear_dir(dir_fd: int, device: int, depth: int = 0) -> bool:
     """Remove everything in the open directory ``dir_fd``; True when it is empty.
 
-    Links are removed, never followed. A directory on another device is left
+    Links are removed, never followed. A directory on another device, one
+    replaced between its ``stat`` and its ``open``, or one deeper than
+    :data:`_MAX_TREE_DEPTH` (bounds the recursion and the open fds) is left
     in place. An error on one entry is logged and the walk goes on.
     """
     cleared = True
@@ -369,9 +421,18 @@ def _clear_dir(dir_fd: int, device: int) -> bool:
                 logger.debug("Not crossing into another file system: %s", name)
                 cleared = False
                 continue
+            if depth >= _MAX_TREE_DEPTH:
+                logger.warning("Not entering %s: deeper than %d levels", name, _MAX_TREE_DEPTH)
+                cleared = False
+                continue
             sub_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
             try:
-                sub_cleared = _clear_dir(sub_fd, device)
+                opened = os.fstat(sub_fd)
+                if (opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino):
+                    logger.debug("Not entering %s: replaced during the walk", name)
+                    cleared = False
+                    continue
+                sub_cleared = _clear_dir(sub_fd, device, depth + 1)
             finally:
                 os.close(sub_fd)
             if sub_cleared:
@@ -482,7 +543,7 @@ def remove_provider_leftovers(folder: str, run_id: str | None) -> None:
     from twicc.providers.claude_code import trust as claude_trust
 
     try:
-        exact, directories = _claude_directories(folder)
+        exact, directories = _claude_directories(folder, follow_links=False)
     except OSError:
         logger.warning("Cannot list the Claude Code directories of %s", folder, exc_info=True)
         exact, directories = _claude_names(folder)[0], []
@@ -584,8 +645,11 @@ async def _delete(entry: temporary_folders.TemporaryFolder, scan_started_at: flo
         logger.info("Temporary folder %s became normal during the scan: kept", folder)
         return
     if not await asyncio.to_thread(remove_folder_tree, folder):
-        # The next retry only reads what changed since this scan.
+        # The next retry only reads what changed since this scan, and not before
+        # the back-off: an undeletable folder does not walk the Codex sessions
+        # at every run end (the startup pass ignores the back-off).
         temporary_folders.set_scanned_from(folder, scan_started_at)
+        temporary_folders.set_retry_after(folder, _monotonic() + DECISION_RETRY_BACKOFF_SECONDS)
         logger.warning("Cannot delete the temporary folder %s: kept in the list, retried later", folder)
         return
     await asyncio.to_thread(remove_provider_leftovers, folder, entry.run_id)
@@ -647,7 +711,9 @@ async def _decide(entries: list[temporary_folders.TemporaryFolder]) -> None:
     deadline = _monotonic() + DECISION_SCAN_SECONDS
     scan_started_at = time.time()
     candidates = await asyncio.to_thread(
-        list_codex_candidates, min(entry.scanned_from for entry in remaining), deadline=deadline, stop=_stop_scans,
+        list_codex_candidates,
+        min(entry.scanned_from for entry in remaining) - _TIMESTAMP_MARGIN_SECONDS,
+        deadline=deadline, stop=_stop_scans,
     )
     for entry in remaining:
         try:
@@ -679,19 +745,24 @@ async def _decision_task(run_id: str) -> None:
     global _rerun_requested
     task = asyncio.current_task()
     try:
-        await run_ended(run_id)
+        try:
+            await run_ended(run_id)
+        except Exception:
+            logger.exception("Temporary folder decision failed after the end of run %s", run_id)
         while True:
             # The check and the removal from the tracked set happen with no
             # await between them: a run end either sees this task tracked
-            # (and requests a pass) or starts a new task.
+            # (and requests a pass) or starts a new task. A failed pass does
+            # not end the loop, so no request is lost.
             if not _rerun_requested:
                 _tasks.discard(task)
                 return
             _rerun_requested = False
-            async with _decision_lock:
-                await _retry_pass(None)
-    except Exception:
-        logger.exception("Temporary folder decision failed after the end of run %s", run_id)
+            try:
+                async with _decision_lock:
+                    await _retry_pass(None)
+            except Exception:
+                logger.exception("Temporary folder retry pass failed")
     finally:
         _tasks.discard(task)
 
