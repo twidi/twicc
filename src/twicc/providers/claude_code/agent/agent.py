@@ -60,6 +60,7 @@ from twicc.core.services import temporary_folders
 from twicc.core.ui_messages import ui_message, ui_message_text
 from twicc.core.services.attachments.manifest import build_manifest
 from twicc.core.services.attachments.types import AttachmentContent
+from twicc.ephemeral_marker import EPHEMERAL_RUN_ENV, EPHEMERAL_RUN_VALUE
 from twicc.pending_session_attributes import read_system_prompt_addendum
 from twicc.providers.claude_code.bin import resolve_bundled_binary
 from twicc.providers.claude_code.constants import FORCED_CLI_SETTINGS
@@ -1454,6 +1455,11 @@ class ClaudeCodeAgent(BaseAgent):
             # access. The run's shell inherits it, like the other variables.
             if temporary_folders.is_temporary(self.cwd):
                 env_option["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+            # Every ephemeral run, whatever its folder: the marker reaches every
+            # process the run starts, at any depth, and the TwiCC CLI refuses
+            # them (design 2026-12-06 §4.4).
+            if self.ephemeral:
+                env_option[EPHEMERAL_RUN_ENV] = EPHEMERAL_RUN_VALUE
             # Configured provider homes (CLAUDE_CONFIG_DIR & co): explicit even
             # though os.environ inheritance would carry them — the invariant
             # that a launched process never touches another home must not

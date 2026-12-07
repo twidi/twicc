@@ -31,6 +31,7 @@ from twicc.agent.work_dirs import resolve_and_create_work_dirs
 from twicc.context_injection import inject_context
 from twicc.core.enums import Provider
 from twicc.core.ui_messages import ui_message
+from twicc.ephemeral_marker import EPHEMERAL_RUN_ENV, EPHEMERAL_RUN_VALUE
 from twicc.logging_context import provider_log_context
 from twicc.pending_session_attributes import get_pending_session_attributes
 from twicc.providers.helpers import AgentSettings, get_provider_helpers
@@ -1163,7 +1164,16 @@ class CodexAgentManager(BaseAgentManager):
         # every model exposed to this agent and its native subagents.
         config = await make_codex_config(cwd=cwd, disable_async_questions=True, use_agent_launcher=True)
         if ephemeral:
-            config.config_overrides = (*config.config_overrides, "features.plugins=false")
+            # The marker of an ephemeral run (design 2026-12-06 §4.4): on the
+            # app-server process (so any process it starts inherits it), and set
+            # by the shell environment policy, which a user ``config.toml`` can
+            # narrow (``inherit = "none"``). The TwiCC CLI refuses its commands.
+            config.env = {**(config.env or {}), EPHEMERAL_RUN_ENV: EPHEMERAL_RUN_VALUE}
+            config.config_overrides = (
+                *config.config_overrides,
+                "features.plugins=false",
+                f'shell_environment_policy.set.{EPHEMERAL_RUN_ENV}="{EPHEMERAL_RUN_VALUE}"',
+            )
         codex = TwiccAsyncCodex(config=config)
         # Debug-only: persist the app-server's stderr (RUST_LOG tracing) per
         # session. Must be attached before the first RPC lazily spawns the

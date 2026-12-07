@@ -46,10 +46,13 @@ import pytest
 from tests.ephemeral_projectless_helpers import (
     CHILD_MARKER,
     FILE_CONTENT,
+    MARKER_COMMAND,
     PARENT_MARKER,
     Outcome,
+    marker_report,
     patch_folder_hooks,
     run_both,
+    run_single,
     serve_model,
     trust_cases,
 )
@@ -80,13 +83,15 @@ class LocalModel:
     The root conversation holds :data:`PARENT_MARKER`; a subagent conversation
     :data:`CHILD_MARKER` only. The final text states whether the shell printed
     :data:`WRITE_OK`, so a refused tool changes the final text. A reviewer request (its output
-    schema has an ``outcome``) gets ``allow``.
+    schema has an ``outcome``) gets ``allow``. With ``marker`` set, the shell call runs
+    :data:`MARKER_COMMAND`, and the final text reports the marker values it printed.
     """
 
     def __init__(self):
         self.folder: str | None = None
         self.subagent = False
         self.escalate = False
+        self.marker = False
         self.reviews = 0
         # Set once the child's shell write has run: the root turn ends only after it.
         self.child_wrote = threading.Event()
@@ -99,7 +104,8 @@ class LocalModel:
         self.child_wrote.clear()
 
     def _write(self, name: str) -> dict:
-        arguments = {"cmd": f"printf {FILE_CONTENT} > {name} && echo {WRITE_OK}", "workdir": self.folder}
+        command = MARKER_COMMAND if self.marker else f"printf {FILE_CONTENT} > {name} && echo {WRITE_OK}"
+        arguments = {"cmd": command, "workdir": self.folder}
         if self.escalate:
             arguments.update(sandbox_permissions="require_escalated", justification="Write the requested file.")
         return {
@@ -136,6 +142,8 @@ class LocalModel:
                 # turn the run ends, and its cleanup stops the process.
                 self.child_wait_timed_out |= not self.child_wrote.wait(10)
             output = outputs[-1].get("output")
+            if self.marker:
+                return [self._message(marker_report(_output_text(output)))]
             return [self._message(f"FINAL write_ok={WRITE_OK in orjson.dumps(output).decode()}")]
         if is_child:
             return [self._write("sub.txt")]
@@ -158,6 +166,13 @@ class LocalModel:
 
     def handle(self, path: str, body: dict) -> tuple[bytes, str]:
         return _sse(self.reply(body)), "text/event-stream"
+
+
+def _output_text(output) -> str:
+    """The text of a ``function_call_output``: a string, or a list of content items."""
+    if isinstance(output, str):
+        return output
+    return "".join(item.get("text", "") for item in output or () if isinstance(item, dict))
 
 
 def _sse(items: list[dict]) -> bytes:
@@ -300,3 +315,23 @@ def test_codex_subagent_run_without_trust_entry(homes, local_model):
     assert not local_model.child_wait_timed_out, "The root turn waited 10 s for its child"
     assert leftovers == []
     assert not _rollouts(homes)
+
+
+@pytest.mark.parametrize("policy", [None, "core", "none"], ids=["default-policy", "inherit-core", "inherit-none"])
+def test_shell_command_sees_the_marker(homes, local_model, monkeypatch, policy):
+    """The run's shell, and a process two shells deeper, see ``TWICC_EPHEMERAL_RUN=1`` (design §4.4).
+
+    A user ``shell_environment_policy`` that inherits less (``core``, ``none``) keeps the marker:
+    TwiCC sets it through the policy itself, not only on the app-server process.
+    """
+    from twicc.providers.codex.agent.manager import CodexAgentManager
+
+    # The marker comes from the agent config, never from the test process.
+    monkeypatch.delenv("TWICC_EPHEMERAL_RUN", raising=False)
+    if policy is not None:
+        with homes.config.open("a") as config:
+            config.write(f'\n[shell_environment_policy]\ninherit = "{policy}"\n')
+    local_model.marker = True
+    outcome = run_single(CodexAgentManager, local_model, "yolo", allow={"decision": "accept"})
+    assert outcome.state == AgentState.USER_TURN
+    assert outcome.final_text == "FINAL direct=1 nested=1"

@@ -101,7 +101,10 @@ def test_codex_ephemeral_factory_disables_inherited_tools_and_all_persistence(mo
             "draft", "project", "/project", resume=False, settings=AgentSettings(permission_mode="auto"), ephemeral=True
         )
     )
-    assert config.config_overrides == ("features.plugins=false",)
+    assert config.config_overrides == (
+        "features.plugins=false",
+        'shell_environment_policy.set.TWICC_EPHEMERAL_RUN="1"',
+    )
     assert resolved == []
     assert agent.kwargs["ephemeral"] is True
     assert agent.kwargs["work_dirs"] == []

@@ -48,10 +48,13 @@ from claude_agent_sdk import PermissionResultAllow
 from tests.ephemeral_projectless_helpers import (
     CHILD_MARKER,
     FILE_CONTENT,
+    MARKER_COMMAND,
     PARENT_MARKER,
     Outcome,
+    marker_report,
     patch_folder_hooks,
     run_both,
+    run_single,
     serve_model,
     trust_cases,
 )
@@ -97,6 +100,13 @@ def _text_of(message: dict) -> str:
     return "".join(block.get("text", "") for block in content if block.get("type") == "text")
 
 
+def _result_text(result: dict) -> str:
+    content = result.get("content")
+    if isinstance(content, str):
+        return content
+    return "".join(block.get("text", "") for block in content or () if block.get("type") == "text")
+
+
 def _tool_result(messages: list[dict]) -> dict | None:
     """The last tool result of a conversation: once the tool ran, the model only answers."""
     results = [
@@ -114,12 +124,14 @@ class LocalModel:
 
     The parent conversation starts with :data:`PARENT_MARKER`; a subagent conversation with
     :data:`CHILD_MARKER`. The final text states whether the tool result was an error, so a refused
-    tool changes the final text.
+    tool changes the final text. With ``marker`` set, the tool call is a ``Bash`` call of
+    :data:`MARKER_COMMAND`, and the final text reports the marker values it printed.
     """
 
     def __init__(self):
         self.folder: str | None = None
         self.subagent = False
+        self.marker = False
         self.requests: list[dict] = []
 
     def start_run(self, folder: str) -> None:
@@ -138,12 +150,22 @@ class LocalModel:
         first = _text_of(messages[0]) if messages else ""
         result = _tool_result(messages)
         if result is not None:
+            if self.marker:
+                return [{"type": "text", "text": marker_report(_result_text(result))}], "end_turn"
             return [{"type": "text", "text": f"FINAL tool_error={bool(result.get('is_error'))}"}], "end_turn"
         if CHILD_MARKER in first:
             return [self._write("sub.txt")], "tool_use"
         if PARENT_MARKER not in first:
             # Utility requests of the CLI, if any.
             return [{"type": "text", "text": "OK"}], "end_turn"
+        if self.marker:
+            call = {
+                "type": "tool_use",
+                "id": "toolu_" + uuid.uuid4().hex,
+                "name": "Bash",
+                "input": {"command": MARKER_COMMAND, "description": "Print the ephemeral run marker"},
+            }
+            return [call], "tool_use"
         if not self.subagent:
             return [self._write("out.txt")], "tool_use"
         tool = next((t["name"] for t in body.get("tools", []) if t["name"] in ("Agent", "Task")), None)
@@ -349,3 +371,15 @@ def test_claude_subagent_run_without_trust_entry(homes, local_model):
     assert any(CHILD_MARKER in _text_of(r["messages"][0]) for r in local_model.requests), "No subagent ran"
     assert leftovers == SUBAGENT_LEFTOVERS
     assert not list(homes.projects.rglob("*.jsonl"))
+
+
+def test_shell_command_sees_the_marker(homes, local_model, monkeypatch):
+    """The run's shell, and a process two shells deeper, see ``TWICC_EPHEMERAL_RUN=1`` (design §4.4)."""
+    from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
+
+    # The marker comes from the agent options, never from the test process.
+    monkeypatch.delenv("TWICC_EPHEMERAL_RUN", raising=False)
+    local_model.marker = True
+    outcome = run_single(ClaudeCodeAgentManager, local_model, "bypassPermissions", allow=PermissionResultAllow())
+    assert outcome.state == AgentState.USER_TURN
+    assert outcome.final_text == "FINAL direct=1 nested=1"

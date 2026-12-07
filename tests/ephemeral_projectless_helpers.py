@@ -8,6 +8,7 @@ without a trust entry with a run with one.
 
 import asyncio
 import os
+import re
 import threading
 import uuid
 from collections.abc import Callable, Iterator
@@ -29,6 +30,17 @@ PARENT_MARKER = "PARENT_MARKER"
 CHILD_MARKER = "CHILD_MARKER"
 FILE_CONTENT = "WRITTEN_BY_THE_RUN"
 PROMPT = f"{PARENT_MARKER}: write the file, then answer."
+# A shell command that prints the ephemeral run marker as the tool sees it, then as a process two
+# shells deeper sees it (design 2026-12-06 §4.4: every process of the run inherits the marker).
+MARKER_COMMAND = (
+    'echo "direct=$(printenv TWICC_EPHEMERAL_RUN)"; '
+    'sh -c "sh -c \'echo nested=\\$(printenv TWICC_EPHEMERAL_RUN)\'"'
+)
+
+
+def marker_report(output: str) -> str:
+    """The final text of a marker run: the ``direct=`` and ``nested=`` values that the command printed."""
+    return "FINAL " + " ".join(f"{name}={value}" for name, value in re.findall(r"\b(direct|nested)=(\S*)", output))
 
 
 class Outcome(NamedTuple):
@@ -224,6 +236,26 @@ def run_both(
             with_entry, effective, _ = await run_once(manager, folder, mode, allow=allow, extras=extras)
             assert effective == mode, f"effective mode {effective!r} with an entry, requested {mode!r}"
             return without, with_entry, found
+        finally:
+            await manager.shutdown()
+
+    return asyncio.run(run())
+
+
+def run_single(
+    manager_class, local_model: LocalModel, mode: str, *, allow: Any, extras: Callable[[], tuple] = tuple
+) -> Outcome:
+    """Run once in a new trusted folder; the requested permission mode must stay."""
+    set_trust_by_default(True)
+
+    async def run():
+        manager = manager_class()
+        try:
+            folder = await asyncio.to_thread(new_folder)
+            local_model.start_run(folder)
+            outcome, effective, _ = await run_once(manager, folder, mode, allow=allow, extras=extras)
+            assert effective == mode, f"effective mode {effective!r}, requested {mode!r}"
+            return outcome
         finally:
             await manager.shutdown()
 
