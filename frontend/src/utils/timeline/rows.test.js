@@ -8,7 +8,7 @@ import test from 'node:test'
 import { cssPixels, declarationsOf } from '../../../tests/helpers/cssDeclarations.js'
 
 import { formatDaySeparatorLabel } from '../date.js'
-import { ROW_HEIGHT_ESTIMATES, buildTimelineRows, estimateRowHeight, isEventRowKey, isNearEnd } from './rows.js'
+import { ROW_HEIGHT_ESTIMATES, buildTimelineRows, estimateRowHeight, isEventRowKey, isNearEnd, truncateTimelineRows } from './rows.js'
 
 const GLOBAL = { kind: 'global' }
 let nextId = 1
@@ -480,4 +480,40 @@ test('compaction events alone do not make a turn worth a rail (the turn Codex op
     // With a real event in it, the turn stays, and the compaction is on its rail.
     const withMessage = [events[0], turnEv('assistant_message.sent', 35), ...events.slice(1)]
     assert.equal(build(withMessage, { turnRail: true }).filter((row) => row.type === 'event').length, 5)
+})
+
+test('a short list keeps the rows down to the Nth event, day separators included, and never ends on a separator', () => {
+    const rows = build([
+        ev('2026-10-15T12:00:00.000000Z', 'a'), ev('2026-10-14T12:00:02.000000Z', 'b'), ev('2026-10-14T12:00:01.000000Z', 'c'),
+    ])
+    assert.deepEqual(shape(truncateTimelineRows(rows, 1)), ['day:2026-10-15', 'H:a'])
+    assert.deepEqual(shape(truncateTimelineRows(rows, 2)), ['day:2026-10-15', 'H:a', 'day:2026-10-14', 'H:b'])
+})
+
+test('a short list with enough room returns the rows themselves', () => {
+    const rows = build([ev('2026-10-14T12:00:02.000000Z', 'a'), ev('2026-10-14T12:00:01.000000Z', 'a')])
+    assert.equal(truncateTimelineRows(rows, 2), rows)
+    assert.equal(truncateTimelineRows(rows, 5), rows)
+    assert.deepEqual(truncateTimelineRows([], 3), [])
+})
+
+test('the cut closes the block of its last row and ends its author run, on a copy', () => {
+    const peer = { kind: 'peer.message_received', precision: 'exact', actor: 'external', via: 'peer', actor_name: 'Alice', project_id: '-p2' }
+    const rows = build([
+        ev('2026-10-14T12:00:03.000000Z', null, peer), ev('2026-10-14T12:00:02.000000Z', null, peer), ev('2026-10-14T12:00:01.000000Z', null, peer),
+    ])
+    assert.deepEqual(rows.slice(1).map((row) => [row.last, row.authorRun]), [[false, 'first'], [false, 'middle'], [true, 'last']])
+    assert.deepEqual(truncateTimelineRows(rows, 1).slice(1).map((row) => [row.last, row.authorRun]), [[true, 'single']])
+    assert.deepEqual(truncateTimelineRows(rows, 2).slice(1).map((row) => [row.last, row.authorRun]), [[false, 'first'], [true, 'last']])
+    assert.deepEqual(rows.slice(1).map((row) => [row.last, row.authorRun]), [[false, 'first'], [false, 'middle'], [true, 'last']], 'the input rows are unchanged')
+})
+
+test('the cut draws as dashed a turn line that goes on below it', () => {
+    const rows = build([turnEv('turn.ended', 40), turnEv('assistant_message.sent', 30), turnEv('user_message.sent', 20), turnEv('turn.started', 10)], { turnRail: true })
+    assert.deepEqual(railOf(truncateTimelineRows(rows, 2)), ['end:-/solid', 'inside:solid/dashed'])
+    const beforeStart = truncateTimelineRows(rows, 3)
+    assert.deepEqual(railOf(beforeStart), ['end:-/solid', 'inside:solid/solid', 'inside:solid/dashed'])
+    assert.equal(beforeStart.at(-1).rail.beforeStart, false)
+    assert.equal(rows[3].rail.beforeStart, true, 'the input row still leads to the start')
+    assert.equal(beforeStart.at(-1).rail.durationMs, 30000, 'the turn keeps its duration')
 })

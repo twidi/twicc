@@ -20,6 +20,9 @@ const { t, locale } = useI18n()
 // `filterable` false (the home's timeline module, which shows its own header): no band, no room under it, the
 // default filters whatever the page's stored ones, and no "Only this session" on the rows.
 //
+// `maxEvents` (the home's timeline module on one column): a short list of the newest events, never a next page.
+// Its last row holds the `end` slot (the host's link to the whole timeline).
+//
 // The data side lives in utils/timeline/ (pure, tested): which events the scope asks for, the fetch queue,
 // the grouping into rows and the wording of each row. This component wires them to the stores and the DOM.
 
@@ -33,7 +36,7 @@ import { getProviderHelpers } from '../../providers'
 import { bindTimelineEvents, bindSessionRehomed } from '../../utils/timeline/liveEvents'
 import { timeColumnSizer } from '../../utils/timeline/eventTime'
 import { VIEWS, queryKey, showsTurnRail, toQuery } from '../../utils/timeline/filters'
-import { buildTimelineRows, estimateRowHeight, isEventRowKey, isNearEnd } from '../../utils/timeline/rows'
+import { buildTimelineRows, estimateRowHeight, isEventRowKey, isNearEnd, truncateTimelineRows } from '../../utils/timeline/rows'
 import { createLabelsFor } from '../../utils/timeline/providerLabels'
 import { resolveTimelineScope } from '../../utils/timeline/scope'
 import { createScrollKeeper } from '../../utils/timeline/scrollKeeper'
@@ -59,6 +62,11 @@ const props = defineProps({
     filterable: {
         type: Boolean,
         default: true,
+    },
+    /** A short list: at most this many events, and no next page (see the top of the file). Null: the whole feed. */
+    maxEvents: {
+        type: Number,
+        default: null,
     },
 })
 
@@ -145,7 +153,7 @@ const context = computed(() => ({
     isSubagent: (id) => dataStore.getSession(id)?.type === 'subagent',
 }))
 
-const eventRows = computed(() => buildTimelineRows(state.events, {
+const allEventRows = computed(() => buildTimelineRows(state.events, {
     sessions: state.sessions,
     scope: { kind: scope.value.kind, projectId: scope.value.projectId },
     isSubagent: context.value.isSubagent,
@@ -154,6 +162,7 @@ const eventRows = computed(() => buildTimelineRows(state.events, {
     // What the server knows of the turns that start below the loaded rows (a turn the page cuts, a session with no boundary on it).
     turnsBelow: state.turnsBelow,
 }))
+const eventRows = computed(() => (props.maxEvents ? truncateTimelineRows(allEventRows.value, props.maxEvents) : allEventRows.value))
 
 /**
  * Which block of the page is visible: the list, or one of the states. "No match" (filters design section 3.5)
@@ -169,14 +178,17 @@ const view = computed(() => {
     return filterQueryKey.value !== UNFILTERED_QUERY_KEY ? 'no-match' : 'empty'
 })
 
-// The room kept under the band (see the top of the file), then the event rows or the
-// one state item. Every item is a constant per shape: the scroller sees the same objects while nothing changed.
+// The room kept under the band (see the top of the file), then the event rows (and the end row of a short list) or
+// the one state item. Every item is a constant per shape: the scroller sees the same objects while nothing changed.
 const TOP_ROW = Object.freeze({ key: 'timeline-top', type: 'top' })
+// The last row of a short list (`maxEvents`): the `end` slot.
+const END_ROW = Object.freeze({ key: 'timeline-end', type: 'end' })
 const STATE_ITEMS = Object.freeze(Object.fromEntries(['loading', 'empty', 'not-found', 'error', 'no-match']
     .map((name) => [name, Object.freeze({ key: 'timeline-state', type: 'state', state: name })])))
 const items = computed(() => [
     TOP_ROW,
     ...(view.value === 'list' ? eventRows.value : [STATE_ITEMS[view.value]]),
+    ...(view.value === 'list' && props.maxEvents ? [END_ROW] : []),
 ])
 
 /** The no-match message names the view when it is not `all`: some views can never match some filters. */
@@ -297,6 +309,7 @@ watch([items, scrollerRef], seedHeights, { flush: 'post' })
 let visibleEnd = 0
 
 function maybeLoadMore() {
+    if (props.maxEvents) return
     if (props.active && view.value === 'list' && isNearEnd(items.value.length, visibleEnd)) feed.loadMore()
 }
 
@@ -344,9 +357,16 @@ watch(() => state.events.length, async () => {
                         <TimelineFilterBand ref="filterBandRef" :page-id="projectId" :active="active" />
                     </StickyBand>
                 </template>
-                <template #default="{ item }">
+                <template #default="{ item, index }">
                     <div v-if="item.type === 'top'" class="timeline-top-room" aria-hidden="true"></div>
-                    <DaySeparator v-else-if="item.type === 'day'" :label="item.label" :day-key="item.dayKey" />
+                    <!-- The list's first row (right after the top room): a host can give its top gap to its own header. -->
+                    <DaySeparator
+                        v-else-if="item.type === 'day'"
+                        :class="{ 'timeline-day--first': index === 1 }"
+                        :label="item.label"
+                        :day-key="item.dayKey"
+                    />
+                    <div v-else-if="item.type === 'end'" class="timeline-end"><slot name="end" /></div>
                     <template v-else-if="item.type === 'state'">
                         <div v-if="item.state === 'loading'" class="timeline-state" role="status">
                             <wa-spinner></wa-spinner>

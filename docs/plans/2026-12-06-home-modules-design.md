@@ -99,7 +99,7 @@ home cannot collide with a home a user already created.
 | `projectless` | `ProjectlessHomeSection` | full |
 | `workspaces` | `WorkspaceList` | full |
 | `projects` | `ProjectList` | full |
-| `timeline` | `TimelinePanel` for all projects, 520px box | 1 |
+| `timeline` | `TimelinePanel` for all projects, 600px box (see below) | 1 |
 | `statistics` | `ContributionGraphs` for all projects | full |
 
 - Each type appears once per home in this version. The "Add a module" menu offers the missing types.
@@ -114,6 +114,12 @@ home cannot collide with a home a user already created.
 4. Optionally add it to an official home.
 
 `homeConfig.test.js` checks the catalog keys and the official homes.
+
+### Timeline module
+
+- On several columns: the list scrolls in a 600px box under the header. At its top or bottom end, the scroll goes on with the home (no `overscroll-behavior: contain`).
+- On one column (a phone), the box takes most of the screen and an endless list would never let the scroll reach the home. There, the box holds the newest 30 events only (`TimelinePanel` `maxEvents`, within the feed's first page of 50: about 3 heights of the box), and the list ends with a "View the whole timeline" link to the Timeline tab of all projects (the panel's `end` slot, the last row of the list). The grid gives its column count to the modules (`HOME_GRID_COLUMNS`).
+- The gap between the title and the list belongs to the header, outside the scroll box: the first day separator has no top margin.
 
 ### Composer module
 

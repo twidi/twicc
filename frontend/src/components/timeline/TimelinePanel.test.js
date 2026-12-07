@@ -188,9 +188,9 @@ const settle = async () => {
     await flush()
 }
 
-async function mount(t, f, projectId = '__all__', { active = true } = {}) {
+async function mount(t, f, projectId = '__all__', { active = true, ...extra } = {}) {
     const { renderer, root } = makeRenderer(600)
-    const props = Vue.reactive({ projectId, active })
+    const props = Vue.reactive({ projectId, active, ...extra })
     const app = renderer.createApp({ render: () => Vue.h(f.Panel, props) })
     app.mount(root)
     let mounted = true
@@ -972,4 +972,20 @@ test('source pins: live events, active prop and reconnect events are wired', () 
     assert.match(reconnect.slice(0, 500), /\} else \{[^}]*window\.dispatchEvent\(new CustomEvent\('twicc:ws-first-open'\)\)[^}]*\}\s*wasConnected = true/)
     const detail = readFileSync(new URL('../project/ProjectDetailPanel.vue', import.meta.url), 'utf8')
     assert.match(detail, /<TimelinePanel :project-id="projectId" :active="isActive && activeTab === 'timeline'" \/>/)
+})
+
+test('a short list (maxEvents) shows the newest events only and never asks for the next page', async (t) => {
+    const f = fixture({ fakeScroller: true, events: sixty(), hasMore: true })
+    const asked = { count: 0 }
+    const original = f.feed.loadMore
+    f.feed.loadMore = () => { asked.count += 1; original() }
+    const root = await mount(t, f, 'p1', { maxEvents: 5 })
+    assert.equal(rowIds(root).length, 5)
+    const [end] = byClass(root, 'timeline-end')
+    assert.ok(end, 'the list ends with the end row (the host\'s slot)')
+    f.scroller.log.range = { start: 0, end: 6 }
+    f.scroller.log.emit({ startIndex: 0, endIndex: 6, visibleStartIndex: 0, visibleEndIndex: 6 })
+    f.scroller.log.emitVisible()
+    await settle()
+    assert.equal(asked.count, 0)
 })

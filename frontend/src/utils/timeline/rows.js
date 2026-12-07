@@ -314,6 +314,33 @@ export function estimateRowHeight(row) {
 }
 
 /**
+ * The rows down to the `maxEvents`-th event row: a short list that ends on an event, never on a day separator.
+ * The rows are built on every loaded event first (the turns know their whole page), then cut: the last kept row
+ * is a copy that closes its block, ends its author run, and draws as dashed a turn line that goes on below the
+ * cut. Pure: the input and its rows are not changed.
+ *
+ * @param {Array<DayRow|EventRow>} rows - `buildTimelineRows`.
+ * @param {number} maxEvents
+ * @returns {Array<DayRow|EventRow>}
+ */
+export function truncateTimelineRows(rows, maxEvents) {
+    let seen = 0
+    const end = rows.findIndex((row) => row.type === 'event' && ++seen === maxEvents)
+    if (end === -1 || end === rows.length - 1) return rows
+    const kept = rows.slice(0, end + 1)
+    const row = kept[end]
+    const cut = { ...row }
+    if (row.inBlock) {
+        cut.last = true
+        if (row.authorRun === 'first') cut.authorRun = 'single'
+        else if (row.authorRun === 'middle') cut.authorRun = 'last'
+    }
+    if (row.rail?.down === 'solid') cut.rail = { ...row.rail, down: 'dashed', beforeStart: false }
+    kept[end] = cut
+    return kept
+}
+
+/**
  * Whether the list should ask for the next page: the visible range is within `threshold` rows of the end.
  *
  * @param {number} rowCount

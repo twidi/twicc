@@ -8,11 +8,12 @@
 // turns inert and is clipped, and the modules move by drag and drop:
 // immediate with a mouse, after a long press on touch screens. The handle also
 // moves its module with the keyboard.
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { columnCount, columnWidth, FULL_SPAN, layoutMasonry, moveEntry, pickDropIndex } from '../../homes/masonry.js'
 import { getHomeModuleType, homeModuleLabelKey } from '../../homes/moduleRegistry.js'
 import { startDragGesture } from '../../homes/dragGesture.js'
+import { HOME_GRID_COLUMNS } from '../../homes/gridColumns.js'
 
 const props = defineProps({
     /** Modules to show, in order: `{ key, type, span }`, known types only. */
@@ -79,6 +80,8 @@ onBeforeUnmount(() => {
 const animate = ref(false)
 const columns = computed(() => columnCount(gridWidth.value, GAP))
 const grid = computed(() => ({ columns: columns.value, columnWidth: columnWidth(gridWidth.value, columns.value, GAP), gap: GAP }))
+// For the modules: null until the grid has measured its width (columnCount gives 1 for a width of 0).
+provide(HOME_GRID_COLUMNS, computed(() => (gridWidth.value > 0 ? columns.value : null)))
 
 // --- Drag state ---------------------------------------------------------------
 const drag = reactive({

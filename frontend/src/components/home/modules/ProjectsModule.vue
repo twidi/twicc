@@ -138,14 +138,20 @@ function handleCreate() {
    the switch and the "new project" button in view). Below, the module keeps its natural height. The
    padding, taken back by the margin, keeps out of the scroll clip the tiles' focus ring and shadow and
    the tree's "Expand all / Collapse all" buttons (pulled to the edge by a negative margin of the same
-   size). Never a horizontal scroll: what still goes past the padding is clipped. */
+   size). Never a horizontal scroll: what still goes past the padding is clipped. At the top, the gap to
+   the title stays the header's own, outside the scroll box, so the scrolled tiles never touch the title:
+   the padding there only covers what overflows the top row: a tile's hover lift (homeTile.css) and the
+   tree's buttons (their negative block margin, HomeProjectTree), when the tree comes first. */
 .projects-module-body {
     --projects-module-bleed: var(--wa-space-xs);
+    --projects-module-bleed-top: var(--wa-space-2xs);
     max-height: 600px;
     overflow-x: hidden;
     overflow-y: auto;
     padding: var(--projects-module-bleed);
+    padding-top: var(--projects-module-bleed-top);
     margin: calc(-1 * var(--projects-module-bleed));
+    margin-top: calc(-1 * var(--projects-module-bleed-top));
 }
 
 .projects-tree--after-tiles {
