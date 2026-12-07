@@ -102,7 +102,8 @@ async def _stop_agent_created_run(session_id: str, *, force: bool) -> UpdateSess
     """
     provider, project_id = ephemeral_results.run_info(session_id)
     killed = False
-    if ephemeral_results.state(session_id) == "live":
+    live = ephemeral_results.state(session_id) == "live"
+    if live:
         from twicc.agent.registry import get_agent_manager_registry
 
         registry = get_agent_manager_registry()
@@ -113,5 +114,10 @@ async def _stop_agent_created_run(session_id: str, *, force: bool) -> UpdateSess
                 killed = await registry.kill_agent(run_id, reason="manual")
             if killed:
                 break
-    logger.info("[kill_session_process] ephemeral run=%s force=%s killed=%s", session_id, force, killed)
+    if live and not killed:
+        # The store says live but no manager holds the agent: the two disagree.
+        logger.warning("[kill_session_process] ephemeral run=%s is live but no agent was stopped (force=%s)",
+                       session_id, force)
+    else:
+        logger.info("[kill_session_process] ephemeral run=%s force=%s killed=%s", session_id, force, killed)
     return UpdateSessionResult(True, session_id, provider, project_id, None)

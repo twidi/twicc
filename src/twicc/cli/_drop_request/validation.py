@@ -154,12 +154,16 @@ class _HiddenMessageKeys(NamedTuple):
     question_widget: str
 
 
-_HIDDEN_MESSAGE_KEYS = _HiddenMessageKeys(
-    'backend.hidden.unsupported_provider', 'backend.hidden.permission_mode', 'backend.hidden.question_widget',
-)
-_EPHEMERAL_MESSAGE_KEYS = _HiddenMessageKeys(
-    'backend.ephemeral.unsupported_provider', 'backend.ephemeral.permission_mode', 'backend.ephemeral.question_widget',
-)
+# The option that brings the hidden-session rule -> the catalog keys of its messages.
+_HIDDEN_RULE_MESSAGE_KEYS: dict[str, _HiddenMessageKeys] = {
+    "--hidden": _HiddenMessageKeys(
+        'backend.hidden.unsupported_provider', 'backend.hidden.permission_mode', 'backend.hidden.question_widget',
+    ),
+    "--ephemeral": _HiddenMessageKeys(
+        'backend.ephemeral.unsupported_provider', 'backend.ephemeral.permission_mode',
+        'backend.ephemeral.question_widget',
+    ),
+}
 
 
 def validate_hidden_constraints(
@@ -192,11 +196,14 @@ def validate_hidden_constraints(
     ``flag`` names the option that brings the rule. An agent-created
     ephemeral session follows the same rule: with ``"--ephemeral"``, the
     messages name ``--ephemeral`` and use the ``backend.ephemeral.*`` keys.
-    The codes stay the same.
+    The codes stay the same. An unknown ``flag`` raises ``ValueError``.
     """
+    keys = _HIDDEN_RULE_MESSAGE_KEYS.get(flag)
+    if keys is None:
+        # A new flag needs its own translated messages: never reuse the ``--hidden`` ones.
+        raise ValueError(f"No hidden-rule messages for flag {flag!r}")
     if not hidden:
         return []
-    keys = _EPHEMERAL_MESSAGE_KEYS if flag == "--ephemeral" else _HIDDEN_MESSAGE_KEYS
     errors: list[ValidationError] = []
 
     # --- permission_mode whitelist -------------------------------

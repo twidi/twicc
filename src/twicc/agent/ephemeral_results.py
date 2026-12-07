@@ -20,6 +20,8 @@ import time
 from typing import Literal, NamedTuple
 
 RESULT_TTL_SECONDS = 3600.0
+# The message of a ``provider_error`` whose run gave no error text (CLI-facing).
+UNKNOWN_ERROR_MESSAGE = "The ephemeral run ended with an error."
 RESULT_LIMIT = 100
 # The longest wait of one ``ephemeral:wait`` request. The CLI waits longer with
 # successive requests, so that no request holds the backend for long.
@@ -57,7 +59,7 @@ def _outcome(status: str, text: str, error: str | None) -> EphemeralResult:
     if status == "done":
         return EphemeralResult("replied" if text else "ended", text, None)
     if status == "error":
-        return EphemeralResult("provider_error", text, error)
+        return EphemeralResult("provider_error", text, error or UNKNOWN_ERROR_MESSAGE)
     return EphemeralResult("ended", text, None)
 
 

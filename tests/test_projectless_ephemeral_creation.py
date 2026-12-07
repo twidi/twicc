@@ -792,3 +792,22 @@ def test_start_failure_forgets_the_result(monkeypatch):
     assert ephemeral_results.state(SESSION_ID) is None
     assert ephemeral_results.state("canonical") is None
     run(cleanup.drain)
+
+
+def test_start_that_outlives_its_result_entry_is_stopped(manager):
+    """A provider stop forgets the live entry while the start waits: the run must not stay unreachable."""
+    manager.kill_agent = AsyncMock(return_value=True)
+
+    def create(session_id, *args, **kwargs):
+        ephemeral_results.forget_provider(Provider.CODEX.value)
+        return "canonical-id"
+
+    manager.create_session.side_effect = create
+
+    result = drop(agent_payload())
+
+    assert error_of(result) == ("session", "agent_start_failed")
+    assert result.errors[0].message.ui_message["key"] == "backend.agent.ephemeralStartFailed"
+    manager.kill_agent.assert_awaited_once_with("canonical-id", reason="startup-failed")
+    assert ephemeral_results.state(SESSION_ID) is None
+    assert ephemeral_results.state("canonical-id") is None

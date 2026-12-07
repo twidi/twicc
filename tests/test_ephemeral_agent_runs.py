@@ -602,3 +602,69 @@ def test_process_stop_by_the_draft_id_reaches_the_canonical_agent(monkeypatch):
 
     assert status["status"] == "stopped"
     assert [call.args[0] for call in registry.kill_agent.await_args_list] == ["draft", "thread"]
+
+
+# --- review round 1 -------------------------------------------------------------------------
+
+
+def test_provider_error_always_has_a_message():
+    ephemeral_results.begin("d", provider="codex", project_id="p")
+    ephemeral_results.record("d", "error", "", None)
+
+    assert ephemeral_results.result("d") == ephemeral_results.EphemeralResult(
+        "provider_error", "", ephemeral_results.UNKNOWN_ERROR_MESSAGE,
+    )
+    assert ephemeral_results.UNKNOWN_ERROR_MESSAGE
+
+
+def test_agent_error_without_text_or_reason_gets_the_fallback_message():
+    async def scenario():
+        manager = make_manager()
+        ephemeral_results.begin("draft", provider="claude_code", project_id="p")
+        agent = Agent("draft", "p", "/tmp", AgentSettings(), ephemeral=True, agent_created=True)
+        agent.state = AgentState.DEAD
+        await manager._on_state_change(agent)
+
+    run(scenario)
+
+    assert ephemeral_results.result("draft").error == ephemeral_results.UNKNOWN_ERROR_MESSAGE
+
+
+def test_process_stop_warns_when_a_live_run_has_no_agent(monkeypatch):
+    logger = logging.getLogger("twicc.core.services.process_kill")
+    monkeypatch.setattr(logger, "disabled", False)
+    handler = _Records()
+    previous_level = logger.level
+    logger.setLevel(logging.DEBUG)
+    logger.addHandler(handler)
+    registry = SimpleNamespace(kill_agent=AsyncMock(return_value=False), hard_kill_agent=AsyncMock(return_value=False))
+    monkeypatch.setattr("twicc.agent.registry.get_agent_manager_registry", lambda: registry)
+    ephemeral_results.begin("run", provider="codex", project_id="project")
+    try:
+        status = run(lambda: execute_drop_payload({"session_id": "run"}, "process:stop"))
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(previous_level)
+
+    assert status["status"] == "stopped"
+    assert [record.levelno for record in handler.records] == [logging.WARNING]
+
+
+@pytest.mark.parametrize("flag,key", [("--hidden", "backend.hidden.permission_mode"),
+                                      ("--ephemeral", "backend.ephemeral.permission_mode")])
+def test_hidden_rule_messages_follow_the_flag(flag, key):
+    from twicc.cli._drop_request.validation import validate_hidden_constraints
+
+    errors = validate_hidden_constraints("claude_code", AgentSettings(permission_mode="default"), hidden=True, flag=flag)
+
+    assert [(error.code, error.message.ui_message["key"]) for error in errors] == [
+        ("hidden_requires_non_interactive", key),
+    ]
+    assert errors[0].message.startswith(f"{flag} requires")
+
+
+def test_hidden_rule_refuses_an_unknown_flag():
+    from twicc.cli._drop_request.validation import validate_hidden_constraints
+
+    with pytest.raises(ValueError, match="--other"):
+        validate_hidden_constraints("claude_code", AgentSettings(), hidden=True, flag="--other")

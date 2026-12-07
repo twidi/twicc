@@ -272,11 +272,10 @@ async def _create_session_from_payload(
     if ephemeral:
         conflict = None
         if agent_run and (option := _meaningless_ephemeral_option(payload)) is not None:
-            field, flag = option
             return SessionCreationResult(False, None, None, None, [SessionCreationError(
-                field, "ephemeral_option_unsupported",
-                ui_message_text(f"--ephemeral cannot be combined with {flag}.",
-                                'backend.sessions.ephemeral_option_unsupported', {"option": flag}),
+                option.field, "ephemeral_option_unsupported",
+                ui_message_text(f"--ephemeral cannot be combined with {option.flag}.",
+                                'backend.sessions.ephemeral_option_unsupported', {"option": option.flag}),
             )])
         if payload.get("hybrid"):
             conflict = ("ephemeral_hybrid_conflict", ui_message_text("Ephemeral sessions cannot use hybrid mode.", 'backend.sessions.ephemeral_hybrid_conflict'))
@@ -714,6 +713,14 @@ async def _create_session_from_payload(
         ])
 
     if agent_run:
+        if ephemeral_results.state(session_id) is None:
+            # The entry went away during the start (a provider stop forgets its live runs):
+            # the caller could neither wait on nor stop the run. Stop it and report a failure.
+            await manager.kill_agent(canonical_id, reason="startup-failed")
+            return SessionCreationResult(False, None, None, None, [SessionCreationError(
+                "session", "agent_start_failed",
+                ui_message_text("The ephemeral run could not start.", 'backend.agent.ephemeralStartFailed'),
+            )])
         ephemeral_results.bind(session_id, canonical_id)
     status_extra = {}
     if not ephemeral:
@@ -743,22 +750,27 @@ async def _create_session_from_payload(
     )
 
 
-# Options with no meaning for an agent-created ephemeral run (spec §4.4): payload key,
-# CLI flag, and whether the payload value sets the option (read as the service reads it).
-_MEANINGLESS_EPHEMERAL_OPTIONS: tuple[tuple[str, str, Callable[[object], bool]], ...] = (
-    ("hidden", "--hidden", bool),
-    ("mute_on_user_turn", "--mute-on-user-turn", lambda value: value is True),
-    ("tree_detached", "--tree-detached", lambda value: value is True),
-    ("title", "--title", lambda value: value is not None),
-    ("annotations", "--annotation", bool),
+class _EphemeralOption(NamedTuple):
+    """An option with no meaning for an agent-created ephemeral run (spec §4.4)."""
+    field: str  # payload key
+    flag: str  # CLI flag named in the refusal
+    is_set: Callable[[object], bool]  # whether the payload value sets it (read as the service reads it)
+
+
+_MEANINGLESS_EPHEMERAL_OPTIONS: tuple[_EphemeralOption, ...] = (
+    _EphemeralOption("hidden", "--hidden", bool),
+    _EphemeralOption("mute_on_user_turn", "--mute-on-user-turn", lambda value: value is True),
+    _EphemeralOption("tree_detached", "--tree-detached", lambda value: value is True),
+    _EphemeralOption("title", "--title", lambda value: value is not None),
+    _EphemeralOption("annotations", "--annotation", bool),
 )
 
 
-def _meaningless_ephemeral_option(payload: dict) -> tuple[str, str] | None:
-    """Return ``(field, flag)`` of the first option an agent-created ephemeral run cannot have."""
-    for field, flag, is_set in _MEANINGLESS_EPHEMERAL_OPTIONS:
-        if is_set(payload.get(field)):
-            return field, flag
+def _meaningless_ephemeral_option(payload: dict) -> _EphemeralOption | None:
+    """Return the first option an agent-created ephemeral run cannot have."""
+    for option in _MEANINGLESS_EPHEMERAL_OPTIONS:
+        if option.is_set(payload.get(option.field)):
+            return option
     return None
 
 
