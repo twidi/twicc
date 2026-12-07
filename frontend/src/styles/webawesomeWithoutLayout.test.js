@@ -3,12 +3,10 @@ import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parse } from '@vue/compiler-sfc'
-import postcss from 'postcss'
 
 // The app loads Web Awesome's CSS without utilities/layout.css (styles/webawesome-without-layout.css):
-// its `[class*='wa-…'] > *` rules made any class change restyle the element's whole subtree. The
-// only user of the layout classes, ActivityDashboard.vue, carries an exact copy of the rules it uses.
+// its `[class*='wa-…'] > *` rules made any class change restyle the element's whole subtree. No
+// component uses the layout classes, so none needs those rules.
 
 const SRC = fileURLToPath(new URL('..', import.meta.url))
 const WA = fileURLToPath(new URL('../../node_modules/@awesome.me/webawesome/dist/styles/', import.meta.url))
@@ -34,7 +32,7 @@ function sourceFiles(dir) {
     })
 }
 
-test('only ActivityDashboard uses layout classes, and only cluster / flank / stack (no variants)', () => {
+test('no component uses the layout classes', () => {
     const users = {}
     for (const path of sourceFiles(SRC)) {
         // Comments out (the plural "wa-split-panels" in two comments is prose, not a class).
@@ -45,42 +43,5 @@ test('only ActivityDashboard uses layout classes, and only cluster / flank / sta
             .filter(token => token !== 'wa-split-panel')
         if (tokens.length) users[relative(SRC, path)] = [...new Set(tokens)].sort()
     }
-    assert.deepEqual(users, { 'components/activity/ActivityDashboard.vue': ['wa-cluster', 'wa-flank', 'wa-stack', 'wa-stack-wrap'] })
-})
-
-test('ActivityDashboard copies the layout.css rules it needs, same layer, same order, same declarations', () => {
-    const declsOf = rule => rule.nodes.filter(n => n.type === 'decl').map(d => `${d.prop}: ${d.value}`)
-    const original = []
-    postcss.parse(read(join(WA, 'utilities/layout.css'))).walkRules(rule => {
-        if (rule.parent.type === 'atrule' && rule.parent.name === 'layer') original.push({ selector: rule.selector.replace(/\s+/g, ' '), decls: declsOf(rule) })
-    })
-    const { descriptor } = parse(read(join(SRC, 'components/activity/ActivityDashboard.vue')))
-    const global = descriptor.styles.find(style => !style.scoped)
-    const copy = []
-    postcss.parse(global.content).walkRules(rule => {
-        assert.equal(rule.parent.type === 'atrule' && rule.parent.name === 'layer' && rule.parent.params, 'wa-utilities')
-        copy.push({ selector: rule.selector.replace(/\s+/g, ' '), decls: declsOf(rule) })
-    })
-    const S = ".wa-cluster, .wa-flank, .wa-stack, .wa-stack-wrap"
-    const map = [
-        ["\\[class\\*='wa-cluster'\\], \\[class\\*='wa-flank'\\], \\[class\\*='wa-frame'\\], \\[class\\*='wa-grid'\\], \\[class\\*='wa-stack'\\], \\[class\\*='wa-split'\\] \\) > \\*$", `:is(${S}) > *`],
-        ["^:where\\( \\[class\\*='wa-cluster'\\]", `:where(${S})`],
-        ["^\\[class\\*='wa-cluster'\\]$", '.wa-cluster'],
-        ["^:where\\(\\[class\\*='wa-cluster'\\]\\)$", ':where(.wa-cluster)'],
-        ["^\\[class\\*='wa-flank'\\]$", '.wa-flank'],
-        ["^\\[class\\*='wa-flank'\\]:not\\(\\[class\\*='\\\\:end'\\]\\) > :first-child", '.wa-flank:not(.wa-flank\\:end) > :first-child'],
-        ["^\\[class\\*='wa-flank'\\]:not\\(\\[class\\*='\\\\:end'\\]\\) > :last-child", '.wa-flank:not(.wa-flank\\:end) > :last-child'],
-        ["^:where\\(\\[class\\*='wa-flank'\\]\\)$", ':where(.wa-flank)'],
-        ["^\\[class\\*='wa-stack'\\]$", ':is(.wa-stack, .wa-stack-wrap)'],
-        ["^:where\\(\\[class\\*='wa-stack'\\]\\)$", ':where(.wa-stack, .wa-stack-wrap)'],
-    ]
-    const expected = map.map(([pattern, selector]) => {
-        const source = original.find(rule => new RegExp(pattern).test(rule.selector))
-        assert.ok(source, pattern)
-        return { selector, decls: source.decls }
-    })
-    // The original order of these rules in layout.css is kept.
-    const order = map.map(([pattern]) => original.findIndex(rule => new RegExp(pattern).test(rule.selector)))
-    assert.deepEqual(order, [...order].sort((a, b) => a - b))
-    assert.deepEqual(copy, expected)
+    assert.deepEqual(users, {})
 })

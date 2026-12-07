@@ -261,16 +261,11 @@ test('7. ActivityDashboard: the counted numbers and their text gradient (§4.3, 
     const template = templateOf(sfc)
     const numbers = openingTags(template, 'AnimatedNumber').map(attrsOf)
     assert.deepEqual(numbers, [
-        { ':value': 'period.mainValue', format: 'integer', class: 'wa-heading-2xl stat-number' },
-        { ':value': 'period.sub1Value', format: 'average', class: 'wa-heading-l stat-number' },
-        { ':value': 'period.sub1Value', format: 'cost', class: 'wa-heading-l stat-number' },
-        { ':value': 'period.sub2Value', format: 'cost', class: 'wa-heading-l stat-number' },
+        { ':value': 'kpi.value', ':format': 'kpi.format', class: 'stat-number' },
     ])
     for (const gone of [
-        '{{ period.mainValue }}',
-        'wa-heading-l">{{ formatAvg(period.sub1Value)',
-        '<CostDisplay :cost="period.sub1Value" class="wa-heading-l"',
-        '<CostDisplay :cost="period.sub2Value" class="wa-heading-l"',
+        '{{ kpi.value }}',
+        '<CostDisplay :cost="kpi.value"',
     ]) {
         assert.ok(!template.includes(gone), `no "${gone}" left`)
     }

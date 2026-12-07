@@ -277,8 +277,7 @@ useStartupPolling(requestRead)
         </wa-select>
     </StickyBand>
 
-    <ActivityDashboard :daily-activity="dailyActivity" :totals="activityTotals" mode="sessions" />
-    <ActivityDashboard :daily-activity="dailyActivity" :totals="activityTotals" mode="messages" />
+    <ActivityDashboard :daily-activity="dailyActivity" :totals="activityTotals" />
 
     <!-- Toggle switches -->
     <div v-if="dailyActivity.length > 0" class="view-toggles">

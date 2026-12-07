@@ -263,24 +263,17 @@ test('credit count parameters use selected locale while cardinal plural counts s
 })
 
 
-test('previous dashboard counts use the active locale for both trend directions', async () => {
-    const renders = renderFragment('../activity/ActivityDashboard.vue', node =>
-        node.tag === 'span' && node.loc.source.includes('period.prevMainValue'))
-    assert.equal(renders.length, 2)
+test('previous dashboard counts use the active locale', () => {
     for (const locale of ['en', 'pt-BR']) {
-        for (const direction of ['up', 'down']) {
-            const outputs = []
-            for (const render of renders) {
-                const app = Vue.createSSRApp({ render, setup: () => ({ locale, period: {
-                    prevMainValue: 1234567, mainTrend: { direction },
-                } }) })
-                outputs.push(await renderToString(app))
-            }
-            const displayed = outputs.filter(html => html.includes('<span'))
-            assert.equal(displayed.length, 1)
-            assert.ok(displayed[0].includes(new Intl.NumberFormat(locale).format(1234567)))
-        }
+        const formatPrevious = handler('../activity/ActivityDashboard.vue', 'formatPrevious', {
+            locale: { value: locale }, Intl, formatAvg: () => 'average',
+        })
+        assert.equal(formatPrevious({ format: 'integer', prev: 1234567 }), new Intl.NumberFormat(locale).format(1234567))
+        assert.equal(formatPrevious({ format: 'average', prev: 12.3 }), 'average')
     }
+    // Shown once, whatever the trend direction: the CSS order puts it above or below.
+    const template = component('../activity/ActivityDashboard.vue').descriptor.template.content
+    assert.equal(template.match(/formatPrevious\(kpi\)/g).length, 1)
 })
 
 test('changelog preview keeps external alt text and a local fallback key', () => {
