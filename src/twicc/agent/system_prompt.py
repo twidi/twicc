@@ -463,13 +463,15 @@ def compose_addendum(
     hidden: bool = False,
     annotations: dict | None = None,
     ephemeral: bool = False,
+    ephemeral_temporary_folder: bool = False,
     projectless_folder: str | None = None,
 ) -> str:
     """Concatenate the static and dynamic blocks.
 
     Returns text ready to pass as ``append`` (Claude Code) or
     ``developer_instructions`` (Codex). See :func:`build_dynamic_block` for
-    the primitives.
+    the primitives. ``ephemeral_temporary_folder`` tells an ephemeral run that
+    it works in a temporary folder, deleted after the run.
     """
     dynamic = build_dynamic_block(
         provider=provider,
@@ -486,11 +488,23 @@ def compose_addendum(
         projectless_folder=projectless_folder,
     )
     if ephemeral:
+        if ephemeral_temporary_folder:
+            directory_text = (
+                "This run works in a temporary folder. TwiCC deletes the folder and its files when the run ends, "
+                "unless another session uses it. Put the full result in your final answer.\n"
+            )
+        else:
+            directory_text = (
+                "This run works in a directory that belongs to other sessions or to the project. "
+                "Files you write there stay after the run. Deliver the result in your final answer "
+                "or through requested changes in that directory.\n"
+            )
         return (
             "This run is ephemeral. TwiCC and the provider do not write a local session transcript.\n"
             "There is no TwiCC session id, artifact directory, scratch directory, or TwiCC tool access.\n"
-            "Deliver the result in your final answer or through requested changes in the project directory.\n"
-            "Inherited MCP servers are disabled. Codex plugins are disabled for this run.\n\n"
+            "The TwiCC CLI refuses commands from this run.\n"
+            + directory_text
+            + "Inherited MCP servers are disabled. Codex plugins are disabled for this run.\n\n"
             + ("For Codex subagents, set fork_turns to 'none'; ephemeral threads cannot fork stored history.\n"
                if provider == Provider.CODEX.value else "")
             + dynamic + "\n"

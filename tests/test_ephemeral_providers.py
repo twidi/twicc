@@ -30,6 +30,47 @@ def test_ephemeral_addendum_has_no_session_or_work_directory_contract(provider):
     assert "twicc-create-session" not in text
 
 
+TEMPORARY_FOLDER_TEXT = (
+    "This run works in a temporary folder. TwiCC deletes the folder and its files when the run ends, "
+    "unless another session uses it. Put the full result in your final answer."
+)
+KEPT_DIRECTORY_TEXT = (
+    "This run works in a directory that belongs to other sessions or to the project. "
+    "Files you write there stay after the run. Deliver the result in your final answer "
+    "or through requested changes in that directory."
+)
+CLI_TEXT = "The TwiCC CLI refuses commands from this run."
+TOOLS_TEXT = "There is no TwiCC session id, artifact directory, scratch directory, or TwiCC tool access."
+
+
+def ephemeral_addendum(provider, **kwargs):
+    return compose_addendum(
+        provider=provider, project_id="projectless", resolved_settings=AgentSettings(), ephemeral=True, **kwargs,
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("provider", ["claude_code", "codex"])
+def test_addendum_temporary_folder_text(provider):
+    text = ephemeral_addendum(provider, ephemeral_temporary_folder=True)
+
+    assert TEMPORARY_FOLDER_TEXT in text
+    assert "belongs to other sessions" not in text
+    assert "project directory" not in text
+    assert f"{TOOLS_TEXT}\n{CLI_TEXT}\n" in text
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("provider", ["claude_code", "codex"])
+@pytest.mark.parametrize("explicit", [True, False])
+def test_addendum_kept_directory_text(provider, explicit):
+    text = ephemeral_addendum(provider, **({"ephemeral_temporary_folder": False} if explicit else {}))
+
+    assert KEPT_DIRECTORY_TEXT in text
+    assert "temporary folder" not in text
+    assert f"{TOOLS_TEXT}\n{CLI_TEXT}\n" in text
+
+
 def test_codex_ephemeral_factory_disables_inherited_tools_and_all_persistence(monkeypatch):
     from tests.test_codex_thread_work_dirs import _install_factory_fakes
     from twicc.providers.codex.agent import manager as module

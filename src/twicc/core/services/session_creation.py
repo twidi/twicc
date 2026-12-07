@@ -37,6 +37,7 @@ from twicc.core.services.attachments import target as plan_target
 from twicc.core.services.attachments.staging import AttachmentError
 from twicc.core.services.attachments.types import AttachmentRef
 from twicc.core.enums import Provider
+from twicc.core.services import temporary_folder_cleanup, temporary_folders
 from twicc.pending_agent_settings import set_pending_agent_settings
 from twicc.pending_session_attributes import set_pending_session_attributes
 from twicc.pending_titles import set_pending_title
@@ -108,12 +109,16 @@ async def create_session_from_payload(
     payload: dict, *, allow_hybrid: bool = False, allow_ephemeral: bool = False,
     ephemeral_admission=None, release_refs_on_outcome: bool = False,
     validated_attachment_refs: tuple[AttachmentRef, ...] | None = None,
+    agent_creation: bool = False,
 ) -> SessionCreationResult:
     """Create a session; with ``release_refs_on_outcome`` (drop-request callers), release the refs.
 
     The WS handler never passes ``release_refs_on_outcome``: it owns its refs with the phase 1
     rules (release on delivery only, so the browser can retry a failure). It passes
     the references validated at frame receipt separately from the raw payload.
+
+    ``agent_creation`` marks a creation requested by an agent (the drop path). Only such a
+    creation can be ephemeral in an existing session folder (case C of the design).
     """
     owned_refs = ()
     if release_refs_on_outcome:
@@ -123,6 +128,7 @@ async def create_session_from_payload(
         return await _admit_and_create(
             payload, allow_hybrid=allow_hybrid, allow_ephemeral=allow_ephemeral,
             ephemeral_admission=ephemeral_admission, validated_attachment_refs=validated_attachment_refs,
+            agent_creation=agent_creation,
         )
     finally:
         if owned_refs:
@@ -131,9 +137,13 @@ async def create_session_from_payload(
 
 async def _admit_and_create(
     payload: dict, *, allow_hybrid: bool, allow_ephemeral: bool, ephemeral_admission,
-    validated_attachment_refs: tuple[AttachmentRef, ...] | None,
+    validated_attachment_refs: tuple[AttachmentRef, ...] | None, agent_creation: bool = False,
 ) -> SessionCreationResult:
-    """Admit ephemeral creation before any asynchronous operation or buffer write."""
+    """Admit ephemeral creation before any asynchronous operation or buffer write.
+
+    An ephemeral creation that fails after its temporary folder exists ends its
+    run here, unless an agent got registered: the manager hooks then own the run end.
+    """
     session_id = payload.get("session_id")
     ephemeral = allow_ephemeral and bool(payload.get("ephemeral"))
     try:
@@ -159,19 +169,35 @@ async def _admit_and_create(
                 )])
         result = await _create_session_from_payload(
             payload, allow_hybrid=allow_hybrid, ephemeral=ephemeral, ephemeral_admission=ephemeral_admission,
-            attachment_refs=validated_attachment_refs,
+            attachment_refs=validated_attachment_refs, agent_creation=agent_creation,
         )
         return result
     finally:
         if ephemeral:
             if isinstance(session_id, str):
                 ephemeral_runs.drain_buffers(session_id)
+            if result is None or not result.success:
+                _end_failed_run(session_id, ephemeral_admission)
         await ephemeral_runs.finish(ephemeral_admission, failed=result is None or not result.success)
+
+
+def _end_failed_run(session_id: object, admission) -> None:
+    """Schedule the run end of a failed ephemeral creation that owns a live temporary folder.
+
+    A creation refused before its folder exists is not a run end. Once an agent
+    is registered for the run, the manager hooks own its end: a cancellation or
+    an error after the registration never marks a live run ended. Never awaits.
+    """
+    if not isinstance(session_id, str) or ephemeral_runs.is_registered(admission):
+        return
+    entry = temporary_folders.get_by_run(session_id)
+    if entry is not None and entry.live:
+        temporary_folder_cleanup.schedule_run_ended(session_id)
 
 
 async def _create_session_from_payload(
     payload: dict, *, allow_hybrid: bool = False, ephemeral: bool = False, ephemeral_admission=None,
-    attachment_refs: tuple[AttachmentRef, ...] | None,
+    attachment_refs: tuple[AttachmentRef, ...] | None, agent_creation: bool = False,
 ) -> SessionCreationResult:
     """Create a new session from a normalised payload.
 
@@ -187,9 +213,13 @@ async def _create_session_from_payload(
     - ``project_id``: project identifier (must exist in DB unless
       ``directory`` is also provided — see next entry). ``"projectless"``
       runs the session in a session folder: a new one, or the existing one
-      named by ``projectless_folder``. No worktree, no ephemeral session.
+      named by ``projectless_folder``. No worktree. An ephemeral session gets
+      a new temporary folder (deleted after the run unless a recorded session
+      uses it); only an agent creation (``agent_creation``) can run an
+      ephemeral session in an existing folder.
     - ``projectless_folder``: optional, projectless only. An existing session
       folder (a direct child of the projectless root) the session joins.
+      A temporary folder is refused, for every creation.
     - ``directory``: optional. When present (CLI flow), the server creates
       the Project here via :func:`twicc.projects.register_project` if it
       doesn't exist yet (refused at or inside the projectless root; ignored
@@ -233,6 +263,8 @@ async def _create_session_from_payload(
             conflict = ("ephemeral_hybrid_conflict", ui_message_text("Ephemeral sessions cannot use hybrid mode.", 'backend.sessions.ephemeral_hybrid_conflict'))
         elif payload.get("worktree_branch") or payload.get("worktree_path"):
             conflict = ("ephemeral_worktree_unsupported", ui_message_text("Create the project worktree before starting an ephemeral session.", 'backend.sessions.ephemeral_worktree_unsupported'))
+        elif not agent_creation and payload.get("projectless_folder") is not None:
+            conflict = ("ephemeral_join_unsupported", ui_message_text("An ephemeral session cannot join the folder of another session.", 'backend.sessions.ephemeral_join_unsupported'))
         elif payload.get("spawned_by_session_id") is not None:
             conflict = ("ephemeral_spawn_unsupported", ui_message_text("Ephemeral sessions cannot be spawned sessions.", 'backend.sessions.ephemeral_spawn_unsupported'))
         elif provider_str == Provider.CODEX.value:
@@ -323,16 +355,26 @@ async def _create_session_from_payload(
     # Projectless flow: the session runs in a session folder, new (reserved
     # here, created just before the first stash) or joined (it must exist).
     # The ``directory`` hint is ignored: the folder is the session directory.
+    # An ephemeral session in a new folder gets a temporary folder (§4.2 of
+    # docs/plans/2026-12-06-projectless-ephemeral-sessions-design.md).
     projectless_folder: str | None = None
     reserved_folder = False
+    temporary_folder = False
     if is_projectless(project_id):
-        refusal = _projectless_refusal(payload, ephemeral=ephemeral)
+        refusal = _projectless_refusal(payload)
         if refusal is not None:
             return SessionCreationResult(False, None, None, None, [refusal])
         joined = payload.get("projectless_folder")
         if joined is None:
             projectless_folder = await asyncio.to_thread(reserve_session_folder)
             reserved_folder = True
+            temporary_folder = ephemeral
+        elif isinstance(joined, str) and temporary_folders.is_temporary(joined):
+            return SessionCreationResult(False, None, None, None, [SessionCreationError(
+                "project_id", "projectless_folder_temporary",
+                ui_message_text(f"Session folder {joined!r} is temporary: no session can join it.",
+                                'backend.sessions.projectless_folder_temporary', {"path": repr(joined)}),
+            )])
         elif await asyncio.to_thread(_is_session_folder_on_disk, joined):
             projectless_folder = joined
         else:
@@ -500,18 +542,24 @@ async def _create_session_from_payload(
     # --- session folder: created after the last validation, before the
     #     first stash, so a refused creation leaves no folder behind. The
     #     projection runs here, outside the agent manager lock: a Codex
-    #     write starts a process and must block no other session. ---------
+    #     write starts a process and must block no other session. A
+    #     temporary folder gets no row and no projection: either one would
+    #     make it a normal folder. ---------------------------------------
     if projectless_folder is not None:
         if reserved_folder:
             try:
-                await create_session_folder(projectless_folder)
+                if temporary_folder:
+                    await temporary_folders.create_temporary_folder(projectless_folder, run_id=session_id)
+                else:
+                    await create_session_folder(projectless_folder)
             except FileExistsError:
                 return SessionCreationResult(False, None, None, None, [SessionCreationError(
                     "project_id", "projectless_folder_conflict",
                     ui_message_text(f"Session folder {projectless_folder!r} already exists", 'backend.sessions.projectless_folder_conflict',
                                     {"path": repr(projectless_folder)}),
                 )])
-        await ensure_folder_projected(projectless_folder, provider)
+        if not temporary_folder:
+            await ensure_folder_projected(projectless_folder, provider)
 
     # --- stash title and agent settings (consumed by the watcher when it
     #     creates the Session row from the JSONL) ----------------------
@@ -557,7 +605,7 @@ async def _create_session_from_payload(
             hidden=hidden,
             annotations=annotations,
             projectless_folder=projectless_folder,
-            **({"ephemeral": True} if ephemeral else {}),
+            **({"ephemeral": True, "ephemeral_temporary_folder": temporary_folder} if ephemeral else {}),
         )
 
     system_prompt_addendum = await sync_to_async(_build_addendum)()
@@ -642,14 +690,11 @@ async def _create_session_from_payload(
     )
 
 
-def _projectless_refusal(payload: dict, *, ephemeral: bool) -> SessionCreationError | None:
+def _projectless_refusal(payload: dict) -> SessionCreationError | None:
     """Refuse the creation options a projectless session cannot have."""
     if payload.get("worktree_branch") or payload.get("worktree_path"):
         return SessionCreationError("project_id", "invalid_project", ui_message_text(
             "A projectless session cannot run in a worktree.", 'backend.sessions.projectless_worktree'))
-    if ephemeral:
-        return SessionCreationError("project_id", "invalid_project", ui_message_text(
-            "A projectless session cannot be ephemeral.", 'backend.sessions.projectless_ephemeral'))
     return None
 
 

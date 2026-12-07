@@ -23,7 +23,7 @@ from twicc.asgi import WSConsumer
 from twicc.core.enums import Provider
 from twicc.core.models import Project, ProjectlessFolder
 from twicc.core.services import projectless_folders as folders
-from twicc.core.services import trust
+from twicc.core.services import temporary_folders, trust
 from twicc.core.services.session_creation import SessionCreationResult, create_session_from_payload
 from twicc.paths import path_to_project_id
 from twicc.pending_agent_settings import pop_pending_agent_settings
@@ -220,13 +220,15 @@ def test_worktree_keys_refused(manager, extra):
     assert_nothing_created(manager)
 
 
-def test_ephemeral_refused(manager):
+def test_ephemeral_gets_a_temporary_folder(manager):
+    """An ephemeral session runs in a new temporary folder: no row, no projection (cases A and B)."""
     result = create(payload(ephemeral=True), allow_ephemeral=True)
 
-    assert not result.success
-    assert (result.errors[0].field, result.errors[0].code) == ("project_id", "invalid_project")
-    assert root_children() == []
-    assert_nothing_created(manager)
+    assert result.success, result.errors
+    cwd = manager.create_session.await_args.args[2]
+    assert root_children() == [os.path.basename(cwd)]
+    assert temporary_folders.is_temporary(cwd)
+    assert ProjectlessFolder.objects.count() == 0
     assert ephemeral_runs.pending_snapshot() == []
 
 

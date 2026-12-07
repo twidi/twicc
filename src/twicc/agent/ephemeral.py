@@ -81,6 +81,11 @@ def mark_registered(session_id: str) -> None:
         _registered.add(admission)
 
 
+def is_registered(admission: Admission | None) -> bool:
+    """Return whether an agent of this admission is registered in its manager."""
+    return admission in _registered
+
+
 def agent_ended(session_id: str) -> None:
     admission = _claims.get(session_id)
     if admission is None:
