@@ -2610,11 +2610,17 @@ defineExpose({ startSelectionCommentSend, selectionCommentSendPending, selection
     padding-top: var(--wa-space-s);
 }
 
+/* 6px from the textarea's top and right edges: the composer's padding (4px
+   above, 12px on the right) plus 6px. */
 .collapse-toggle-btn {
     position: absolute;
     top: 10px;
-    right: 22px;
+    right: 18px;
     z-index: 1;
+    /* The size of the chat's navigation toggle (ChatNavToolbar's .nav-toggle): a
+       small button scaled down, from its anchored corner. */
+    transform: scale(var(--chat-nav-scale, 0.8));
+    transform-origin: top right;
 }
 /* The translucent tint that keeps the textarea's first line readable under the
    button comes from the shared .floating-over-text class
