@@ -261,12 +261,11 @@ test('6. ProjectCard: lift and glow in the dot colour, entrance (§3.1, §5)', (
     assert.match(script, /useProjectMark\(computed\(\(\) => props\.project\.id\)\)/)
 })
 
-test('7. HomeView: the coordinator and the header reveal (§3.1, §4.2)', () => {
+test('7. HomeView: the coordinator, and no header sparkline (§3.1)', () => {
     const sfc = read(HOME_VIEW)
     assert.match(scriptOf(sfc), /^\s*provideHomeCardCascade\(\)\s*$/m, 'provideHomeCardCascade() called')
-    const sparklines = openingTags(templateOf(sfc), 'ActivitySparkline').map(attrsOf)
-    assert.equal(sparklines.length, 1, 'one header sparkline')
-    assert.ok('reveal' in sparklines[0], 'the header sparkline has reveal')
+    // The home header has no global sparkline (design 2026-12-06-home-modules, "Header").
+    assert.equal(openingTags(templateOf(sfc), 'ActivitySparkline').length, 0, 'no header sparkline')
 })
 
 test('8. ProjectDetailHeader: the header reveal (§4.2)', () => {

@@ -81,11 +81,25 @@ page shows the right home at once on the next load, before the websocket push.
 The home shown right now (`currentHomeId`) lives in memory. A new page load
 shows the default home. The home menu has "Make it the default home".
 
+## Header
+
+- First line: the animated logo and the "Welcome to TwiCC" title, never split:
+  when the line is too narrow, the title's font shrinks below `2xl`
+  (`(100cqi - logo - gap) / title width in em`; the width in em depends on the
+  language and is measured). The home menu
+  button (the shown home's name and a caret, no icon) sits at the right end of
+  that line. When it does not fit there, it goes to the next line, still at its
+  right end.
+- Second line, under the title: plain links "All N sessions →" and
+  "Artifacts →", at the normal text size.
+- No global activity sparkline and no separate edit button: the home menu has
+  "Edit this home".
+
 ## Official homes
 
 | Id | Width | Modules |
 | --- | --- | --- |
-| `classic` (default) | narrow | projectless, workspaces, projects (all full width). Same page as before this change. |
+| `classic` (default) | narrow | projectless, workspaces, projects (all full width). Same page as before this change. Shown as "Default home": the name tells the user it can be changed. The id stays `classic` (stored as `defaultHomeId`). |
 | `overview` | wide | composer (full), projectless (full), projects (2), timeline (1), workspaces (2), statistics (full). |
 
 Official ids never start with `custom-`. Custom ids always do. A future official

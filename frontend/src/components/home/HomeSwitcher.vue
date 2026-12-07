@@ -35,7 +35,6 @@ function onSelect(event) {
 <template>
     <wa-dropdown v-if="current" class="home-switcher" placement="bottom-start" @wa-select="onSelect">
         <wa-button slot="trigger" size="small" appearance="plain" variant="neutral" with-caret class="home-switcher-trigger">
-            <wa-icon slot="start" name="table-cells-large"></wa-icon>
             <span class="home-switcher-name">{{ current.name }}</span>
         </wa-button>
         <h3 class="home-switcher-heading">{{ $t('home.switcher.homes') }}</h3>

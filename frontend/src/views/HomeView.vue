@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, provide, ref, shallowRef, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useResizeObserver } from '@vueuse/core'
 import { useRouter } from 'vue-router'
 import { useNewSessionCreation } from '../composables/useNewSessionCreation'
 import { useDataStore } from '../stores/data'
@@ -20,13 +21,10 @@ import HomeNameDialog from '../components/home/HomeNameDialog.vue'
 import SegmentedControl from '../components/ui/SegmentedControl.vue'
 import FetchErrorPanel from '../components/ui/FetchErrorPanel.vue'
 import SidebarRail from '../components/sidebar/SidebarRail.vue'
-import ActivitySparkline from '../components/activity/ActivitySparkline.vue'
-import AppTooltip from '../components/ui/AppTooltip.vue'
 import BrandLogo from '../components/ui/BrandLogo.vue'
 import StartupProgressCallout from '../components/app/StartupProgressCallout.vue'
 import ProjectEditDialog from '../components/project/ProjectEditDialog.vue'
 import WorkspaceManageDialog from '../components/workspace/WorkspaceManageDialog.vue'
-import { ARTIFACT_ICON } from '../utils/artifactBookmark'
 
 const router = useRouter()
 const { t } = useI18n()
@@ -154,8 +152,18 @@ function onModuleSpan(key, span) {
     homesStore.setModuleSpan(currentHome.value.id, key, span)
 }
 
-// Global weekly activity from the store
-const globalWeeklyActivity = computed(() => store.weeklyActivity._global || [])
+// The logo and the title always share one line: the title's font shrinks when
+// the line is too narrow (CSS formula in .home-header h1). The formula needs
+// the title's width in em, which depends on the language and the font: it is
+// measured here. Width and font size change together, so the ratio is stable.
+const headerTitleRef = ref(null)
+const titleEmWidth = ref(null)
+
+useResizeObserver(headerTitleRef, () => {
+    const title = headerTitleRef.value
+    const fontSize = title ? parseFloat(getComputedStyle(title).fontSize) : 0
+    if (fontSize > 0) titleEmWidth.value = title.scrollWidth / fontSize
+})
 
 async function handleRetry() {
     await store.loadHomeData()
@@ -217,40 +225,32 @@ onBeforeUnmount(() => {
         />
         <div class="home-view" :class="{ 'home-view--wide': isWide }">
             <header class="home-header">
-                <BrandLogo :size="36" animated />
-                <h1>{{ $t('home.welcome') }}</h1>
-                <span id="home-global-sparkline" class="global-sparkline">
-                    <ActivitySparkline reveal :data="globalWeeklyActivity" />
-                </span>
-                <AppTooltip for="home-global-sparkline">{{ $t('home.activity.tooltip') }}</AppTooltip>
-                <div class="home-switcher-group">
-                    <HomeSwitcher
-                        @edit="startEditing"
-                        @create="nameDialogRef?.openCreate()"
-                        @copy="(id) => nameDialogRef?.openCopy(id)"
-                        @rename="(id) => nameDialogRef?.openRename(id)"
-                        @manage="openHomeSettings"
-                    />
-                    <wa-button
-                        v-if="currentHome && !editing"
-                        id="home-edit-button"
-                        size="small"
-                        appearance="plain"
-                        variant="neutral"
-                        :aria-label="currentHome.official ? $t('home.switcher.customize') : $t('home.switcher.edit')"
-                        @click="startEditing"
-                    ><wa-icon name="pen"></wa-icon></wa-button>
-                    <AppTooltip v-if="currentHome && !editing" for="home-edit-button">{{ currentHome.official ? $t('home.switcher.customize') : $t('home.switcher.edit') }}</AppTooltip>
+                <div
+                    class="home-header-title-row"
+                    :style="titleEmWidth ? { '--home-title-em-width': titleEmWidth } : null"
+                >
+                    <div class="home-header-brand">
+                        <BrandLogo :size="36" animated />
+                        <h1 ref="headerTitleRef">{{ $t('home.welcome') }}</h1>
+                    </div>
+                    <div class="home-header-switcher">
+                        <HomeSwitcher
+                            @edit="startEditing"
+                            @create="nameDialogRef?.openCreate()"
+                            @copy="(id) => nameDialogRef?.openCopy(id)"
+                            @rename="(id) => nameDialogRef?.openRename(id)"
+                            @manage="openHomeSettings"
+                        />
+                    </div>
                 </div>
-                <div class="home-header-actions">
-                    <wa-button v-if="totalSessionsCount > 0" variant="brand" appearance="filled-outlined" size="small" @click="router.push({ name: 'projects-all' })">
-                        {{ $t('home.allSessions', { count: totalSessionsCount }, totalSessionsCount) }} <wa-icon slot="end" name="arrow-right"></wa-icon>
-                    </wa-button>
-                    <wa-button variant="brand" appearance="filled-outlined" size="small" @click="router.push({ name: 'projects-artifacts' })">
-                        <wa-icon slot="start" :name="ARTIFACT_ICON"></wa-icon>
-                        {{ $t('navigation.artifacts') }} <wa-icon slot="end" name="arrow-right"></wa-icon>
-                    </wa-button>
-                </div>
+                <nav class="home-header-links">
+                    <router-link v-if="totalSessionsCount > 0" :to="{ name: 'projects-all' }" class="home-header-link">
+                        {{ $t('home.allSessions', { count: totalSessionsCount }, totalSessionsCount) }}<wa-icon name="arrow-right"></wa-icon>
+                    </router-link>
+                    <router-link :to="{ name: 'projects-artifacts' }" class="home-header-link">
+                        {{ $t('navigation.artifacts') }}<wa-icon name="arrow-right"></wa-icon>
+                    </router-link>
+                </nav>
             </header>
 
             <!-- Startup progress (initial sync / background compute) -->
@@ -362,17 +362,71 @@ onBeforeUnmount(() => {
 
 .home-header {
     display: flex;
-    justify-content: start;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: var(--wa-space-s);
+    flex-direction: column;
+    gap: var(--wa-space-xs);
     margin-bottom: var(--wa-space-xl);
     flex-shrink: 0;
 }
 
+.home-header-title-row {
+    /* The title's font size reads the row's width (cqi). */
+    container-type: inline-size;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--wa-space-xs) var(--wa-space-s);
+}
+
+/* Logo and title: never split, the title shrinks instead. */
+.home-header-brand {
+    display: flex;
+    align-items: center;
+    gap: var(--wa-space-s);
+    min-width: 0;
+}
+
+/* At the right end of the title's line; when it does not fit there, at the
+   right end of the next line. */
+.home-header-switcher {
+    margin-inline-start: auto;
+}
+
+.home-header-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--wa-space-2xs) var(--wa-space-l);
+}
+
+.home-header-link {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--wa-space-2xs);
+    color: var(--wa-color-text-link);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklab, currentColor 40%, transparent);
+    text-underline-offset: 0.2em;
+}
+
+.home-header-link:hover {
+    text-decoration-color: currentColor;
+}
+
+.home-header-link wa-icon {
+    font-size: 0.85em;
+}
+
 .home-header h1 {
     margin: 0;
-    font-size: var(--wa-font-size-2xl);
+    white-space: nowrap;
+    /* At most 2xl; less when the row cannot hold the logo (36px), the gap and
+       the whole title: the room left, divided by the title's width in em
+       (measured, see titleEmWidth). 1px of slack absorbs the rounding. Before
+       the first measure, the tiny fallback ratio keeps 2xl. */
+    font-size: min(
+        var(--wa-font-size-2xl),
+        (100cqi - 36px - var(--wa-space-s) - 1px) / var(--home-title-em-width, 0.01)
+    );
     font-weight: 700;
     letter-spacing: -0.02em;
     color: var(--wa-color-text-normal);
@@ -381,12 +435,6 @@ onBeforeUnmount(() => {
 /* A wide home uses the whole screen (up to a comfortable limit). */
 .home-view--wide {
     max-width: 1800px;
-}
-
-.home-switcher-group {
-    display: flex;
-    align-items: center;
-    gap: var(--wa-space-3xs);
 }
 
 .home-edit-bar {
@@ -446,18 +494,6 @@ onBeforeUnmount(() => {
 
 .home-empty-icon {
     font-size: var(--wa-font-size-2xl);
-}
-
-.home-header-actions {
-    margin-left: auto;
-    display: flex;
-    align-items: center;
-    gap: var(--wa-space-s);
-    flex-wrap: wrap;
-}
-
-.global-sparkline {
-    flex-shrink: 0;
 }
 
 .home-content {

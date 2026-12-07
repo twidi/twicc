@@ -43,7 +43,7 @@ function setup(storeState = {}, homesState = {}) {
         HOME_MODULE_TYPES: [{ type: 'projects' }, { type: 'timeline' }, { type: 'statistics' }],
         onMounted: fn => hooks.mounted.push(fn),
         onUnmounted: fn => hooks.unmounted.push(fn), onBeforeUnmount: fn => hooks.unmounted.push(fn),
-        provideHomeCardCascade() {}, useStartupPolling() {},
+        provideHomeCardCascade() {}, useStartupPolling() {}, useResizeObserver() {},
         useNewSessionCreation: () => projectId => newSessions.push(projectId),
         useRouter: () => ({ push: route => routes.push(JSON.parse(JSON.stringify(route))) }),
         useDataStore: () => ({ getProjects: [], weeklyActivity: {},
