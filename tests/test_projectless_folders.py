@@ -87,7 +87,7 @@ def make_folder(name="abc123"):
 
 
 async def new_folder():
-    path = folders.reserve_session_folder()
+    path = await asyncio.to_thread(folders.reserve_session_folder)
     await folders.create_session_folder(path)
     return path
 

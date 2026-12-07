@@ -212,13 +212,13 @@ def run_both(
     async def run():
         manager = manager_class()
         try:
-            folder = new_folder()
+            folder = await asyncio.to_thread(new_folder)
             await sync_to_async(check_trust_setting)(folder, trusted)
             local_model.start_run(folder)
             without, effective, session_id = await run_once(manager, folder, mode, allow=allow, extras=extras)
             assert effective == mode, f"effective mode {effective!r} without an entry, requested {mode!r}"
             found = await asyncio.to_thread(leftovers, folder, session_id)
-            folder = new_folder()
+            folder = await asyncio.to_thread(new_folder)
             add_trust_entry(folder)
             local_model.start_run(folder)
             with_entry, effective, _ = await run_once(manager, folder, mode, allow=allow, extras=extras)

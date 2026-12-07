@@ -510,6 +510,14 @@ def get_providers_status_path() -> Path:
     return get_data_dir() / "providers-status.json"
 
 
+def get_projectless_temporary_path() -> Path:
+    """Path to the list of temporary projectless folders (folders TwiCC may delete).
+
+    Not in the data dir backups (``data_backups.COVERED_FILENAMES``).
+    """
+    return get_data_dir() / "projectless-temporary.json"
+
+
 def get_tips_assets_dir() -> Path:
     """Directory holding tip .md files and their image assets.
 
