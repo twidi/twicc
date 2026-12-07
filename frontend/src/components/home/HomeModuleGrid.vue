@@ -23,7 +23,13 @@ const props = defineProps({
 const emit = defineEmits(['move', 'remove', 'span'])
 const { t } = useI18n()
 
-const GAP = 24
+// The gap between two modules and the minimum width of a column, in CSS pixels:
+// `--wa-space-xl` (2rem) and 18.75rem (300px at 16px), measured on sizer elements
+// as wide as them (they follow the user's font size).
+const gap = ref(0)
+const columnMinWidth = ref(0)
+const gapSizerRef = ref(null)
+const columnSizerRef = ref(null)
 
 // --- Components (one async component per type, created once) ---------------
 const componentCache = new Map()
@@ -61,11 +67,19 @@ function setModuleElement(key, element) {
     }
 }
 
-onMounted(() => {
+function measureGrid() {
     gridWidth.value = gridRef.value?.clientWidth || 0
+    gap.value = gapSizerRef.value?.getBoundingClientRect().width || 0
+    columnMinWidth.value = columnSizerRef.value?.getBoundingClientRect().width || 0
+}
+
+onMounted(() => {
+    measureGrid()
     if (typeof ResizeObserver !== 'undefined') {
-        gridObserver = new ResizeObserver(() => { gridWidth.value = gridRef.value?.clientWidth || 0 })
+        // The sizers too: a change of the font size changes them, not always the grid's width.
+        gridObserver = new ResizeObserver(measureGrid)
         gridObserver.observe(gridRef.value)
+        for (const sizer of [gapSizerRef.value, columnSizerRef.value]) if (sizer) gridObserver.observe(sizer)
     }
     // Transitions start once the first placement is on screen: no fly-in on load.
     requestAnimationFrame(() => requestAnimationFrame(() => { animate.value = true }))
@@ -78,8 +92,8 @@ onBeforeUnmount(() => {
 })
 
 const animate = ref(false)
-const columns = computed(() => columnCount(gridWidth.value, GAP))
-const grid = computed(() => ({ columns: columns.value, columnWidth: columnWidth(gridWidth.value, columns.value, GAP), gap: GAP }))
+const columns = computed(() => columnCount(gridWidth.value, gap.value, columnMinWidth.value))
+const grid = computed(() => ({ columns: columns.value, columnWidth: columnWidth(gridWidth.value, columns.value, gap.value), gap: gap.value }))
 // For the modules: null until the grid has measured its width (columnCount gives 1 for a width of 0).
 provide(HOME_GRID_COLUMNS, computed(() => (gridWidth.value > 0 ? columns.value : null)))
 
@@ -289,6 +303,8 @@ watch(() => props.editing, (editing) => {
             </div>
         </section>
         <span class="home-module-announcement" aria-live="polite">{{ announcement }}</span>
+        <div ref="gapSizerRef" class="home-module-sizer home-module-sizer--gap" aria-hidden="true"></div>
+        <div ref="columnSizerRef" class="home-module-sizer home-module-sizer--column" aria-hidden="true"></div>
     </div>
 </template>
 
@@ -428,6 +444,22 @@ watch(() => props.editing, (editing) => {
 .home-module-remove {
     flex: none;
     cursor: default;
+}
+
+/* As wide as the gap between two modules, or as a column at least (see the script): no height, nothing shown. */
+.home-module-sizer {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    height: 0;
+    visibility: hidden;
+    pointer-events: none;
+}
+.home-module-sizer--gap {
+    width: var(--wa-space-xl);
+}
+.home-module-sizer--column {
+    width: 18.75rem;
 }
 
 .home-module-announcement {

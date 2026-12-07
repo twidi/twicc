@@ -4,7 +4,8 @@
 // each module's height, then asks this file where every module goes.
 //
 // - The column count follows the container width (columns of at least
-//   COLUMN_MIN_WIDTH, at most MAX_COLUMNS).
+//   `minWidth`, at most MAX_COLUMNS). The grid gives the minimum width and the
+//   gap in CSS pixels, measured from rem lengths (they follow the font size).
 // - A module spans 1..N columns, or "full". Its span is clamped to the column
 //   count, so the same home works from a phone (one column) to a wide screen.
 // - Each module, in list order, goes to the lowest run of `span` adjacent
@@ -13,13 +14,12 @@
 // - A module whose measured height is 0 (it renders nothing right now) takes
 //   no room and adds no gap.
 
-export const COLUMN_MIN_WIDTH = 300
 export const MAX_COLUMNS = 6
 export const FULL_SPAN = 'full'
 
-/** Number of columns for a container of `width` pixels. */
-export function columnCount(width, gap, minWidth = COLUMN_MIN_WIDTH, maxColumns = MAX_COLUMNS) {
-    if (!(width > 0)) return 1
+/** Number of columns for a container of `width` pixels, with columns of at least `minWidth` pixels. */
+export function columnCount(width, gap, minWidth, maxColumns = MAX_COLUMNS) {
+    if (!(width > 0) || !(minWidth > 0)) return 1
     const count = Math.floor((width + gap) / (minWidth + gap))
     return Math.min(Math.max(count, 1), maxColumns)
 }

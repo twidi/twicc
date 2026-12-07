@@ -176,7 +176,7 @@ The module shows one draft, its slot:
 
 ## Grid
 
-- Columns: `clamp(floor((width + gap) / (300 + gap)), 1, 6)`. Gap: 24px.
+- Columns: `clamp(floor((width + gap) / (minWidth + gap)), 1, 6)`. Gap: `--wa-space-xl` (2rem); minimum column width: 18.75rem (300px at 16px). Both follow the font size: the grid measures them in CSS pixels on two hidden sizer elements, which its `ResizeObserver` watches.
 - A span is clamped to the column count. `"full"` covers every column.
 - Masonry: in list order, each module goes to the lowest run of `span` adjacent columns, the leftmost on a tie.
 - In one column (phone), the list order is the vertical order.

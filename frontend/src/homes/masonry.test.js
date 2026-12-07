@@ -3,18 +3,23 @@ import assert from 'node:assert/strict'
 import { columnCount, columnWidth, effectiveSpan, layoutMasonry, moveEntry, pickDropIndex } from './masonry.js'
 
 const GAP = 10
+const MIN_WIDTH = 300
 
 function grid(columns, colWidth = 100) {
     return { columns, columnWidth: colWidth, gap: GAP }
 }
 
 test('the column count follows the width, between 1 and 6', () => {
-    assert.equal(columnCount(0, GAP), 1)
-    assert.equal(columnCount(250, GAP), 1)
-    assert.equal(columnCount(610, GAP), 2)
-    assert.equal(columnCount(919, GAP), 2)
-    assert.equal(columnCount(920, GAP), 3)
-    assert.equal(columnCount(10000, GAP), 6)
+    assert.equal(columnCount(0, GAP, MIN_WIDTH), 1)
+    assert.equal(columnCount(250, GAP, MIN_WIDTH), 1)
+    assert.equal(columnCount(610, GAP, MIN_WIDTH), 2)
+    assert.equal(columnCount(919, GAP, MIN_WIDTH), 2)
+    assert.equal(columnCount(920, GAP, MIN_WIDTH), 3)
+    assert.equal(columnCount(10000, GAP, MIN_WIDTH), 6)
+    // Before the grid's measure (no minimum width yet): one column.
+    assert.equal(columnCount(920, GAP, 0), 1)
+    // A larger font: the same width holds fewer columns.
+    assert.equal(columnCount(920, GAP * 1.25, MIN_WIDTH * 1.25), 2)
     assert.equal(columnWidth(310, 2, GAP), 150)
 })
 
