@@ -223,7 +223,7 @@ def record_startup_calls(monkeypatch, *, load_error: Exception | None = None) ->
     monkeypatch.setattr(
         run,
         "get_orchestrator_registry",
-        lambda: SimpleNamespace(start_all=start_all, request_thread_stop_all=lambda: None),
+        lambda: SimpleNamespace(start_all=start_all, request_thread_stop_all=lambda: None, wait_initial_sync_done=noop),
     )
     monkeypatch.setattr("uvicorn.Config", uvicorn_config)
     monkeypatch.setattr(run, "sync_all_providers", noop)
