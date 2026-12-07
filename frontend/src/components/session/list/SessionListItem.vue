@@ -1340,8 +1340,10 @@ function handleMenuSelect(event) {
     white-space: nowrap;
 }
 
-.session-item-wrapper--no-menu .session-name {
-    margin-right: 0;
+/* No menu: no room kept for it, after the title nor under the compact indicators (they move
+   left by the reserve: with the title's margin alone gone, they would cover its end). */
+.session-item-wrapper--no-menu {
+    --session-menu-reserve: 0px;
 }
 
 .session-name-row {
