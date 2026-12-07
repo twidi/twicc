@@ -70,7 +70,7 @@ test('a collapsed parent shows the cumulative indicator instead of its own indic
 
 test('guide lines render from treeGuides in the separators color and only for child rows', () => {
     assert.match(source, /treeRow \? treeGuides\(props\.treeRow\) : null/)
-    assert.match(source, /var\(--sidebar-divider-color, var\(--wa-color-surface-border\)\)/)
+    assert.match(source, /--tree-line: var\(--wa-border-width-s\) solid var\(--divider-color\);/)
     assert.match(source, /--tree-line: var\(--wa-border-width-s\) solid/)
     assert.match(source, /props\.treeRow\.depth < TREE_MAX_INDENT_LEVEL/)
     assert.match(source, /\.tree-guide--ends \{\s*inset-block-end: calc\(100% - var\(--tree-anchor\)\);/)

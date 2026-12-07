@@ -496,7 +496,7 @@ async function stopSpeech() {
     width: var(--rail-mark-dot-size);
     height: var(--rail-mark-dot-size);
     border-radius: 50%;
-    background: var(--sidebar-divider-color, var(--wa-color-surface-border));
+    background: var(--divider-color);
 }
 
 .rail-session--grouped {
@@ -513,7 +513,7 @@ async function stopSpeech() {
     width: 1px;
     top: var(--rail-segment-start);
     height: calc(var(--rail-segment-end) - var(--rail-segment-start));
-    background: var(--sidebar-divider-color, var(--wa-color-surface-border));
+    background: var(--divider-color);
     pointer-events: none;
 }
 
@@ -545,7 +545,6 @@ async function stopSpeech() {
 
 .rail-divider {
     flex: none;
-    --color: var(--sidebar-divider-color);
     margin: 0;
 }
 
@@ -585,7 +584,6 @@ async function stopSpeech() {
 }
 
 .rail-preview-divider {
-    --color: var(--sidebar-divider-color, var(--wa-color-surface-border));
     margin-block: var(--wa-space-xs);
 }
 

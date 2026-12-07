@@ -1208,7 +1208,7 @@ function handleMenuSelect(event) {
    guide column of its children, and each elbow ends at the child's box (arrow or button). */
 .session-item-wrapper--tree {
     --tree-step: 1.25rem;
-    --tree-line: var(--wa-border-width-s) solid var(--sidebar-divider-color, var(--wa-color-surface-border));
+    --tree-line: var(--wa-border-width-s) solid var(--divider-color);
     padding-inline-start: calc(
         var(--sidebar-row-inset, var(--wa-space-2xs)) + var(--tree-indent-level, 0) * var(--tree-step)
     );

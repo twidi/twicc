@@ -73,8 +73,8 @@ defineProps({
 .sls-line {
     flex: 1;
     height: 0;
-    /* The sidebar provides an accent-based color; elsewhere (dialogs) the surface border. */
-    border-top: var(--wa-border-width-s) solid var(--sidebar-divider-color, var(--wa-color-surface-border));
+    /* The one divider color of the app (styles/neutral-tint.css), wherever the list is. */
+    border-top: var(--wa-border-width-s) solid var(--divider-color);
 }
 
 .sls-label {

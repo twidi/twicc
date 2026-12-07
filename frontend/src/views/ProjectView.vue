@@ -2885,11 +2885,6 @@ wa-dropdown-item:hover .row-menu-trigger,
     --width: var(--divider-size);
     --spacing: 0;
 }
-/* Not the separators inside the dropdown menus (project selector, new session): those
-   sit on the menu's own surface. */
-.sidebar wa-divider:not(wa-dropdown wa-divider) {
-    --color: var(--sidebar-divider-color);
-}
 
 .sidebar > wa-divider {
     margin-inline: var(--sidebar-gutter) 0;
@@ -3281,7 +3276,7 @@ div.sidebar-header.sidebar-header--list-has-items.sidebar-header--list-has-items
     position: relative;
 }
 .usage-quota + .usage-quota {
-    border-top: 1px solid var(--sidebar-divider-color);
+    border-top: 1px solid var(--divider-color);
 }
 
 /* Hover-safe bridge for the interactive quota tooltips.

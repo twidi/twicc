@@ -164,7 +164,7 @@ test('tree mode: a short segment chains the project marks of one tree, drawn by 
     assert.match(source, /'rail-session--grouped'/)
     assert.match(source, /'rail-session--group-middle' : 'rail-session--group-last'\) : 'rail-session--group-first'/)
     assert.doesNotMatch(source, /\.rail-spacer \{[^}]*margin-inline/)
-    assert.match(source, /\.rail-session--group-first::after,\s*\.rail-session--group-middle::after \{[^}]*z-index: 1;[^}]*width: 1px;[^}]*top: var\(--rail-segment-start\);[^}]*height: calc\(var\(--rail-segment-end\) - var\(--rail-segment-start\)\);[^}]*var\(--sidebar-divider-color, var\(--wa-color-surface-border\)\);[^}]*pointer-events: none;/)
+    assert.match(source, /\.rail-session--group-first::after,\s*\.rail-session--group-middle::after \{[^}]*z-index: 1;[^}]*width: 1px;[^}]*top: var\(--rail-segment-start\);[^}]*height: calc\(var\(--rail-segment-end\) - var\(--rail-segment-start\)\);[^}]*var\(--divider-color\);[^}]*pointer-events: none;/)
     assert.doesNotMatch(source, /group-last::(before|after)/)
     assert.match(source, /--project-mark-icon-size: var\(--rail-mark-size\);/)
 })
@@ -185,7 +185,7 @@ test('tree mode: a repeated project shows a dot in the mark box and the segments
     assert.match(source, /--rail-segment-start: calc\(var\(--rail-button-size\) - var\(--rail-mark-free\) \+ var\(--rail-mark-clearance\)\);/)
     assert.match(source, /--rail-segment-end: calc\(var\(--rail-button-size\) \+ var\(--rail-gap\) \+ var\(--rail-mark-free\) - var\(--rail-mark-clearance\)\);/)
     assert.match(source, /\.rail-mark-dot \{[^}]*z-index: 2;[^}]*width: var\(--rail-mark-size\);[^}]*height: var\(--rail-mark-size\);/)
-    assert.match(source, /\.rail-mark-dot::before \{[^}]*border-radius: 50%;[^}]*var\(--sidebar-divider-color, var\(--wa-color-surface-border\)\)/)
+    assert.match(source, /\.rail-mark-dot::before \{[^}]*border-radius: 50%;[^}]*var\(--divider-color\)/)
 })
 
 test('tree mode: a collapsed node tooltip lists its active descendants inside the preview wrapper', () => {
