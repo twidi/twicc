@@ -215,6 +215,7 @@ The module shows one draft, its slot:
 - In one column (phone), the list order is the vertical order.
 - A module that renders nothing (height 0) takes no room. Example: projectless without a projectless session.
 - The grid measures its width and each module with `ResizeObserver`. Modules are absolutely positioned and move with transforms. Transitions are off with reduced motion.
+- A grid that fits in the room under the header is centred vertically in it (`justify-content: safe center`): a composer-only home sits in the middle of the screen. The page's bottom padding equals the header's bottom margin (`xl`), so the centre is exact. A taller grid starts under the header, as before. A centred module that grows (the composer, on a long message) grows upward and downward.
 
 ## Edit mode
 

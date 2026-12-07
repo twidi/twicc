@@ -349,7 +349,9 @@ onBeforeUnmount(() => {
 }
 
 .home-view {
-    padding: var(--wa-space-l);
+    /* The bottom padding matches the header's bottom margin: a home shorter
+       than the viewport is centred between the two (see .home-content). */
+    padding: var(--wa-space-l) var(--wa-space-l) var(--wa-space-xl);
     max-width: 900px;
     box-sizing: border-box;
     margin: 0 auto;
@@ -462,6 +464,9 @@ onBeforeUnmount(() => {
     flex: 1;
     display: flex;
     flex-direction: column;
+    /* Modules that fit in the room under the header are centred in it.
+       Taller ones fill it from its top, as usual (`safe`). */
+    justify-content: safe center;
     gap: var(--wa-space-l);
     min-height: 0;
 }
