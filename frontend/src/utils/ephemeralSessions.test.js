@@ -117,14 +117,32 @@ test('mode toggling leaves ordinary draft settings available', () => {
 })
 
 
-test('a projectless draft never becomes ephemeral', () => {
+test('a projectless draft becomes ephemeral unless it joins a folder', () => {
     const { store } = fixture()
-    store.sessions.projectless = { id: 'projectless', project_id: 'projectless', provider: 'codex', draft: true, ephemeral: false }
+    // Case A: a new projectless draft runs in a new temporary folder.
+    store.sessions.projectless = { id: 'projectless', project_id: 'projectless', provider: 'codex', draft: true, ephemeral: false, hybrid: true }
     store.setDraftEphemeral('projectless', true)
+    assert.equal(store.sessions.projectless.ephemeral, true)
+    assert.equal(store.sessions.projectless.hybrid, false)
+    store.setDraftEphemeral('projectless', false)
     assert.equal(store.sessions.projectless.ephemeral, false)
+    // A draft that joins an existing folder (plan implementation) never becomes ephemeral.
+    store.sessions.joined = { id: 'joined', project_id: 'projectless', provider: 'codex', draft: true, ephemeral: false, projectless_folder: '/home/dev/.twicc/projectless/ab12cd' }
+    store.setDraftEphemeral('joined', true)
+    assert.equal(store.sessions.joined.ephemeral, false)
     store.sessions.draft.ephemeral = false
     store.setDraftEphemeral('draft', true)
     assert.equal(store.sessions.draft.ephemeral, true)
+})
+
+test('an ephemeral projectless draft sends ephemeral and no folder', () => {
+    const { store } = fixture()
+    store.sessions.projectless = { id: 'projectless', project_id: 'projectless', provider: 'codex', draft: true, ephemeral: false, layout: { panes: 1 } }
+    store.setDraftEphemeral('projectless', true)
+    const payload = store.applyCreationSendMode({ session_id: 'projectless' })
+    assert.equal(payload.ephemeral, true)
+    assert.equal('projectless_folder' in payload, false)
+    assert.equal('layout' in payload, false)
 })
 
 test('a creation frame keeps the folder of a projectless draft', () => {

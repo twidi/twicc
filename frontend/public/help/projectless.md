@@ -19,6 +19,10 @@ projectless sessions do not share this folder: one cannot see the files of the
 other. One exception: a session that an agent creates from a projectless session
 works in the same folder as that session.
 
+An ephemeral projectless session also works in a new folder. TwiCC deletes this
+folder and its files when the run ends, unless another session uses it. Put the
+result you need in the final answer.
+
 ### Trust
 
 When you trust a session, Claude Code and Codex load the configuration found in its
@@ -27,7 +31,8 @@ configuration is ignored and the modes without guardrails (**Bypass permissions*
 are blocked.
 
 - **Settings → Projectless sessions → Trust new projectless sessions** gives the
-  trust of each new projectless session. A change applies to new sessions only.
+  trust of each new projectless session.
+  A change applies to new sessions, and also to a running ephemeral projectless session that works in a new folder.
 - For an existing session, open its menu and choose **Trust…**.
 - A session that an agent creates from a projectless session shares the trust
   of that session.

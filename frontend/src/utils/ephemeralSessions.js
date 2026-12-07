@@ -156,8 +156,9 @@ export function createEphemeralActions({ saveControl, deleteControl, deleteSessi
         },
         setDraftEphemeral(id, value) {
             const session = this.sessions[id]
-            // A projectless session keeps a folder; an ephemeral one leaves nothing.
-            if (!session?.draft || isProjectlessSession(session)) return
+            // A new projectless draft runs in a new temporary folder (case A). A draft that
+            // joins an existing folder (plan implementation) cannot: the server refuses it.
+            if (!session?.draft || (isProjectlessSession(session) && session.projectless_folder)) return
             session.ephemeral = !!value
             if (value) session.hybrid = false
             this._saveDraftToIndexedDB(id)

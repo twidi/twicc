@@ -14,6 +14,10 @@ ohne Projekt teilen diesen Ordner nicht: Die eine sieht die Dateien der anderen 
 Ausnahme: Eine Sitzung, die ein Agent aus einer Sitzung ohne Projekt erstellt, arbeitet im selben
 Ordner wie diese Sitzung.
 
+Eine flüchtige Sitzung ohne Projekt arbeitet ebenfalls in einem neuen Ordner. TwiCC löscht diesen
+Ordner und seine Dateien, wenn der Lauf endet, es sei denn, eine andere Sitzung nutzt ihn. Gib das
+Ergebnis, das du brauchst, in die endgültige Antwort.
+
 ### Vertrauen
 
 Wenn du einer Sitzung vertraust, laden Claude Code und Codex die Konfiguration aus ihren Dateien
@@ -22,7 +26,8 @@ Konfiguration ignoriert und die Modi ohne Schutzmechanismen (**Berechtigungen um
 blockiert.
 
 - **Einstellungen → Sitzungen ohne Projekt → Neuen Sitzungen ohne Projekt vertrauen** legt das Vertrauen
-  jeder neuen Sitzung ohne Projekt fest. Eine Änderung gilt nur für neue Sitzungen.
+  jeder neuen Sitzung ohne Projekt fest. Eine Änderung gilt für neue Sitzungen und auch für eine
+  laufende flüchtige Sitzung ohne Projekt, die in einem neuen Ordner arbeitet.
 - Für eine bestehende Sitzung öffne ihr Menü und wähle **Vertrauen…**.
 - Eine Sitzung, die ein Agent aus einer Sitzung ohne Projekt erstellt, teilt das Vertrauen dieser
   Sitzung.

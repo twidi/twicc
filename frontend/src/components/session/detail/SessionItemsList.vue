@@ -41,6 +41,7 @@ import { useCodeCommentsStore } from '../../../stores/codeComments'
 import MessageInput from '../../message/MessageInput.vue'
 import EphemeralActionsBar from './EphemeralActionsBar.vue'
 import { isLaunchedEphemeral } from '../../../utils/ephemeralSessions.js'
+import { isProjectlessSession } from '../../../utils/projectless.js'
 import PendingRequestForm from '../../message/PendingRequestForm.vue'
 import HybridTerminalBlock from '../../message/HybridTerminalBlock.vue'
 import GoalBlock from '../../message/GoalBlock.vue'
@@ -2689,6 +2690,8 @@ defineExpose({
         <wa-callout v-if="isEphemeral" :variant="ephemeralNotice.variant" class="ephemeral-notice">
             <wa-spinner v-if="session.ephemeralPhase === 'running'" slot="icon"></wa-spinner>
             <span>{{ ephemeralNotice.text }}</span>
+            <!-- A projectless run works in a new folder, deleted when the run ends. -->
+            <span v-if="isProjectlessSession(session) && session.ephemeralPhase === 'running'"> {{ $t('session.ephemeral.projectlessFolderNotice') }}</span>
             <span v-if="settingsStore.areCostsShown && session.ephemeralResult?.cost_usd != null"> · {{ n(Number(session.ephemeralResult.cost_usd), { style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 4 }) }}</span>
             <span v-if="session.ephemeralResult?.duration_ms != null">{{ $t('session.history.durationSeconds', { duration: n(session.ephemeralResult.duration_ms / 1000, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) }) }}</span>
         </wa-callout>

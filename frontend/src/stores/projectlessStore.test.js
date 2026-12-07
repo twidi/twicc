@@ -39,10 +39,12 @@ const names = (list) => list.map(member).join('\n')
 const getters = runInNewContext(`({ ${names(['getProject', 'projectlessProject', 'isSessionTargetProject', 'isSessionUntrusted', 'untrustedProjectIds'])} })`, scope)
 const actions = runInNewContext(`({ ${names(['setProjectlessRoot', 'setProjectlessTrustedFolders', 'updateProjectlessFolder', 'setDraftProjectlessFolder'])} })`, scope)
 
+const savedDrafts = []
 const useStore = defineStore('projectless-store-test', {
     state: () => ({ projects: {}, sessions: {}, projectless: { root: null, trustedFolders: new Set() } }),
     getters,
-    actions,
+    // Stub of the IndexedDB writer that `setDraftProjectlessFolder` calls.
+    actions: { ...actions, _saveDraftToIndexedDB(id) { savedDrafts.push(id) } },
 })
 
 const ROOT = '/data/projectless'
@@ -160,6 +162,35 @@ test('setDraftProjectlessFolder sets the folder of a projectless draft only', ()
     assert.equal(store.sessions.sent.projectless_folder, undefined)
     assert.equal(store.sessions.other.projectless_folder, undefined)
     assert.equal(store.isSessionUntrusted(store.sessions.draft), false)
+})
+
+test('setDraftProjectlessFolder turns ephemeral off when the draft joins a folder', () => {
+    const store = makeStore()
+    savedDrafts.length = 0
+    store.sessions = {
+        joins: { id: 'joins', project_id: PROJECTLESS_PROJECT_ID, draft: true, ephemeral: true },
+        clears: { id: 'clears', project_id: PROJECTLESS_PROJECT_ID, draft: true, ephemeral: true },
+    }
+    store.setDraftProjectlessFolder('joins', FOLDER)
+    assert.equal(store.sessions.joins.ephemeral, false)
+    assert.equal(store.sessions.joins.projectless_folder, FOLDER)
+    // The ephemeral flag is persisted with the draft: the change is saved.
+    assert.deepEqual(savedDrafts, ['joins'])
+    // Clearing the folder (a new folder at the send) leaves the flag as it is.
+    store.setDraftProjectlessFolder('clears', null)
+    assert.equal(store.sessions.clears.ephemeral, true)
+    assert.equal(store.sessions.clears.projectless_folder, null)
+    assert.deepEqual(savedDrafts, ['joins'])
+})
+
+test('an ephemeral projectless draft follows the global trust setting', () => {
+    const store = makeStore()
+    // Case A runs in a temporary folder: no folder decision, the global setting decides,
+    // so Bypass permissions follows it.
+    const draft = { project_id: PROJECTLESS_PROJECT_ID, draft: true, ephemeral: true }
+    assert.equal(store.isSessionUntrusted(draft), true)
+    settings.isProjectlessTrustByDefault = true
+    assert.equal(store.isSessionUntrusted(draft), false)
 })
 
 // ─── Trust gate ──────────────────────────────────────────────────────────────

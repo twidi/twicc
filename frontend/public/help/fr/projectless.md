@@ -14,6 +14,10 @@ Chaque session hors projet a son propre dossier de travail, vide au départ. Deu
 projet ne partagent pas ce dossier : l'une ne voit pas les fichiers de l'autre. Une exception : une
 session qu'un agent crée depuis une session hors projet travaille dans le même dossier que celle-ci.
 
+Une session éphémère hors projet travaille aussi dans un nouveau dossier. TwiCC supprime ce dossier
+et ses fichiers à la fin de l'exécution, sauf si une autre session l'utilise. Mettez le résultat dont
+vous avez besoin dans la réponse finale.
+
 ### Confiance
 
 Quand vous faites confiance à une session, Claude Code et Codex chargent la configuration présente
@@ -22,7 +26,8 @@ Sinon, cette configuration est ignorée et les modes sans garde-fou (**Contourne
 **YOLO**) sont bloqués.
 
 - **Paramètres → Sessions hors projet → Faire confiance aux nouvelles sessions hors projet** donne
-  la confiance de chaque nouvelle session hors projet. Un changement s'applique uniquement aux nouvelles sessions.
+  la confiance de chaque nouvelle session hors projet. Un changement s'applique aux nouvelles sessions,
+  et aussi à une session éphémère hors projet en cours qui travaille dans un nouveau dossier.
 - Pour une session existante, ouvrez son menu et choisissez **Confiance…**.
 - Une session qu'un agent crée depuis une session hors projet partage la confiance de cette session.
 

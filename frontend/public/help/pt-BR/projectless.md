@@ -13,6 +13,10 @@ Cada sessão sem projeto tem sua própria pasta de trabalho, vazia no início. D
 não compartilham essa pasta: uma não vê os arquivos da outra. Uma exceção: uma sessão que um agente
 cria a partir de uma sessão sem projeto trabalha na mesma pasta dessa sessão.
 
+Uma sessão efêmera sem projeto também trabalha em uma pasta nova. O TwiCC exclui essa pasta e os
+arquivos dela quando a execução termina, a menos que outra sessão a use. Coloque o resultado de que
+você precisa na resposta final.
+
 ### Confiança
 
 Quando você confia em uma sessão, o Claude Code e o Codex carregam a configuração presente nos
@@ -21,7 +25,8 @@ contrário, essa configuração é ignorada e os modos sem salvaguardas (**Ignor
 são bloqueados.
 
 - **Configurações → Sessões sem projeto → Confiar nas novas sessões sem projeto** define a confiança de
-  cada nova sessão sem projeto. Uma alteração vale apenas para novas sessões.
+  cada nova sessão sem projeto. Uma alteração vale para novas sessões e também para uma sessão
+  efêmera sem projeto em execução que trabalha em uma pasta nova.
 - Para uma sessão existente, abra o menu dela e escolha **Confiança…**.
 - Uma sessão que um agente cria a partir de uma sessão sem projeto compartilha a confiança dessa
   sessão.

@@ -1987,12 +1987,17 @@ export const useDataStore = defineStore('data', {
          * Set the session folder of a projectless draft, just before its first send,
          * so the promoted row reads the folder decision until the server row arrives.
          * Not persisted: `serializeDraftSession` keeps a fixed field list. No-op for a
-         * session that is not a projectless draft.
+         * session that is not a projectless draft. A draft that joins a folder cannot be
+         * ephemeral (the server refuses it): the persisted ephemeral flag turns off.
          */
         setDraftProjectlessFolder(sessionId, folder) {
             const session = this.sessions[sessionId]
             if (!session?.draft || !isProjectlessSession(session)) return
             session.projectless_folder = folder || null
+            if (session.projectless_folder && session.ephemeral) {
+                session.ephemeral = false
+                this._saveDraftToIndexedDB(sessionId)
+            }
         },
         /**
          * Set the archived state of a project.

@@ -157,8 +157,11 @@ const emit = defineEmits(['needs-title', 'request-expand', 'request-collapse', '
 // Get session data to check if it's a draft
 const session = computed(() => store.getSession(props.sessionId))
 const isDraft = computed(() => session.value?.draft === true)
-// A projectless session runs in its own folder: no ephemeral mode, folder trust.
+// A projectless session runs in its own folder, with its folder trust.
 const isProjectless = computed(() => isProjectlessSession(session.value))
+// A projectless draft that joins an existing folder ("Implement in a new session" of
+// a Codex plan) cannot be ephemeral: the server refuses it. A new projectless draft can.
+const joinsFolder = computed(() => isProjectless.value && !!session.value?.projectless_folder)
 // A projectless draft has no files yet (its folder is created at the first
 // send): no @ button, no @ trigger, no @ hint in the placeholder.
 const filePathsAvailable = computed(() => !(isProjectless.value && isDraft.value && !session.value?.projectless_folder))
@@ -208,6 +211,11 @@ const ephemeralDialogRef = ref(null)
 const ephemeralConfirmRef = ref(null)
 const ephemeralDontShowAgain = ref(false)
 const ephemeralButtonId = useId()
+// A projectless run works in a new folder that TwiCC deletes when the run ends.
+const ephemeralTooltip = computed(() => {
+    if (isProjectless.value) return session.value?.ephemeral ? t('composer.ephemeral.projectlessEnabledTooltip') : t('composer.ephemeral.projectlessStartTooltip')
+    return session.value?.ephemeral ? t('composer.ephemeral.enabledTooltip') : t('composer.ephemeral.startTooltip')
+})
 
 function toggleEphemeral() {
     if (session.value?.ephemeral || settingsStore.isEphemeralExplainerSeen) {
@@ -2389,7 +2397,7 @@ defineExpose({ startSelectionCommentSend, selectionCommentSendPending, selection
                 />
 
                 <wa-button
-                    v-if="isDraft && !isProjectless"
+                    v-if="isDraft && !joinsFolder"
                     :id="ephemeralButtonId"
                     appearance="plain"
                     size="small"
@@ -2399,8 +2407,8 @@ defineExpose({ startSelectionCommentSend, selectionCommentSendPending, selection
                 >
                     <wa-icon name="ghost" :label="$t('session.status.ephemeral')" class="ephemeral-icon" :class="{ 'session-state-icon--ephemeral': session?.ephemeral }"></wa-icon>
                 </wa-button>
-                <AppTooltip v-if="isDraft && !isProjectless" :for="ephemeralButtonId">
-                    {{ session?.ephemeral ? $t('composer.ephemeral.enabledTooltip') : $t('composer.ephemeral.startTooltip') }}
+                <AppTooltip v-if="isDraft && !joinsFolder" :for="ephemeralButtonId">
+                    {{ ephemeralTooltip }}
                 </AppTooltip>
 
                 <!-- Hybrid CLI mode toggle (Claude Code, visible sessions only).
@@ -2507,6 +2515,7 @@ defineExpose({ startSelectionCommentSend, selectionCommentSendPending, selection
             <p>{{ $t('composer.ephemeral.transcriptHint') }}</p>
             <p>{{ $t('composer.ephemeral.localStorageHint') }}</p>
             <p>{{ $t('composer.ephemeral.integrationsHint') }}</p>
+            <p v-if="isProjectless">{{ $t('composer.ephemeral.projectlessFolderHint') }}</p>
             <wa-switch :checked="ephemeralDontShowAgain" @change="ephemeralDontShowAgain = $event.target.checked">{{ $t('composer.ephemeral.dontShowAgain') }}</wa-switch>
             <wa-button slot="footer" @click="ephemeralDialogRef.open = false">{{ $t('common.actions.cancel') }}</wa-button>
             <wa-button ref="ephemeralConfirmRef" slot="footer" variant="brand" @click="confirmEphemeral">{{ $t('composer.ephemeral.confirm') }}</wa-button>

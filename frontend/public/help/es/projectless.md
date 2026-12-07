@@ -13,6 +13,10 @@ Cada sesión sin proyecto tiene su propia carpeta de trabajo, vacía al principi
 proyecto no comparten esta carpeta: una no ve los archivos de la otra. Una excepción: una sesión que
 un agente crea desde una sesión sin proyecto trabaja en la misma carpeta que esa sesión.
 
+Una sesión efímera sin proyecto también trabaja en una carpeta nueva. TwiCC elimina esta carpeta y
+sus archivos cuando termina la ejecución, salvo que otra sesión la use. Pon el resultado que
+necesitas en la respuesta final.
+
 ### Confianza
 
 Cuando confías en una sesión, Claude Code y Codex cargan la configuración presente en sus archivos
@@ -20,7 +24,8 @@ Cuando confías en una sesión, Claude Code y Codex cargan la configuración pre
 se ignora y los modos sin salvaguardas (**Omitir permisos**, **YOLO**) se bloquean.
 
 - **Configuración → Sesiones sin proyecto → Confiar en las nuevas sesiones sin proyecto** da la confianza
-  de cada nueva sesión sin proyecto. Un cambio se aplica solo a las sesiones nuevas.
+  de cada nueva sesión sin proyecto. Un cambio se aplica a las sesiones nuevas, y también a una
+  sesión efímera sin proyecto en ejecución que trabaja en una carpeta nueva.
 - Para una sesión existente, abre su menú y elige **Confianza…**.
 - Una sesión que un agente crea desde una sesión sin proyecto comparte la confianza de esa sesión.
 
