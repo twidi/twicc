@@ -33,7 +33,7 @@ import orjson
 
 from twicc.atomic_json import atomic_write_json
 from twicc.paths import get_projectless_temporary_path
-from twicc.projectless import projectless_root, session_folder_of
+from twicc.projectless import projectless_root, require_session_folder, session_folder_of
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +59,8 @@ _lock = threading.Lock()
 _folders: dict[str, TemporaryFolder] = {}
 
 # Set by the startup pass once it has decided on every previous folder.
+# Rebound by assignment: read it as ``temporary_folders.startup_pass_done``,
+# never import the name (an imported copy keeps its old value).
 startup_pass_done: bool = False
 
 
@@ -176,9 +178,12 @@ def _drop_own(folder: str, run_id: str) -> None:
 def note_used(folder: str) -> None:
     """A recorded session uses ``folder``: it becomes a normal folder and leaves the list.
 
-    Never awaits and never touches the DB. Costs one dict lookup when the
-    folder is not listed.
+    Never awaits and never touches the DB. Costs one dict lookup, without
+    the lock, when the folder is not listed (the normal path: every
+    projectless row the watcher and the initial sync create).
     """
+    if folder not in _folders:
+        return
     drop(folder)
 
 
@@ -271,8 +276,7 @@ async def create_temporary_folder(folder: str, *, run_id: str) -> None:
     not a session folder, and any other ``OSError`` of the creation (its
     entry dropped).
     """
-    if not folder or session_folder_of(folder) != folder:
-        raise ValueError(f"Not a projectless session folder: {folder!r}")
+    require_session_folder(folder)
     await asyncio.to_thread(_create_sync, folder, run_id)
 
 
@@ -300,5 +304,4 @@ __all__ = [
     "note_used",
     "set_retry_after",
     "set_scanned_from",
-    "startup_pass_done",
 ]

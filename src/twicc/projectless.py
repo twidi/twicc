@@ -116,6 +116,12 @@ def session_folder_of(path: str | None) -> str | None:
     return prefix + first_segment
 
 
+def require_session_folder(path: str) -> None:
+    """Raise ``ValueError`` when ``path`` is not a session folder (the root, a subdirectory, a path outside)."""
+    if not path or session_folder_of(path) != path:
+        raise ValueError(f"Not a projectless session folder: {path!r}")
+
+
 def folder_outside_root(folder: str | None) -> bool:
     """Return whether a recorded session folder is no longer under the current root.
 

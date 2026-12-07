@@ -239,3 +239,17 @@ def test_reserve_skips_rows_sessions_and_listed_names(monkeypatch):
 
     assert not os.path.exists(folder_path("aaaaaa"))
     assert folders.reserve_session_folder() == folder_path("dddddd")
+
+
+def test_note_used_skips_the_lock_for_an_unlisted_folder(monkeypatch):
+    """The normal path (every projectless row created) costs one dict lookup, no lock."""
+
+    class NoLock:
+        def __enter__(self):
+            raise AssertionError("the lock was taken")
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(temporary_folders, "_lock", NoLock())
+    temporary_folders.note_used(folder_path())

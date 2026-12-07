@@ -39,7 +39,7 @@ from twicc.projectless import (
     is_projectless,
     new_folder_name,
     projectless_root,
-    session_folder_of,
+    require_session_folder,
 )
 from twicc.provider_homes import claude_projects_dir
 from twicc.providers.db_writer import run_under_db_write_lock
@@ -169,11 +169,6 @@ def reserve_session_folder() -> str:
     return f"{root}/{new_folder_name(is_taken)}"
 
 
-def _require_session_folder(path: str) -> None:
-    if not path or session_folder_of(path) != path:
-        raise ValueError(f"Not a projectless session folder: {path!r}")
-
-
 def _make_folder(path: str) -> None:
     os.makedirs(projectless_root(), exist_ok=True)
     os.mkdir(path)
@@ -186,7 +181,7 @@ async def create_session_folder(path: str) -> None:
     Raises ``FileExistsError`` when the folder exists, ``ValueError`` for a
     path that is not a session folder.
     """
-    _require_session_folder(path)
+    require_session_folder(path)
     await asyncio.to_thread(_make_folder, path)
     folder, _ = await run_under_db_write_lock(lambda: sync_to_async(_get_or_create_folder)(path))
     await _broadcast(path, folder.trusted)
@@ -234,7 +229,7 @@ async def ensure_folder_projected(path: str, provider: Provider) -> None:
     false, so the next start tries again.
     """
     try:
-        _require_session_folder(path)
+        require_session_folder(path)
         flag = _PROJECTION_FLAGS[Provider(provider)]
         if await ProjectlessFolder.objects.filter(path=path, **{flag: True}).aexists():
             return
@@ -271,7 +266,7 @@ async def set_folder_trust(path: str, trusted: bool, *, background: bool = False
     the save and the broadcast. Raises ``ValueError`` for a path that is not a
     session folder (the root, a subdirectory).
     """
-    _require_session_folder(path)
+    require_session_folder(path)
     await run_under_db_write_lock(lambda: sync_to_async(_save_decision)(path, trusted))
     await _broadcast(path, trusted)
     if background:
