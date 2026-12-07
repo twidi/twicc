@@ -2,8 +2,11 @@
 
 Opt-in: ``TWICC_CODEX_INTEGRATION=1`` and the downloaded Codex runtime. Codex runs in a
 throwaway ``HOME`` / ``CODEX_HOME`` (the ``provider_home`` fixture) and talks to a local
-HTTP model: no account, no remote call. The agent is a normal one: a ``Session`` row, a
-rollout, a ``ProcessRun`` and a completion journal, registered by the real manager.
+HTTP model: no account, no remote call. The agent is a normal one, registered by the real
+manager: a rollout, a ``ProcessRun`` and a completion journal. No ``Session`` row is seeded:
+as in the backend, the agent creates it through the watcher before its first turn
+(``CodexAgent._ensure_async_question_session``), and the watcher syncs the rollout into it.
+The tests run that sync themselves (:func:`watch_rollouts`).
 """
 
 import asyncio
@@ -34,9 +37,6 @@ pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.skipif(
     os.environ.get("TWICC_CODEX_INTEGRATION") != "1" or not is_runtime_ready(),
     reason="requires downloaded Codex runtime and explicit local integration opt-in",
 )]
-
-PROJECT_ID = "codex-runtime-project"
-
 
 class LocalModel:
     """A local Responses endpoint served on a thread; ``respond(body)`` answers each POST."""
@@ -119,10 +119,12 @@ def rollout_paths(codex_home: Path, thread_id: str) -> list[Path]:
 async def normal_agent(tmp_path, codex_home: Path, settings: AgentSettings, manager):
     """A real Codex thread and a normal agent registered by ``manager``.
 
-    The ``Session`` row is seeded the way the watcher creates it from the rollout,
-    so the completion journal can commit. ``start(text, images=…)`` registers and
-    starts the agent through ``_register_and_start``.
+    As for a new session in the backend, the project exists (a session is created
+    inside a project) and the ``Session`` row does not: the agent creates it through
+    the watcher before its first turn. ``start(text, images=…)`` registers and starts
+    the agent through ``_register_and_start``.
     """
+    from twicc.projectless import project_id_for_cwd
     from twicc.providers import db_writer
 
     home = codex_home.parent
@@ -136,15 +138,16 @@ async def normal_agent(tmp_path, codex_home: Path, settings: AgentSettings, mana
     db_writer.start_db_writer()
     agent = None
     try:
+        project_id = project_id_for_cwd(str(tmp_path))
+        await asyncio.to_thread(Project.objects.create, id=project_id, directory=str(tmp_path))
         thread = await codex.thread_start_with_policy(cwd=str(tmp_path))
-        project = await asyncio.to_thread(Project.objects.create, id=PROJECT_ID, directory=str(tmp_path))
-        await asyncio.to_thread(Session.objects.create, id=thread.id, project=project, provider=Provider.CODEX)
-        agent = CodexAgent(thread.id, PROJECT_ID, str(tmp_path), settings, codex, thread, work_dirs=[])
+        agent = CodexAgent(thread.id, project_id, str(tmp_path), settings, codex, thread, work_dirs=[])
         agent._broadcast_stream_event = AsyncMock()
         agent._broadcast_process_label = AsyncMock()
         agent._reconcile_context = AsyncMock()
 
         async def start(text, images=None):
+            assert not await asyncio.to_thread(Session.objects.filter(id=agent.session_id).exists)
             await manager._register_and_start(agent, text, resume=False, images=images)
             # The normal start path persisted the process run.
             assert agent.process_run is not None
@@ -153,14 +156,36 @@ async def normal_agent(tmp_path, codex_home: Path, settings: AgentSettings, mana
         yield start
     finally:
         try:
-            if agent is not None and agent.state != AgentState.DEAD:
-                await agent.interrupt_or_kill("manual")
+            if agent is not None:
+                if agent.state != AgentState.DEAD:
+                    await agent.interrupt_or_kill("manual")
+                # As the backend stops: the agent's end completes, then the manager stops
+                # its monitors, before the DB writer stops.
+                await settle_agent_end(agent)
+            await manager.shutdown()
         finally:
             await codex.close()
             if agent is not None and agent._turn_task and not agent._turn_task.done():
                 agent._turn_task.cancel()
                 await asyncio.gather(agent._turn_task, return_exceptions=True)
             await db_writer.stop_db_writer()
+
+
+async def settle_agent_end(agent, timeout=10.0):
+    """Wait until every task of the dead ``agent`` has ended, before the DB writer stops.
+
+    ``wait_for_dead`` returns after the first DEAD transition. An agent can transition
+    twice (a kill, then its completion timer), and the later work still writes (final
+    title drain, ``last_stopped_at``): wait for every task named after the session too.
+    """
+    assert await agent.wait_for_dead(), "the agent's DEAD callback never completed"
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    current = asyncio.current_task()
+    while pending := [task for task in asyncio.all_tasks()
+                      if agent.session_id in task.get_name() and task is not current and not task.done()]:
+        assert loop.time() < deadline, [task.get_name() for task in pending]
+        await asyncio.wait(pending, timeout=deadline - loop.time())
 
 
 async def wait_threads_idle(codex, thread_ids, timeout=10.0):
@@ -173,28 +198,41 @@ async def wait_threads_idle(codex, thread_ids, timeout=10.0):
             await asyncio.sleep(0.05)
 
 
-async def watch_rollouts(codex_home: Path, thread_ids):
-    """Sync these threads' rollouts through the real Codex watcher, then settle its relays."""
+async def watch_rollouts(codex_home: Path, thread_ids, timeout=5.0):
+    """Sync these threads' rollouts through the real Codex watcher, then settle its relays.
+
+    The first sync of a subagent thread creates its ``Session`` row, as the backend's watcher does.
+    """
     from channels.layers import get_channel_layer
     from watchfiles import Change
 
     from twicc.providers.codex.sessions_watcher import get_watcher
 
     watcher = get_watcher()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
     for thread_id in thread_ids:
-        (path,) = rollout_paths(codex_home, thread_id)
-        parsed = await watcher.parse_session_file(path)
-        assert parsed is not None, path
-        await watcher.sync_and_broadcast(path, parsed, Change.modified, get_channel_layer())
+        # Codex writes the rollout lazily: wait for a file whose first line names the thread.
+        while True:
+            paths = rollout_paths(codex_home, thread_id)
+            parsed = await watcher.parse_session_file(paths[0]) if paths else None
+            if parsed is not None:
+                break
+            assert loop.time() < deadline, f"no readable rollout for {thread_id}"
+            await asyncio.sleep(0.02)
+        await watcher.sync_and_broadcast(paths[0], parsed, Change.modified, get_channel_layer())
+        synced = Session.objects.filter(id=thread_id, last_line__gt=0)
+        assert await asyncio.to_thread(synced.exists), thread_id
     relays = [task for task in asyncio.all_tasks() if task.get_name().startswith("subagents-")]
     await asyncio.gather(*relays)
 
 
 @pytest.fixture
 def registered_manager(provider_home, monkeypatch):
-    """Make the real Codex manager the registry's one, as the backend does, for the watcher relays.
+    """Make the real Codex manager the registry's one, as the backend does, for the watcher.
 
     The watcher is the backend's one, not started: a test syncs the rollouts itself.
+    The global registry is never built.
     """
     from twicc.agent import registry
     from twicc.providers.codex import sessions_watcher
@@ -203,15 +241,24 @@ def registered_manager(provider_home, monkeypatch):
     watcher = sessions_watcher.CodexSessionsWatcher()
     monkeypatch.setattr(sessions_watcher, "get_watcher", lambda: watcher)
     manager = CodexAgentManager()
+    # A local registry of real managers, as the backend's: the watcher reads both providers.
     managers = registry.AgentManagerRegistry()
-    managers._managers = {Provider.CODEX: manager}
+    managers._managers[Provider.CODEX] = manager
+    monkeypatch.setattr(registry, "_registry", None)
     monkeypatch.setattr(registry, "get_agent_manager_registry", lambda: managers)
-    return manager
+    yield manager
+    assert registry._registry is None, "a global agent manager registry was built"
 
 
-@pytest.mark.parametrize("spawn_child", [False, True])
-def test_final_answer_and_delayed_ending_confirmation(tmp_path, provider_home, registered_manager, spawn_child):
-    """The real agent loop drives the turn; its physical end feeds the completion controller."""
+@pytest.mark.parametrize("scenario", ["root", "subagent"])
+def test_final_answer_and_delayed_ending_confirmation(tmp_path, provider_home, registered_manager, scenario):
+    """The real agent loop drives the turn; its physical end feeds the completion controller.
+
+    ``root``: the watcher syncs the rollout before the candidate deadline. ``subagent``: the
+    turn ends while a native subagent runs; the hold keeps it open until the watcher relays
+    the child's end.
+    """
+    spawn_child = scenario == "subagent"
     release_child = threading.Event()
     child_requested = threading.Event()
     root_thread_id: list[str] = []
@@ -248,7 +295,10 @@ def test_final_answer_and_delayed_ending_confirmation(tmp_path, provider_home, r
             async with normal_agent(tmp_path, provider_home.codex, AgentSettings(), registered_manager) as start:
                 agent = await start("Return the final answer after your work.")
                 await agent._turn_task
-                if spawn_child:
+                if scenario == "root":
+                    await watch_rollouts(provider_home.codex, [agent.session_id])
+                    await assert_ending_confirmed_after_delay(agent)
+                else:
                     assert agent._live_subagents, "No actual provider-created subagent"
                     assert child_requested.is_set(), "Child never requested the local model"
                     # The root turn ended while its child runs: the hold keeps the turn open, with no candidate.
@@ -264,11 +314,8 @@ def test_final_answer_and_delayed_ending_confirmation(tmp_path, provider_home, r
                     await watch_rollouts(provider_home.codex, [agent.session_id, *child_ids])
                     assert agent._subagent_hold_active is False
                     assert not agent._live_subagents
-                await assert_ending_confirmed_after_delay(agent)
-                if spawn_child:
+                    await assert_ending_confirmed_after_delay(agent)
                     assert len(model.requests) >= 3
-                    for child_id in child_ids:
-                        assert rollout_paths(provider_home.codex, child_id), "no rollout for the child"
                 return agent.session_id
 
         session_id = asyncio.run(asyncio.wait_for(run(), 40))
@@ -346,6 +393,7 @@ def test_agent_runtime_controls(tmp_path, provider_home, registered_manager, mod
                         # The agent logs the provider error.
                         assert "LOCAL_FAILURE_MARKER" in caplog.text
                     else:
+                        await watch_rollouts(provider_home.codex, [agent.session_id])
                         await assert_ending_confirmed_after_delay(agent)
                 if mode == "approval":
                     outputs = [
