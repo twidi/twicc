@@ -71,12 +71,13 @@ function openSession(session) {
     border-radius: var(--wa-panel-border-radius);
 }
 
-/* The list is as high as its rows, up to a box of the timeline module's height:
-   past it, the list scrolls (the sidebar's own scroller). At its ends, the wheel
-   goes on with the home: the scroller's `contain` (no chaining, right in the
-   sidebar) would stop the page over any list, even one that does not scroll. */
+/* The list is as high as its rows, up to the box of the projects and timeline
+   modules (600px, the card's padding and borders included): past it, the list
+   scrolls (the sidebar's own scroller). At its ends, the wheel goes on with the
+   home: the scroller's `contain` (no chaining, right in the sidebar) would stop
+   the page over any list, even one that does not scroll. */
 .home-session-list :deep(.session-list) {
-    max-height: 600px;
+    max-height: calc(600px - var(--wa-space-2xs) - 2 * var(--wa-panel-border-width));
     overscroll-behavior: auto;
     /* The separator lines stop where the rows' content does (the row's own padding): at the
        project icon on the left, at the state icon on the right. */
