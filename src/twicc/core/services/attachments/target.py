@@ -168,9 +168,9 @@ async def resolve_existing_session_plan_target(
 ) -> PlanTarget:
     """The composer attachment ``PlanTarget`` of a message to an existing session.
 
-    Shared by the WS handler and the send service (phase 2 design §4.5.4), both inside the
-    session's send lane; *live_agent* is that session's live agent, if any. See
-    :func:`resolve_plan_target` for the fields.
+    The shared entry point for existing sessions: the WS handler and the send service both
+    resolve through it (phase 2 design §4.5.4). *live_agent* is that session's live agent, if
+    any. See :func:`resolve_plan_target` for the fields.
     """
     return await resolve_plan_target(
         provider=provider,

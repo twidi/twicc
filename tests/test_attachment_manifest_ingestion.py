@@ -74,7 +74,11 @@ def hybrid_path(owner: str, hex12: str = "0123456789ab", ext: str = ".png") -> s
 
 
 def legacy_reference_manifest(manifest: AttachmentManifest, paths: tuple[str | None, ...]) -> str:
-    """The literal block the former hybrid CLI mode wrote: each inline entry ends with its ``@`` reference."""
+    """The literal block the former hybrid CLI mode wrote: each inline entry ends with its ``@`` reference.
+
+    Names are written as is, without the builder's entity escaping: they must not contain ``&<>@``
+    (the helper reproduces the old builder only for plain names).
+    """
     lines = [
         "<twicc:attachments>",
         "Files the user attached to this message, in the order they attached them.",

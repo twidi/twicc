@@ -454,6 +454,8 @@ def test_command_is_refused_before_any_entry_is_loaded():
     with pytest.raises(AttachmentPlanError) as exc:
         plan_attachments((missing,), CODEX, text="/compact")
     assert exc.value.code == "attachments_with_command"
+    # Without refs, the empty plan returns before the command check: a command alone is fine.
+    assert plan_attachments((), CODEX, text="/compact").entries == ()
 
 
 def test_slash_text_is_allowed_for_claude_sdk(root):  # noqa: F811
