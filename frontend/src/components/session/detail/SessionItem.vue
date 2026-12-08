@@ -1161,10 +1161,9 @@ wa-details.item-details:has(+ wa-details)::part(base) {
 /* Common style for wa-detail and wa-detail.items-details */
 wa-details {
     /* Fall back to --wa-space-m when --card-spacing is undefined (e.g. a
-       wa-details outside a session card, like the hybrid dialog): without the
-       fallback, var(--card-spacing) resolves to nothing, the whole min() is
-       invalid, and --spacing collapses to 0 — leaving the details with no
-       padding. */
+       wa-details outside a session card): without the fallback,
+       var(--card-spacing) resolves to nothing, the whole min() is invalid, and
+       --spacing collapses to 0 — leaving the details with no padding. */
     --spacing: min(var(--card-spacing, var(--wa-space-m)), var(--wa-space-m));
 }
 

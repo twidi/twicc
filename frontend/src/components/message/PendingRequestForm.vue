@@ -93,7 +93,7 @@ function restore() {
 
 /**
  * Restore from the minimized bar only — no-op in normal/maximized states.
- * Used by the hybrid terminal block's pending badge to bring the form back.
+ * Used by the footer accordion to bring the form back when it opens it.
  */
 function restoreIfMinimized() {
     if (isMinimized.value) restore()
@@ -141,8 +141,8 @@ watch(isMinimized, (min) => {
 })
 
 // Expose minimize so the parent can reduce this request when the composer
-// opens, restoreIfMinimized for the hybrid pending badge, and requestFocus so
-// the accordion can move focus into the form when it opens it.
+// opens, restoreIfMinimized so the accordion can bring it back, and
+// requestFocus so the accordion can move focus into the form when it opens it.
 defineExpose({ minimize, restoreIfMinimized, requestFocus })
 
 /**

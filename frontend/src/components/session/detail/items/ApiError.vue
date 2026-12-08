@@ -151,8 +151,8 @@ function resolveResendText() {
 /**
  * Re-drive the failed turn by re-sending its original text only. Attachments
  * are NOT re-sent: the delivered message (text + images) already lives in the
- * agent's context — restored from its own JSONL on resume (SDK) or held by the
- * live CLI (hybrid) — so resending them would only duplicate the images.
+ * agent's context — restored from its own JSONL on resume — so resending them
+ * would only duplicate the images.
  * Carries the session's CURRENT settings untouched (the backend overwrites the
  * stored bundle with the payload, so omitting them would reset forced settings
  * to "use global default"), mirroring the composer / failed-send Retry.

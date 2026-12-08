@@ -450,11 +450,8 @@ const setModeSuggestion = computed(() =>
 // Options for the mode picker, normalized to ``{mode, disabled}`` objects.
 // The SDK path injects a synthetic suggestion carrying the full
 // `_modeOptions` list (backend-built, with disabled entries for the
-// untrusted floor); hybrid sessions pass the hook's native setMode
-// suggestion verbatim, which carries a single concrete `mode` (e.g.
-// acceptEdits, the TUI's "allow all edits during this session") — render it
-// as the lone, always-enabled switch option (the untrusted floor is
-// enforced CLI-side in hybrid).
+// untrusted floor). A suggestion without that list but with a single concrete
+// `mode` (e.g. acceptEdits) renders as the lone, always-enabled switch option.
 const modeOptions = computed(() => {
     const suggestion = setModeSuggestion.value
     if (!suggestion) return []

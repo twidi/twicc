@@ -485,7 +485,7 @@ const { capturePin, footerEnter, footerLeave, vFooterEnter } = provideFooterMoti
     getScrollEl: getScrollerElement,
     isAtBottom: () => !!scrollerRef.value?.isAtBottom(),
 })
-// A block mounts or unmounts (or the hybrid notice appears): read the chat's gap to the
+// A block mounts or unmounts (or the legacy hybrid notice appears): read the chat's gap to the
 // bottom before the DOM changes (the enter / leave motion pins it).
 watch(
     [
@@ -3123,6 +3123,7 @@ defineExpose({
     padding: var(--wa-space-s);
 }
 
+/* Legacy of the removed hybrid CLI mode (D1): the notice of a former hybrid session. */
 .hybrid-disabled-notice {
     padding: var(--wa-space-s);
 }

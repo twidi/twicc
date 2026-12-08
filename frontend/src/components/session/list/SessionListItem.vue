@@ -754,6 +754,7 @@ function handleMenuSelect(event) {
         return
     }
     if (action === 'move-session') {
+        // Legacy of the removed hybrid CLI mode (D1): a former hybrid session cannot move.
         if (showMoveEntry.value && !session.hybrid) {
             window.dispatchEvent(new CustomEvent('twicc:open-session-move-dialog', { detail: { sessionId: session.id } }))
         }
@@ -1139,6 +1140,7 @@ function handleMenuSelect(event) {
                 <wa-icon slot="icon" name="shield-halved"></wa-icon>
                 {{ $t('session.projectless.trust') }}
             </wa-dropdown-item>
+            <!-- Legacy of the removed hybrid CLI mode (D1): the reason of the disabled move entry. -->
             <wa-dropdown-item v-if="!isProjectless" value="edit-project" :aria-describedby="showMoveEntry && session.hybrid ? rowId('move-disabled') : null">
                 <wa-icon slot="icon" name="pencil"></wa-icon>
                 <!-- The project is named with the same badge as everywhere else
@@ -1153,6 +1155,7 @@ function handleMenuSelect(event) {
                     </span>
                 </span>
             </wa-dropdown-item>
+            <!-- Legacy of the removed hybrid CLI mode (D1): a former hybrid session cannot move. -->
             <wa-dropdown-item v-if="showMoveEntry" value="move-session" :disabled="session.hybrid">
                 <wa-icon slot="icon" name="folder-tree"></wa-icon>
                 {{ $t('session.move.action') }}

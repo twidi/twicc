@@ -125,8 +125,8 @@ const hasAnnotations = computed(() => {
 })
 
 // Auto-resume fallback (main session only): the notice sits under the last
-// error card; when no card ends the session (a hybrid failure can lack one),
-// the header shows it instead.
+// error card; when no error card ends the session (the last displayed item is
+// something else), the header shows it instead.
 const showAutoResume = computed(() =>
     props.mode === 'session' && !!session.value?.auto_resume && !!session.value?.project_id
     && store.autoResumeErrorCardLine(props.sessionId) == null
@@ -390,8 +390,8 @@ function handleStopAgent() {
 
 // Whether the current turn can be interrupted in place (without killing the
 // session). Only while a real process is actively working (ASSISTANT_TURN), on
-// a provider whose runtime wired the soft-interrupt hook (Claude Code SDK +
-// hybrid, Codex). The button auto-hides as soon as the turn ends (state leaves
+// a provider whose runtime wired the soft-interrupt hook (Claude Code SDK,
+// Codex). The button auto-hides as soon as the turn ends (state leaves
 // ASSISTANT_TURN).
 const canInterruptTurn = computed(() => {
     const ps = processState.value
@@ -415,9 +415,9 @@ function handleInterrupt() {
     interrupting.value = true
     interruptSession(props.sessionId)
     // Safety net: the watch above clears the spinner on the normal USER_TURN
-    // transition. But a hybrid interrupt can fail (a TUI dialog stays up past
-    // its ~15s backend cap), leaving the turn running — clear the transient
-    // feedback anyway so the button doesn't spin forever.
+    // transition. But an interrupt can have no effect (the agent ignores or
+    // loses it), leaving the turn running — clear the transient feedback
+    // anyway so the button doesn't spin forever.
     setTimeout(() => { interrupting.value = false }, 17000)
 }
 

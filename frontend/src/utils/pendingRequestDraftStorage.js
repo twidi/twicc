@@ -7,8 +7,7 @@
 // data store already persists. This module gives that form the same safety net.
 //
 // Keyed by (sessionId, requestId). A request id is unique and never reused:
-// Claude Code SDK mints a uuid4 per `can_use_tool` call, hybrid mode uses the
-// hook drop-file nonce (suffixed with a nanosecond timestamp), and Codex passes
+// Claude Code SDK mints a uuid4 per `can_use_tool` call, and Codex passes
 // through its own `approvalId`/`itemId`. So a restarted process asking a
 // *different* question can never match a stored draft — the mismatch case needs
 // no special handling. `payloadHash` is the belt-and-braces check: the hash of

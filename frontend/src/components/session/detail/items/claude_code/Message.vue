@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { SYNTHETIC_ITEM } from '../../../../../constants'
 import { useDataStore } from '../../../../../stores/data'
 import { emptyAssistantMessageMarkdown, showEmptyAssistantNotice } from '../../../../../utils/emptyMessage'
-import { hybridAttachmentImageUrl, messageAttachmentLayout } from '../../../../../utils/attachmentStrip'
+import { messageAttachmentLayout, referenceAttachmentImageUrl } from '../../../../../utils/attachmentStrip'
 import { useAttachmentStripContext } from '../../../../../composables/useAttachmentStripContext'
 import AttachmentStrip from '../../../../media/AttachmentStrip.vue'
 import ContentList from './ContentList.vue'
@@ -109,13 +109,14 @@ const dataStore = useDataStore()
 // Attachments of a user message (spec 2026-10-03 §10.2): one ordered strip
 // from the top-level `twicc_attachments` manifest (or the optimistic / failed
 // bubble's `attachmentItems`); the native media blocks it binds are then not
-// rendered on their own. A hybrid message is a plain string: its inline
-// entries are chips. Without either, `strip` is null and the legacy rendering
-// stays.
+// rendered on their own. A string message (a legacy line of the former hybrid
+// CLI) has no native block: its inline entries are chips. Without either,
+// `strip` is null and the legacy rendering stays.
 const { share: attachmentShareMode, openArtifact } = useAttachmentStripContext(() => props.sessionId)
-// A hybrid inline image has no native block: its thumbnail is served from the
-// CLI's own record of the file (not available in a share: icon tile).
-const hybridImageUrl = (reference) => hybridAttachmentImageUrl({
+// An inline image of a string message has no native block: its thumbnail is
+// served from the CLI's own record of the file (not available in a share: icon
+// tile).
+const referenceImageUrl = (reference) => referenceAttachmentImageUrl({
     projectId: props.projectId,
     sessionId: props.sessionId,
     lineNum: props.lineNum,
@@ -124,9 +125,9 @@ const hybridImageUrl = (reference) => hybridAttachmentImageUrl({
 const attachmentLayout = computed(() => {
     if (props.role !== 'user') return { strip: null, hiddenIndices: [] }
     return messageAttachmentLayout(props.data, contentItems.value, {
-        hybrid: typeof props.data?.message?.content === 'string',
+        stringContent: typeof props.data?.message?.content === 'string',
         share: attachmentShareMode,
-        imageUrl: attachmentShareMode || props.parentSessionId ? null : hybridImageUrl,
+        imageUrl: attachmentShareMode || props.parentSessionId ? null : referenceImageUrl,
     })
 })
 

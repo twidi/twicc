@@ -28,6 +28,7 @@ const cancelButton = ref(null)
 const formId = 'session-move-form'
 const liveSession = computed(() => store.getSession(s.session?.id))
 const session = computed(() => liveSession.value || s.session)
+// Legacy of the removed hybrid CLI mode (D1): a former hybrid session cannot move.
 const eligible = computed(() => canOfferSessionMove(liveSession.value, store) && !liveSession.value.hybrid)
 const destination = computed(() => store.getProject(s.destination))
 const currentProject = computed(() => s.source)

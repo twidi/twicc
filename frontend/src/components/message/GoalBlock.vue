@@ -4,7 +4,7 @@ const { t } = useI18n()
 // Footer bar surfacing the session's current goal (the last entry of the
 // ``Session.goals`` lifecycle history — see the backend ``providers/goals.py``
 // docstring for the shape). Sits at the very top of the session-footer stack,
-// above the pending-request form / hybrid terminal / composer.
+// above the pending-request form / composer.
 //
 // Unlike its footer siblings the resting state is the single-line collapsed
 // bar; opening it (4th accordion panel in SessionItemsList) reveals a

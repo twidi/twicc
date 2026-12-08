@@ -2,12 +2,11 @@
 // Design: docs/plans/2026-09-30-footer-blocks-motion-design.md §4.
 //
 // SessionItemsList provides one controller; each footer block (goal, pending request form,
-// hybrid terminal, composer) attaches its wrapper to it. A change of the block's shape
-// animates the wrapper's height between two measures (FLIP on height: a pre watcher reads
-// the old DOM, a post watcher the new one); a mount or unmount goes through the Transition
-// hooks; maximize and restore animate the block's inset inside the list. While footer
-// animations run, a ResizeObserver keeps the chat at the distance from the bottom it had
-// before the change.
+// composer) attaches its wrapper to it. A change of the block's shape animates the wrapper's
+// height between two measures (FLIP on height: a pre watcher reads the old DOM, a post
+// watcher the new one); a mount or unmount goes through the Transition hooks; maximize and
+// restore animate the block's inset inside the list. While footer animations run, a
+// ResizeObserver keeps the chat at the distance from the bottom it had before the change.
 //
 // The controller only cancels the Web Animations it created (never a CSS animation or
 // transition), and never waits for `finished` to clean up: a handler attached after

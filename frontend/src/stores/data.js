@@ -1263,8 +1263,8 @@ export const useDataStore = defineStore('data', {
          *  - ``null`` — a displayed item follows this api_error (not the last
          *    turn), there is no recoverable predecessor, a send is already in
          *    flight, or the agent is already starting/working.
-         * Purely DB-derived (survives reload, identical SDK/hybrid). The caller
-         * gates on ``isApiErrorMessage`` (terminal shape) first; intermediate
+         * Purely DB-derived (survives reload). The caller gates on
+         * ``isApiErrorMessage`` (terminal shape) first; intermediate
          * retry-progress items never reach here.
          * @param {string} sessionId
          * @param {number} lineNum - this api_error item's line number
@@ -1303,8 +1303,8 @@ export const useDataStore = defineStore('data', {
          * (design 2026-12-02-provider-error-auto-resume, §4.11): the last
          * DISPLAYED item (ALWAYS / COLLAPSIBLE, same rule as
          * ``apiErrorRecovery``) when it is an ``api_error``, else null. Null
-         * also when the session has no series: the session header then shows
-         * the notice instead (a hybrid failure can lack a card).
+         * also when the session has no series. With a series and no such
+         * card, the session header shows the notice instead.
          */
         autoResumeErrorCardLine: (state) => (sessionId) => {
             if (!state.sessions[sessionId]?.auto_resume) return null
