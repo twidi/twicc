@@ -223,6 +223,10 @@ def check_case(browser, origin, kind, mode, timeout, screenshot_dir):
             route.fulfill(json={"bookmarks": []})
         elif path == "/api/mcp/":
             route.fulfill(json={"connections": [], "requests": [], "config": {}, "protection": {}})
+        elif path == "/api/home-directory/" and mode == "login":
+            # No bootstrap before login: the app asks for the home directory, and the
+            # real auth middleware refuses it.
+            route.fulfill(status=401, json={"error": "Authentication required"})
         else:
             raise AssertionError(f"Unexpected API request: {route.request.method} {path}")
 
@@ -308,6 +312,8 @@ def check_case(browser, origin, kind, mode, timeout, screenshot_dir):
             for error in set(errors)
             if not (mode in ("denied", "bootstrap-failure") and expected_error in error)
             and not (mode == "bootstrap-failure" and "503 (Service Unavailable)" in error)
+            # The refused home-directory request of the login page (see `api`).
+            and not (mode == "login" and "401 (Unauthorized)" in error)
         ]
         assert not unexpected, f"Unexpected JavaScript errors: {unexpected}"
         label = f"{mode}-{kind}"
