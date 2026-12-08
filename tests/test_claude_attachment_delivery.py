@@ -541,7 +541,7 @@ def test_pending_settings_restart_starts_with_the_parked_content(monkeypatch):
     from twicc.providers.helpers import get_provider_helpers
 
     manager = _manager([])
-    agent = FakeAgent([])
+    agent = manager._agents["session-id"] = FakeAgent([])  # the live agent of the session
     content = _text_content("")
     manager._pending_after_restart["session-id"] = {"text": "", "images": None, "documents": None, "content": content}
     requested = AgentSettings(effort="max")
@@ -566,7 +566,7 @@ def test_pending_settings_restart_keeps_the_legacy_parked_shape(monkeypatch):
     from twicc.providers.helpers import get_provider_helpers
 
     manager = _manager([])
-    agent = FakeAgent([])
+    agent = manager._agents["session-id"] = FakeAgent([])  # the live agent of the session
     manager._pending_after_restart["session-id"] = {"text": "hi", "images": None, "documents": None}
     monkeypatch.setattr(
         models.Session, "objects",

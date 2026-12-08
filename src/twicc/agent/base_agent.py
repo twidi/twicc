@@ -197,6 +197,13 @@ class BaseAgent(StopOriginMixin):
         # shutdown sequence — only proceed once any DB writes performed in
         # the DEAD callback under ``run_under_db_write_lock`` have committed.
         self._dead_callback_done_event = asyncio.Event()
+        # An agent dies once. The first ``_transition_to_dead`` owns the death
+        # and runs the DEAD callback in its notify task. A later call (a stop
+        # that passed its DEAD check before an await) waits for that callback
+        # and runs nothing. See :meth:`_transition_to_dead`.
+        self._dead_transition_started = False
+        self._dead_notify_task: asyncio.Task | None = None
+        self._dead_notified = False
         self._state_change_callback: StateChangeCallback | None = None
 
         # Background-work publication (see ``_schedule_background_work_refresh``).
@@ -1144,8 +1151,21 @@ class BaseAgent(StopOriginMixin):
         await self._notify_state_change()
         return True
 
-    def _set_state(self, new_state: AgentState) -> None:
-        """Transition into ``new_state`` and trigger the DEAD-event side-effect."""
+    def _set_state(self, new_state: AgentState) -> bool:
+        """Transition into ``new_state`` and trigger the DEAD-event side-effect.
+
+        DEAD is terminal: once the agent is DEAD, any transition is refused and
+        returns ``False``. A path that awaited across the death (a completion
+        commit, a late stream event) would otherwise bring a dead agent back to
+        USER_TURN or ASSISTANT_TURN, and its notification would run lifecycle
+        writes after ``wait_for_dead`` returned.
+        """
+        if getattr(self, "state", None) == AgentState.DEAD:
+            logger.debug(
+                "State transition for session %s refused: dead -> %s",
+                self.session_id, new_state.value,
+            )
+            return False
         if new_state == AgentState.DEAD:
             for token, receipt in self._completion_input_receipts.items():
                 item = self._completion_inputs.get(token)
@@ -1165,6 +1185,7 @@ class BaseAgent(StopOriginMixin):
                 "State transition for session %s: %s -> %s",
                 self.session_id, old_state.value, new_state.value,
             )
+        return True
 
     async def _notify_state_change(self) -> None:
         """Dispatch the registered state-change callback, swallowing failures.
@@ -1175,9 +1196,19 @@ class BaseAgent(StopOriginMixin):
         run in tasks that were not created via the orchestrator's
         ``_create_task`` helper (e.g. tasks reached from a WS consumer),
         so the tag must be (re-)posted here to cover the whole notify path.
+
+        The DEAD callback runs once, from the notify task of the transition
+        that owns the death (:meth:`_transition_to_dead`): ``wait_for_dead``
+        covers that one only. Any other notification of a DEAD agent (a late
+        stop, a pending request's cleanup, a completion commit) runs nothing.
         """
         if self._state_change_callback is None:
             return
+        if getattr(self, "state", None) == AgentState.DEAD:
+            if (asyncio.current_task() is not getattr(self, "_dead_notify_task", None)
+                    or getattr(self, "_dead_notified", False)):
+                return
+            self._dead_notified = True
         with provider_log_context(self.provider):
             try:
                 # Everything this callback chain starts or stops (cron restart, pending-settings
@@ -1270,7 +1301,20 @@ class BaseAgent(StopOriginMixin):
         holds the done-event signal back until the notify task is genuinely
         finished; any outer cancellation we caught is re-raised once the
         callback has run to completion.
+
+        An agent dies once. Several paths can reach the death at the same
+        time (a manual stop, a settings-restart kill from a USER_TURN
+        callback, a provider error): each checks DEAD, then awaits, then calls
+        this helper. The first call owns the death. A later call does not set
+        DEAD again and runs no second DEAD callback: that callback would start
+        its lifecycle writes (``last_stopped_at``, the final title drain) after
+        ``wait_for_dead`` returned, so after the DB writer could stop. It
+        waits for the owner's callback instead (:meth:`_join_dead_transition`).
         """
+        if getattr(self, "_dead_transition_started", False):
+            await self._join_dead_transition()
+            return
+        self._dead_transition_started = True
         # Drop any per-session context state this agent accumulated: the queued
         # injection it never consumed (died before composing its first user
         # message) and the reconciliation baseline. Generic across providers;
@@ -1284,7 +1328,7 @@ class BaseAgent(StopOriginMixin):
             sdk_debug_log.close(log_path)
         self._set_state(AgentState.DEAD)
         notify_task = asyncio.create_task(
-            self._notify_state_change(),
+            self._notify_dead(),
             name=f"dead-notify-{self.session_id}",
         )
         captured_outer_cancel: asyncio.CancelledError | None = None
@@ -1424,6 +1468,26 @@ class BaseAgent(StopOriginMixin):
                 raise
         if captured_outer_cancel is not None:
             raise captured_outer_cancel
+
+    async def _notify_dead(self) -> None:
+        """The DEAD notification of the death's owner: the only one that runs the DEAD callback.
+
+        The task marks itself before it notifies, so the mark holds even when an
+        eager task factory runs this coroutine inside ``create_task``.
+        """
+        self._dead_notify_task = asyncio.current_task()
+        await self._notify_state_change()
+
+    async def _join_dead_transition(self) -> None:
+        """Wait for the DEAD callback of the transition that owns the death.
+
+        A call from inside that callback (a stop that the callback itself
+        triggers) returns at once: waiting there would deadlock. The wait is
+        not shielded: a cancelled caller stops waiting, the owner goes on.
+        """
+        if asyncio.current_task() is getattr(self, "_dead_notify_task", None):
+            return
+        await self._dead_callback_done_event.wait()
 
     async def wait_for_dead(self, timeout: float = 30.0) -> bool:
         """Wait until the agent is fully torn down: DEAD state AND callback done.

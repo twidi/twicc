@@ -1986,8 +1986,10 @@ class ClaudeCodeAgent(BaseAgent):
                     if record.tool_use_id == block.tool_use_id:
                         record.output_path = match.group(1)
 
-    def _set_state(self, new_state: AgentState) -> None:
-        super()._set_state(new_state)
+    def _set_state(self, new_state: AgentState) -> bool:
+        if not super()._set_state(new_state):
+            # A dead agent stays dead: nothing changed.
+            return False
         # Every process_state drops the label override in the frontend: the
         # flag follows, so a later snapshot does not announce it again.
         self._compacting_label_active = False
@@ -1997,6 +1999,7 @@ class ClaudeCodeAgent(BaseAgent):
         elif new_state == AgentState.DEAD:
             self._first_turn_done_event.set()
             self._main_turn_open = False
+        return True
 
     def _shell_notice_idle(self) -> bool:
         """Spec §3.1, Claude predicate."""

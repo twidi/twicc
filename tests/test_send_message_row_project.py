@@ -105,6 +105,7 @@ def test_the_pending_settings_restart_uses_the_row(monkeypatch, directory):
         note_interrupt_requested=AsyncMock(), interrupt_or_kill=AsyncMock(),
     )
     manager = ClaudeCodeAgentManager()
+    manager._agents["s"] = agent  # the live agent of the session
     manager._pending_after_restart["s"] = {"text": "hi"}
     helpers = get_provider_helpers(Provider.CLAUDE_CODE)
     monkeypatch.setattr(helpers, "resolve_agent_settings", lambda settings: settings)

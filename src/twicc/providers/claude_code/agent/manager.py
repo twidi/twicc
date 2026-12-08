@@ -1788,6 +1788,11 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                     project_id, directory = location
                     # An unconfigured destination follows the normal missing-directory refusal.
                     cwd = directory or ""
+            if agent.state != AgentState.USER_TURN or self.get_live_agent(agent.session_id) is not agent:
+                # The reads above yielded: a stop (or a turn) took the agent meanwhile.
+                # A dead agent is not stopped again, and its session is not restarted
+                # by this obsolete callback, after its ``wait_for_dead`` returned.
+                return
             # A stop for the pending approvals (spec 2026-11-23, section 4.1).
             await agent.note_interrupt_requested(stop=True)
             await agent.interrupt_or_kill(reason="apply-settings")

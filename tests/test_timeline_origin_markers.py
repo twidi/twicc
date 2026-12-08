@@ -183,6 +183,7 @@ def test_the_pending_settings_restart_that_re_sends_a_parked_text_is_system(proj
         interrupt_or_kill=AsyncMock(),
     )
     manager = ClaudeCodeAgentManager.__new__(ClaudeCodeAgentManager)
+    manager._agents = {"s1": agent}  # the live agent of the session
     manager._pending_after_restart = {"s1": {"text": "parked", "images": None, "documents": None}}
     manager._deferred_completion_receipts = {}
     manager._broadcast_agent_state = AsyncMock()
