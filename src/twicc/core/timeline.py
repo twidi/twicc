@@ -11,7 +11,7 @@ from twicc.agent.states import AgentState
 from twicc.core.models import TimelineKind
 
 #: Version of the payload shapes below. Bump it when a kind's payload changes shape (design §3).
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 
 class SessionCreatedData(NamedTuple):
@@ -31,20 +31,21 @@ class SettingsChangedData(NamedTuple):
     changes: dict  # {field: [old, new]}
 
 
+# Rows stored before the removal of the hybrid CLI mode may also carry ``hybrid`` in ``process.started`` and
+# ``process.ended`` (legacy of the removed hybrid CLI mode). The readers keep it; the writers no longer write it:
+# ``validate_data`` runs on writes only, and ``inherit_started_fields`` copies declared fields only.
 class ProcessStartedData(NamedTuple):
     provider: str
     cause: str = "new"  # "new" | "resume"
     twicc_pid: int | None = None
-    hybrid: bool = False  # the agent runs in hybrid CLI mode
 
 
 class ProcessEndedData(NamedTuple):
-    # The first four fields repeat ProcessStartedData (inherited by the recording
+    # The first three fields repeat ProcessStartedData (inherited by the recording
     # service, see STARTED_OF). All optional: the started row may predate the rollout.
     provider: str | None = None
     cause: str | None = None
     twicc_pid: int | None = None
-    hybrid: bool | None = None
     error: str | None = None
     upper_bound: str | None = None  # ISO time of the boot that detected a lost process
     error_ui_message: dict | None = None  # Explicit provenance for TwiCC-owned error text.

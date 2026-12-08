@@ -55,9 +55,8 @@ def stored_questions(pending) -> list:
     Codex it would shorten the list a caller must answer in full. The readers
     guard each entry instead.
 
-    ``tool_input`` itself is only a dict by convention — the hybrid hook path
-    fills it from a file it does not own — so that is checked here rather than
-    at four call sites.
+    ``tool_input`` itself is only a dict by convention, so that is checked here
+    rather than at four call sites.
     """
     tool_input = pending.tool_input
     questions = tool_input.get("questions") if isinstance(tool_input, dict) else None
@@ -100,10 +99,10 @@ def is_disguised_mcp_approval(pending) -> bool:
 def is_answerable(pending) -> bool:
     """The one definition of *answerable*, and the only target-selection rule.
 
-    All three conditions carry weight. ``request_type`` alone lets the MCP
-    elicitations in — they are ``ask_user_question`` too. ``tool_name`` alone
-    lets a degraded hybrid question through, because the GUI-expiry rewrite
-    changes only the ``request_type``.
+    ``request_type`` alone lets the MCP elicitations in — they are
+    ``ask_user_question`` too — so the ``tool_name`` is checked as well. The
+    disguised MCP approval shares a question tool's name and request type, so
+    it is excluded by its question id.
     """
     return (
         pending.request_type == "ask_user_question"
@@ -120,8 +119,6 @@ def out_of_scope_reason(pending) -> str:
     ``tool_approval``. Equivalent to a human, different to the code; the code's
     view is the one reported.
     """
-    if pending.request_type == "hybrid_terminal":
-        return "terminal_only"
     if is_disguised_mcp_approval(pending):
         # Its own value rather than a fold into ``tool_approval``, so the
         # exclusion is visible in the output and debuggable.

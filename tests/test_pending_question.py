@@ -79,14 +79,6 @@ class TestTheFilter:
         assert entry["kind"] == "out_of_scope"
         assert entry["reason"] == "elicitation"
 
-    def test_a_degraded_hybrid_question_is_out_of_scope(self):
-        # The GUI-expiry rewrite changes the request_type and leaves the
-        # tool_name intact, which is why the filter cannot be on tool_name alone.
-        pending = claude_question(request_type="hybrid_terminal")
-        entry = claude_pq.normalize_pending_request(pending)
-        assert entry["kind"] == "out_of_scope"
-        assert entry["reason"] == "terminal_only"
-
     def test_a_codex_plan_prompt_is_out_of_scope(self):
         pending = codex_question(request_type="tool_approval", tool_name="planImplementation",
                                  tool_input={})
@@ -136,9 +128,9 @@ class TestTheStoredQuestionsReader:
         "a json string", ["a", "list"], 42, None,
     ])
     def test_a_tool_input_that_is_not_a_dict(self, tool_input):
-        # The hybrid hook path fills ``tool_input`` from a file it does not own,
-        # so a truthy non-dict really can reach here. The widget path runs inside
-        # the WebSocket consumer, where a raise drops the connection.
+        # ``tool_input`` is a dict by convention only, so a truthy non-dict is
+        # guarded. The widget path runs inside the WebSocket consumer, where a
+        # raise drops the connection.
         pending = claude_question(tool_input=tool_input)
         assert claude_pq.normalize_pending_request(pending)["questions"] == []
         assert codex_pq.normalize_pending_request(

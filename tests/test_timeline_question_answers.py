@@ -376,4 +376,4 @@ def test_the_payload_fields_validate():
         TimelineKind.USER_MESSAGE_SENT, {**message, "answers": [], "answers_typed_text": "t"},
     )["answers_typed_text"] == "t"
     assert {"answers", "answers_typed_text"}.isdisjoint(validate_data(TimelineKind.USER_MESSAGE_SENT, message))
-    assert SCHEMA_VERSION == 11
+    assert SCHEMA_VERSION == 12

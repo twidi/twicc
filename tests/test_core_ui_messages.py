@@ -185,7 +185,7 @@ def test_tagged_process_error_records_and_only_browser_timeline_exposes_metadata
     # Existing process events keep the exact stored data shape, without a new null field.
     old_payload = validate_data(TimelineKind.PROCESS_ENDED, {'error': error})
     assert old_payload == {
-        'provider': None, 'cause': None, 'twicc_pid': None, 'hybrid': None,
+        'provider': None, 'cause': None, 'twicc_pid': None,
         'error': error, 'upper_bound': None,
     }
     request = parse_request({'session': session.id})

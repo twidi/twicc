@@ -21,9 +21,9 @@ def test_started_of_pairs_each_ended_kind_with_a_started_kind_that_it_repeats():
 
 
 def test_inherit_started_fields_fills_only_what_the_caller_left_out():
-    started = {"provider": "codex", "cause": "resume", "twicc_pid": 7, "hybrid": True}
+    started = {"provider": "codex", "cause": "resume", "twicc_pid": 7}
     merged = inherit_started_fields("process.ended", {"error": "boom", "provider": "claude_code"}, started)
-    assert merged == {"error": "boom", "provider": "claude_code", "cause": "resume", "twicc_pid": 7, "hybrid": True}
+    assert merged == {"error": "boom", "provider": "claude_code", "cause": "resume", "twicc_pid": 7}
     assert inherit_started_fields("process.ended", {"error": "boom"}, None) == {"error": "boom"}
     assert inherit_started_fields("pinned.ended", None, {"scope": "all"}) == {"scope": "all"}
 
@@ -40,9 +40,27 @@ def test_validate_data_fills_defaults_and_keeps_known_keys():
     }
     assert validate_data("title.changed", {"source": "user", "new": "B"}) == {"source": "user", "new": "B", "old": None}
     assert validate_data("process.ended", None) == {
-        "provider": None, "cause": None, "twicc_pid": None, "hybrid": None, "error": None, "upper_bound": None,
+        "provider": None, "cause": None, "twicc_pid": None, "error": None, "upper_bound": None,
     }
     assert validate_data("turn.ended", None) == {"background_work": None, "message_refs": None, "input_origins": None, "final_message": None}
+
+
+def test_a_stored_hybrid_field_is_not_inherited():
+    # Spec 2026-12-08 hybrid removal D3: a row stored before the removal may carry ``hybrid``. Only declared
+    # fields are inherited, so a new ended row never repeats it.
+    started = {"provider": "claude_code", "cause": "new", "twicc_pid": 7, "hybrid": True}
+    assert inherit_started_fields("process.ended", {"error": "boom"}, started) == {
+        "error": "boom", "provider": "claude_code", "cause": "new", "twicc_pid": 7,
+    }
+
+
+@pytest.mark.parametrize("kind", ["process.started", "process.ended"])
+def test_a_process_payload_has_no_hybrid_field(kind):
+    # Spec 2026-12-08 hybrid removal D3: the writers no longer write it, and a write that tries is refused.
+    assert "hybrid" not in PAYLOAD_TYPES[kind]._fields
+    assert "hybrid" not in validate_data(kind, {"provider": "claude_code"})
+    with pytest.raises(ValueError):
+        validate_data(kind, {"provider": "claude_code", "hybrid": True})
 
 
 def test_validate_data_rejects_unknown_and_missing_keys():

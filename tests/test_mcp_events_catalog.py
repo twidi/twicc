@@ -297,6 +297,8 @@ def test_complete_catalog_matches_authoritative_spec_json():
     properties = expected["payloadSchema"]["properties"]
     properties["history_epoch"] = {"type": "integer", "description": "Transcript numbering for the reply lines."}
     properties["request_id"] = {"type": "string", "description": "Live request id, only for awaiting_user_input."}
+    # The hybrid CLI removal (docs/plans/2026-12-08-remove-hybrid-claude-cli-design.md §4.2) drops hybrid_terminal.
+    properties["request_type"]["description"] = "Only for awaiting_user_input: ask_user_question or tool_approval."
     reply = properties["reply"]["properties"]
     reply["outcome"]["enum"].append("wait_failed")
     reply["outcome"]["description"] = "Conclusion from the wait detector. wait_failed reports a detector failure."

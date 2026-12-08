@@ -225,9 +225,7 @@ def record_process_started(agent, *, resume: bool) -> None:
         TimelineKind.PROCESS_STARTED, session_id=agent.session_id, project_id=getattr(agent, "project_id", None),
         provider=_provider_of(agent),
         data={"provider": agent.provider.value, "cause": "resume" if resume else "new",
-              "twicc_pid": run.twicc_pid if run is not None else None,
-              # ``HybridClaudeAgent.is_hybrid`` is a class attribute; other agents lack it.
-              "hybrid": bool(getattr(agent, "is_hybrid", False))},
+              "twicc_pid": run.twicc_pid if run is not None else None},
     )
 
 
@@ -315,7 +313,7 @@ def record_process_changes(agent, prev: ProcessSnapshot | None, *, new_state: st
 def record_process_ended(agent, prev: ProcessSnapshot | None, *, message_refs: list | None = None) -> None:
     """Close the open turn and wait, then write ``process.ended`` (one ``occurred_at``).
 
-    ``provider``, ``cause``, ``twicc_pid`` and ``hybrid`` of the row are inherited
+    ``provider``, ``cause`` and ``twicc_pid`` of the row are inherited
     from ``process.started`` by the recording service.
     """
     if prev is None or prev.state == AgentState.DEAD.value:

@@ -302,18 +302,6 @@ def test_an_elicitation_answer_for_another_pending_kind_passes_no_record(pending
     assert record is None
 
 
-def test_a_degraded_hybrid_question_still_resolves_without_record():
-    pending = PendingRequest(
-        request_id="req-1", request_type="hybrid_terminal", tool_name="AskUserQuestion",
-        tool_input={"questions": QUESTIONS}, created_at=1_700_000_000.0,
-    )
-
-    resolve = _resolve(pending, {"action": "submit", "answers": ANSWERS, "selections": SELECTIONS})
-
-    resolve.assert_awaited_once()
-    assert resolve.await_args.kwargs["answer_record"] is None
-
-
 def test_a_tool_approval_passes_no_record():
     pending = PendingRequest(
         request_id="req-1", request_type="tool_approval", tool_name="Bash",

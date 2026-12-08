@@ -99,7 +99,7 @@ EVENT_DEFINITION = {
             "request_id": {"type": "string", "description": "Live request id, only for awaiting_user_input."},
             "request_type": {
                 "type": "string",
-                "description": "Only for awaiting_user_input: ask_user_question, tool_approval or hybrid_terminal.",
+                "description": "Only for awaiting_user_input: ask_user_question or tool_approval.",
             },
             "auto_deny_at": {
                 "type": "string",

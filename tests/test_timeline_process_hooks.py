@@ -31,7 +31,7 @@ def make_agent(project, **kw):
     run = ProcessRun.objects.create(provider="codex", session_id="s1", started_at=now, last_state_change_at=now)
     agent = SimpleNamespace(
         session_id="s1", project_id=project.id, provider=Provider.CODEX,
-        process_run=run, pending_requests=(), kill_reason=None, error=None, _work=None, is_hybrid=False,
+        process_run=run, pending_requests=(), kill_reason=None, error=None, _work=None,
         get_pid=lambda: 123, background_work_snapshot=lambda: agent._work,
         _completion_pending_publications={}, _completion_input_receipts={},
         start=AsyncMock(),
@@ -57,22 +57,9 @@ def test_register_and_start_records_process_started(project, monkeypatch):
     monkeypatch.setattr(manager, "_ensure_timeout_monitor_running", lambda: None)
     run_with_direct_writes(lambda: manager._register_and_start(agent, "hello", resume=True))
     row = TimelineEvent.objects.get(session_id="s1", kind="process.started")
-    assert row.data["provider"] == "codex" and row.data["cause"] == "resume" and row.data["hybrid"] is False
+    assert row.data["provider"] == "codex" and row.data["cause"] == "resume"
+    assert "hybrid" not in row.data  # spec 2026-12-08 hybrid removal D3: writers no longer write it
     assert row.project_id == project.id and row.actor == "user"
-
-
-def test_a_hybrid_agent_records_hybrid_true(project, monkeypatch):
-    manager = _Manager()
-    agent = make_agent(project, is_hybrid=True)
-    agent.process_run.delete()
-    agent.process_run = None
-    agent._background_work_callback = None
-    monkeypatch.setattr(manager, "_broadcast_session_updated", AsyncMock())
-    monkeypatch.setattr(manager, "_on_state_change", AsyncMock())
-    monkeypatch.setattr(manager, "_ensure_timeout_monitor_running", lambda: None)
-    run_with_direct_writes(lambda: manager._register_and_start(agent, "hello", resume=False))
-    row = TimelineEvent.objects.get(session_id="s1", kind="process.started")
-    assert row.data["hybrid"] is True and row.data["cause"] == "new"
 
 
 def test_a_turn_round_trip_records_started_then_ended(project):
@@ -163,15 +150,16 @@ def test_death_from_user_turn_with_background_work_writes_only_process_ended(pro
 def test_process_ended_inherits_the_data_of_process_started(project):
     from twicc.agent.timeline_hooks import record_process_started
 
-    agent = make_agent(project, is_hybrid=True)
+    agent = make_agent(project)
     record_process_started(agent, resume=True)
     agent.kill_reason = "manual"
     transition(agent, AgentState.DEAD)
     started = TimelineEvent.objects.get(session_id="s1", kind="process.started")
     ended = TimelineEvent.objects.get(session_id="s1", kind="process.ended")
-    for field in ("provider", "cause", "twicc_pid", "hybrid"):
+    for field in ("provider", "cause", "twicc_pid"):
         assert ended.data[field] == started.data[field]
-    assert ended.data["provider"] == "codex" and ended.data["cause"] == "resume" and ended.data["hybrid"] is True
+    assert ended.data["provider"] == "codex" and ended.data["cause"] == "resume"
+    assert "hybrid" not in started.data and "hybrid" not in ended.data
 
 
 def test_unsolicited_death_is_an_error_by_the_system(project):
