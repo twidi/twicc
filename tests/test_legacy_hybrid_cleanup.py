@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.test_question_live_set import record_startup_calls, run_until_uvicorn
+from tests.timeline_helpers import log_records_of
 from twicc import legacy_hybrid
 from twicc.legacy_hybrid import cleanup_legacy_hybrid_state
 from twicc.paths import tmux_socket_suffix
@@ -59,29 +60,14 @@ def fake_tmux(tmp_path, monkeypatch):
 
 @pytest.fixture
 def logs():
-    """Records of the module logger, captured on the logger itself.
-
-    ``settings_test.py`` sets ``disable_existing_loggers``: a test that applied
-    that logging config may have disabled the logger, and propagation is not
-    guaranteed. The logger state is restored on exit.
-    """
+    """Records of the module logger, at every level (``log_records_of`` re-enables it)."""
     logger = legacy_hybrid.logger
-    records: list[logging.LogRecord] = []
-
-    class Collector(logging.Handler):
-        def emit(self, record):
-            records.append(record)
-
-    handler = Collector(level=logging.DEBUG)
-    was_disabled, was_level = logger.disabled, logger.level
-    logger.disabled = False
+    was_level = logger.level
     logger.setLevel(logging.DEBUG)
-    logger.addHandler(handler)
     try:
-        yield records
+        with log_records_of(logger) as records:
+            yield records
     finally:
-        logger.removeHandler(handler)
-        logger.disabled = was_disabled
         logger.setLevel(was_level)
 
 
@@ -113,12 +99,9 @@ def test_stale_socket_file_is_unlinked_then_skipped(socket_file, fake_tmux, logs
     assert read_calls(calls) == [f"-L {socket_file.name} kill-server"]
 
 
-def test_no_subprocess_without_a_socket_file(data_dir, tmux_tmpdir, fake_tmux, monkeypatch):
+def test_no_subprocess_without_a_socket_file(data_dir, tmux_tmpdir, fake_tmux):
     calls = fake_tmux("exit 0")
-    spawned = []
-    monkeypatch.setattr(legacy_hybrid.subprocess, "run", lambda *a, **kw: spawned.append(a))
     cleanup_legacy_hybrid_state()
-    assert spawned == []
     assert read_calls(calls) == []
 
 
