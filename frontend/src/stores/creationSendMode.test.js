@@ -55,7 +55,7 @@ test('the store keeps no staged hybrid switch, draft hybrid flag or hybrid send 
 
 test('a frame for a session that is not a draft stays unchanged', () => {
     const { store } = fixture()
-    store.sessions.real = { id: 'real', project_id: 'p', provider: 'codex', draft: false, hybrid: true, title: 'Title' }
+    store.sessions.real = { id: 'real', project_id: 'p', provider: 'codex', draft: false, title: 'Title' }
     const payload = { session_id: 'real' }
     assert.equal(store.applyCreationSendMode(payload), payload)
     assert.deepEqual(payload, { session_id: 'real' })
