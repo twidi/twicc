@@ -130,7 +130,7 @@ const confirmLabel = computed(() => {
     const n = sessionIds.length
     if (mode === 'archive') return t('session.selection.archiveConfirmation', { count: n }, n)
     if (mode === 'stop') return t('session.selection.stopConfirmation', { count: n }, n)
-    return t('session.selection.discardConfirmation', { count: n }, n)
+    return t('session.selection.deleteDraftsConfirmation', { count: n }, n)
 })
 
 const confirmMessage = computed(() => {
@@ -341,7 +341,7 @@ function handleActionSelect(event) {
                 </wa-dropdown-item>
                 <wa-dropdown-item :disabled="draftTargets.length === 0" value="delete-drafts" variant="danger">
                     <wa-icon slot="icon" name="trash"></wa-icon>
-                    {{ $t('session.actions.discard') }}
+                    {{ $t('session.actions.deleteDraft', draftTargets.length) }}
                     <span slot="details" class="affected-count">{{ n(draftTargets.length) }}</span>
                 </wa-dropdown-item>
             </wa-dropdown>

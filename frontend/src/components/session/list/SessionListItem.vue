@@ -1129,7 +1129,7 @@ function handleMenuSelect(event) {
                 </wa-dropdown-item>
                 <wa-dropdown-item v-if="session.draft" value="delete-draft" variant="danger">
                     <wa-icon slot="icon" name="trash"></wa-icon>
-                    {{ $t('session.actions.discard') }}
+                    {{ $t('session.actions.deleteDraft', 1) }}
                 </wa-dropdown-item>
             </template>
             <!-- Edit project is available even for a draft, never for a projectless one
