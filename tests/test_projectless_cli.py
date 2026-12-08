@@ -7,8 +7,6 @@ session, else gives a new folder; a path inside a session folder (given, or the
 cwd default) joins that folder. Every project argument accepts the reserved id
 and the paths at or inside the root. Project and workspace edits refuse it.
 Design: docs/plans/2026-12-05-projectless-sessions-design.md §4.4.
-The retired ``--ephemeral`` option is refused, and names projectless sessions
-(docs/plans/2026-12-07-remove-ephemeral-sessions-design.md D3).
 The transport is faked (no backend); the commands and the rows are real.
 """
 
@@ -403,69 +401,3 @@ def test_workspace_commands_refused(submitted, projectless_project, folder):
         assert result.exit_code == 1, (args, result.output)
         assert _errors(result) == [(field, "projectless_project")], args
     assert submitted == []
-
-
-# --- the retired --ephemeral option --------------------------------------------
-#
-# Ephemeral sessions were removed (design 2026-12-07 remove-ephemeral-sessions D3):
-# the option stays as a hidden refusal stub that points to projectless, hidden and
-# archived sessions.
-
-
-def _ephemeral_removed_error():
-    from twicc.cli._drop_request.validation import EPHEMERAL_REMOVED_MESSAGE
-
-    return {"field": "--ephemeral", "code": "ephemeral_removed", "message": EPHEMERAL_REMOVED_MESSAGE}
-
-
-@pytest.mark.parametrize("extra", [[], ["--wait-reply"], ["--wait-timeout", "5"], ["--projectless", "--hidden"]])
-def test_create_session_ephemeral_is_refused_before_any_contact(submitted, monkeypatch, extra):
-    import orjson
-
-    contacts = []
-    monkeypatch.setattr(transport, "ensure_server_available", lambda: contacts.append("server"))
-    monkeypatch.setattr(whoami, "resolve_current_session", lambda: contacts.append("caller"))
-
-    result = _create("--ephemeral", *extra)
-
-    assert result.exit_code == 1, result.output
-    # The refusal comes first: no other check (``--wait-timeout`` without ``--wait-reply``) speaks.
-    assert orjson.loads(result.output) == {"status": "validation_error", "errors": [_ephemeral_removed_error()]}
-    assert submitted == []
-    assert contacts == []
-
-
-def test_rpc_create_session_ephemeral_is_refused(transactional_db, fake_transport):
-    import orjson
-    from django.test import RequestFactory
-
-    from twicc.mcp.dispatch import prepare_tool
-    from twicc.mcp.tools import iter_mcp_tools, tools_by_name
-    from twicc.rpc.generator import build_registry
-    from twicc.rpc.views import dispatch
-
-    arguments = {"prompt": "hi", "ephemeral": True}
-    # Discovery does not list it: the RPC schema, the MCP tool schema and ``--help``.
-    assert "ephemeral" not in build_registry()["create-session"].json_schema["properties"]
-    [tool] = [tool for tool in iter_mcp_tools() if tool.name == "create_session"]
-    assert "ephemeral" not in tool.input_schema["properties"]
-    assert "ephemeral" not in orjson.dumps(tool.input_schema).decode()
-    assert "ephemeral" not in tool.description
-    help_result = _invoke("create-session", "--help")
-    assert help_result.exit_code == 0, help_result.output
-    assert "--ephemeral" not in help_result.output
-    # Validation accepts it: an old caller gets the refusal, not an unknown field.
-    assert prepare_tool("create_session", arguments, registry=tools_by_name(), external=False).arguments == arguments
-
-    request = RequestFactory().post("/rpc/create-session", data=orjson.dumps(arguments),
-                                    content_type="application/json")
-    response = asyncio.run(dispatch(request, "create-session"))
-    assert response.status_code == 200, response.content
-    payload = orjson.loads(response.content)
-    assert payload["exit_code"] == 1, payload
-    assert payload["result"] == {"status": "validation_error", "errors": [_ephemeral_removed_error()]}
-
-    mcp_result = asyncio.run(mcp_server.dispatch_tool("create_session", arguments, session_id=None))
-    assert mcp_result["exit_code"] == 1, mcp_result
-    assert mcp_result["result"] == {"status": "validation_error", "errors": [_ephemeral_removed_error()]}
-    assert fake_transport == []

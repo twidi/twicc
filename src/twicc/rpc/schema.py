@@ -43,9 +43,8 @@ def param_spec(param: TyperArgument | TyperOption) -> ParamSpec | None:
     if getattr(param, "is_eager", False):
         return None
     # Only these retired flags remain part of the API contract. Other hidden
-    # CLI options stay local-only. ``ephemeral`` is accepted only to be refused
-    # with ``ephemeral_removed`` by ``create-session``.
-    if hidden and param.name not in {"slim", "paginated", "ephemeral"}:
+    # CLI options stay local-only.
+    if hidden and param.name not in {"slim", "paginated"}:
         return None
     if param.name in {"version", "help"}:
         return None

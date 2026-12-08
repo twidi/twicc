@@ -1209,19 +1209,6 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             logger.warning("send_message missing or invalid session_id: %r", session_id)
             await self.send_json(frame)
             return
-        if content.get("ephemeral"):
-            # Only a tab still running an older SPA sends it: refused before any claim or stash
-            # (docs/plans/2026-12-07-remove-ephemeral-sessions-design.md D3).
-            from twicc.cli._drop_request.validation import EPHEMERAL_REMOVED_MESSAGE
-
-            frame = {
-                "type": "error", "code": "ephemeral_removed", "session_id": session_id,
-                "message": ui_message_text(EPHEMERAL_REMOVED_MESSAGE, "backend.sessions.ephemeral_removed"),
-            }
-            if request_id := content.get("request_id"):
-                frame["request_id"] = request_id
-            await self.send_json(frame)
-            return
         # Composer refs: shape only (no disk access), answered at once (spec §6.6, §8).
         try:
             attachment_refs = attachment_planner.validate_attachment_frame(content)

@@ -193,9 +193,6 @@ def create_session_cmd(
             "Codex) and question_widget=False."
         ),
     ),
-    # Retired: kept hidden so that an old caller gets the ``ephemeral_removed``
-    # refusal instead of an unknown option.
-    ephemeral: bool = typer.Option(False, "--ephemeral", hidden=True),
     mute_on_user_turn: bool = typer.Option(
         False,
         "--mute-on-user-turn",
@@ -341,15 +338,6 @@ def create_session_cmd(
     With --wait-background, a final read during background work does not
     count.
     """
-    # Ephemeral sessions were removed: refused first, before any server contact
-    # (design docs/plans/2026-12-07-remove-ephemeral-sessions-design.md D3).
-    if ephemeral:
-        from twicc.cli._drop_request.output import emit_validation_errors
-        from twicc.cli._drop_request.validation import EPHEMERAL_REMOVED_MESSAGE, ValidationError
-
-        emit_validation_errors([ValidationError("--ephemeral", "ephemeral_removed", EPHEMERAL_REMOVED_MESSAGE)])
-        raise typer.Exit(1)
-
     # Lazy imports to keep --help fast (no Django setup until we need it).
     import os
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "twicc.settings")

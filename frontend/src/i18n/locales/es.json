@@ -4281,7 +4281,6 @@
     "backend.attachments.inline_part_missing": "Una entrada inline no tiene parte nativa",
     "backend.sessions.unavailable": "La sesión {session_id} no está disponible ({reason}): TwiCC no puede leer su historial ni continuarla.",
     "backend.sessions.id_string": "session_id debe ser una cadena",
-    "backend.sessions.ephemeral_removed": "Las sesiones efímeras se eliminaron. Usa una sesión sin proyecto (--projectless), una sesión oculta (--hidden) o archiva la sesión después de usarla.",
     "backend.sessions.id_required": "session_id es obligatorio",
     "backend.sessions.project_required": "project_id es obligatorio",
     "backend.sessions.provider_required": "provider es obligatorio",

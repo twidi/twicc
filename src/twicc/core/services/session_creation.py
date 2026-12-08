@@ -132,19 +132,7 @@ async def _admit_and_create(
     payload: dict, *, admission,
     validated_attachment_refs: tuple[AttachmentRef, ...] | None,
 ) -> SessionCreationResult:
-    """Claim the creation id before any asynchronous operation or buffer write.
-
-    A truthy ``ephemeral`` key (an old drop file, a forged payload) is refused
-    first: no claim, no stash, no folder, no row
-    (docs/plans/2026-12-07-remove-ephemeral-sessions-design.md D3).
-    """
-    if payload.get("ephemeral"):
-        from twicc.cli._drop_request.validation import EPHEMERAL_REMOVED_MESSAGE
-
-        return SessionCreationResult(False, None, None, None, [SessionCreationError(
-            "ephemeral", "ephemeral_removed",
-            ui_message_text(EPHEMERAL_REMOVED_MESSAGE, "backend.sessions.ephemeral_removed"),
-        )])
+    """Claim the creation id before any asynchronous operation or buffer write."""
     session_id = payload.get("session_id")
     try:
         creation_claims.check_claim(session_id, admission, creation=True)

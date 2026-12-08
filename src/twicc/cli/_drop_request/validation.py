@@ -42,15 +42,6 @@ class ValidationError(NamedTuple):
     message: str
 
 
-# The refusal of a retired ephemeral request (code ``ephemeral_removed``): the
-# hidden ``--ephemeral`` option of ``create-session`` and a truthy ``ephemeral``
-# key on the server side. Design: docs/plans/2026-12-07-remove-ephemeral-sessions-design.md D3.
-EPHEMERAL_REMOVED_MESSAGE = (
-    "Ephemeral sessions were removed. Use a projectless session (--projectless), "
-    "a hidden session (--hidden), or archive the session after use."
-)
-
-
 def validate_provider(provider: str, bootstrap) -> list[ValidationError]:
     errors: list[ValidationError] = []
     if provider not in bootstrap.providers:

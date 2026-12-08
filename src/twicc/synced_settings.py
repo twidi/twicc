@@ -250,12 +250,6 @@ _GENERIC_OBSOLETE_SYNCED_SETTINGS_KEYS: tuple[str, ...] = (
     # ``default``, accent ``cyan``): no longer a user choice.
     "waTheme",
     "waBrand",
-    # Ephemeral sessions are removed: their composer explainer no longer exists.
-    "ephemeralExplainerSeen",
-    # The hybrid CLI mode is removed: its explainer flag and its default-mode
-    # switch for new Claude drafts no longer exist.
-    "claudeHybridExplainerSeen",
-    "claudeHybridDefault",
 )
 
 
