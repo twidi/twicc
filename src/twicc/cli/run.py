@@ -387,12 +387,6 @@ async def run_server(port: int):
             "Boot ProcessRun cleanup failed: %s", exc, exc_info=True,
         )
 
-    # Legacy of the removed hybrid CLI mode: kill its tmux server (orphan
-    # ``claude`` CLIs) and drop its hooks dir. Idempotent; no subprocess at all
-    # without its socket file; never raises. Blocking, hence off the loop.
-    from twicc.legacy_hybrid import cleanup_legacy_hybrid_state
-    await asyncio.to_thread(cleanup_legacy_hybrid_state)
-
     # Cross-provider boot sweep of ``Project.stale``: re-stat every known
     # project directory. Runs after the DB writer is up but before any provider
     # orchestrator starts, so the flag is already correct when the first project

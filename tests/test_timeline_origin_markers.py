@@ -215,9 +215,6 @@ def test_a_cron_restart_sends_under_the_system_marker(monkeypatch, carrier):
     class _FakeManager:
         _agents = {}
 
-        async def _session_is_hybrid(self, session_id):
-            return False
-
         async def send_to_session(self, **kwargs):
             seen.append(current_origin())
             stop.set()  # end the retry loop after this attempt

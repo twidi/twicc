@@ -268,7 +268,7 @@ def test_cadence_reads_only_what_a_check_needs(env, session, count, new, at, clo
         assert env.effects == []
 
 
-@pytest.mark.parametrize("case", ["legacy-null", "spawned", "archived-closing", "legacy-hybrid-row"])
+@pytest.mark.parametrize("case", ["legacy-null", "spawned", "archived-closing"])
 def test_eligible_special_cases(env, session, case):
     if case == "legacy-null":
         Session.objects.filter(pk=session.pk).update(title=None, title_origin="", title_check_count=None)
@@ -277,9 +277,6 @@ def test_eligible_special_cases(env, session, case):
         Session.objects.filter(pk=session.pk).update(spawned_by=parent)
     elif case == "archived-closing":
         Session.objects.filter(pk=session.pk).update(archived=True, title_checked_at=NOW)
-    elif case == "legacy-hybrid-row":
-        # A legacy row of the removed hybrid CLI mode (spec D1) is checked like any idle row.
-        Session.objects.filter(pk=session.pk).update(hybrid=True)
     run(env, session, closing=case == "archived-closing")
     assert session.title == "Session titles and provider sync"
     assert session.title_origin == "auto"

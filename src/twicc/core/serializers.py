@@ -164,8 +164,7 @@ SESSION_LISTING_FIELDS = (
     # CLI enrichment (twicc/cli/_session_payload.py), which runs before this
     # projection.
     "last_line", "cwd", "projectless_folder", "git_directory", "project_directory", "artifacts_dir",
-    # ``hybrid``: legacy of the removed hybrid CLI mode (see models.Session.hybrid).
-    "scratch_dir", "orchestration_scratch_dir", "compacted", "hybrid",
+    "scratch_dir", "orchestration_scratch_dir", "compacted",
     "permission_mode", "selected_model", "effort", "thinking_enabled",
     "claude_in_chrome", "fast_mode", "question_widget",
 )
@@ -291,7 +290,6 @@ def serialize_session(session, *, artifacts_root=None):
         "plan_paths": [] if content_hidden else session.plan_paths,
         "goals": [] if content_hidden else session.goals,  # Goal lifecycle history (list; [] = none). Last entry drives the footer goal bar
 
-        "hybrid": session.hybrid,  # Legacy of the removed hybrid CLI mode (see models.Session.hybrid)
         # Closed AgentSettings bundle (cross-provider). Fields listed in
         # ``AGENT_SETTINGS_HIDDEN_FROM_FRONTEND`` are filtered out so they
         # never leak to the frontend.

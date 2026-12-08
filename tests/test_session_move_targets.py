@@ -208,7 +208,6 @@ def test_destination_uses_canonical_directory(tmp_path, provider_settings):
 @pytest.mark.parametrize(("fields", "code"), [
     ({"unavailable_reason": "invalid_session_metadata"}, "session_unavailable"),
     ({"stale": True}, "session_stale"),
-    ({"hybrid": True}, "session_hybrid"),
     ({"type": SessionType.SUBAGENT}, "session_subagent"),
 ])
 def test_rejects_ineligible_session(tmp_path, provider_settings, fields, code):

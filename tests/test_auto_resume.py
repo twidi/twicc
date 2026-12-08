@@ -9,7 +9,7 @@ import asyncio
 import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -429,49 +429,6 @@ def test_a_busy_session_is_tried_again_in_a_minute(monkeypatch):
     assert sends == []
     assert column["phase"] == SCHEDULED
     assert datetime.fromisoformat(column["due_at"]).timestamp() == pytest.approx(time.time() + 60, abs=5)
-
-
-@pytest.mark.django_db(transaction=True)
-def test_boot_recovered_series_of_a_legacy_hybrid_row_is_cleared(monkeypatch):
-    """A series stored on a row of the removed hybrid CLI mode, found at startup (spec D1).
-
-    No live agent exists: the first check clears the series, no send is tried, no refusal is logged.
-    """
-    value = _series(due=time.time() - 1)
-    _session(auto_resume=value, hybrid=True)
-    sends = []
-
-    async def send(session_id):
-        sends.append(session_id)
-        return _ok_result(session_id)
-
-    monkeypatch.setattr(auto_resume, "_send_resume", send)
-    monkeypatch.setattr(auto_resume, "_broadcast", AsyncMock())
-    monkeypatch.setattr(auto_resume, "_fresh_usage", AsyncMock())
-    monkeypatch.setattr(auto_resume, "_find_live_agent", lambda session_id: None)
-    service = auto_resume._Service()
-
-    async def scenario():
-        service.bind(asyncio.get_running_loop())
-        try:
-            await service.recover()
-            assert service.series["ar-s"] == value
-            await service.fire("ar-s", value["anchor_event_id"])
-        finally:
-            for session_id in list(service.timers) + list(service.watchdogs):
-                service._drop_timers(session_id)
-            await asyncio.gather(*service.tasks, return_exceptions=True)
-
-    with patch.object(auto_resume, "logger") as logger:
-        run_with_direct_writes(scenario)
-
-    assert sends == []
-    assert Session.objects.get(pk="ar-s").auto_resume is None
-    assert "ar-s" not in service.series
-    logger.warning.assert_not_called()
-    logger.error.assert_not_called()
-    logger.exception.assert_not_called()
-    assert not any("refused" in str(call.args[0]) for call in logger.info.call_args_list)
 
 
 @pytest.mark.django_db(transaction=True)

@@ -664,10 +664,6 @@ class Session(models.Model):
     # created before this column existed; the agent code passes the SDK no
     # addendum in that case (preserving their cache prefix).
     system_prompt_addendum = models.TextField(null=True, blank=True, default=None)
-    # Legacy of the removed hybrid CLI mode (spec D1): True on a session that
-    # ran in that mode. Nothing sets it any more. Such a row stays listed and
-    # readable, and every path that would start an agent on it refuses.
-    hybrid = models.BooleanField(default=False)
 
     # Per-session permission mode. Values are provider-specific (e.g. "default",
     # "acceptEdits", "plan", "bypassPermissions" for Claude Code). NULL = use global default.

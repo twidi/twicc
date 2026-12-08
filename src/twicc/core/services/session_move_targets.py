@@ -21,7 +21,6 @@ type MoveTargetErrorCode = Literal[
     "session_subagent",
     "session_unavailable",
     "session_stale",
-    "session_hybrid",  # Legacy of the removed hybrid CLI mode (spec D1).
     "provider_unsupported",
     "provider_disabled",
     "source_changed",
@@ -102,7 +101,7 @@ async def _saved_root(session_id: object, *, allow_stale=False, require_visible=
         sessions = sessions.filter(hidden=False, parent_session_id__isnull=True)
     session = await sessions.select_related("project").only(
         "project__directory", "provider", "file_path", "type", "parent_session_id",
-        "unavailable_reason", "stale", "hybrid", "projectless_folder",
+        "unavailable_reason", "stale", "projectless_folder",
     ).afirst()
     if session is None or not session.file_path:
         raise MoveTargetError("session_not_found")
@@ -112,9 +111,6 @@ async def _saved_root(session_id: object, *, allow_stale=False, require_visible=
         raise MoveTargetError(SESSION_UNAVAILABLE)
     if session.stale and not allow_stale:
         raise MoveTargetError("session_stale")
-    # Legacy of the removed hybrid CLI mode (spec D1): such a row never moves.
-    if session.hybrid:
-        raise MoveTargetError("session_hybrid")
     try:
         provider = Provider(session.provider)
     except ValueError:

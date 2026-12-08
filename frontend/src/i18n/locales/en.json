@@ -4185,7 +4185,6 @@
     "backend.claude.agent_cannot_send_state": "Cannot send message: agent is in state {state}",
     "backend.claude.message_required": "Cannot start a new agent without a message",
     "backend.claude.session_already_active": "Session {session_id} already exists and is active",
-    "backend.claude.hybrid_disabled": "The hybrid Claude CLI mode was removed: this session can't be resumed.",
     "backend.claude.binary_not_found": "Bundled Claude binary not found at {path}",
     "backend.claude.unknown_tool_error": "Unknown error",
     "backend.claude.usage_missing_keys": "Missing required keys: {keys}",

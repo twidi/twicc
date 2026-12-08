@@ -12,7 +12,7 @@ $TWICC session <SESSION_ID|self|parent> move --project ID_OR_DIRECTORY [--after-
 - By default a busy session returns `move_busy`. Use `--after-turn` to wait for another session's current turn. An active session cannot wait on its own turn.
 - `--timeout` sets the caller's wait in seconds (default 90). An accepted move can finish after a timeout.
 - Claude Code requires effective trust at the destination, including inherited trust. Codex applies the destination's existing trust settings.
-- The session must be visible and have a saved transcript. Sessions that ran in the removed hybrid CLI mode, and subagents, cannot move.
+- The session must be visible and have a saved transcript. Subagents cannot move.
 - A projectless session can move into a project; its session folder stays unchanged. Projectless is never a destination: `projectless`, or a path at or inside the projectless root, returns `projectless_destination`.
 
 ### Copy options (human at the CLI only)

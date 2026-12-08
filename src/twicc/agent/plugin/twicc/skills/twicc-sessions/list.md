@@ -68,7 +68,7 @@ The default reduced projection:
     "project_directory": "/home/twidi/dev/myproject",
     "artifacts_dir": "/home/twidi/.twicc/artifacts/abc123-def456",
     "scratch_dir": "/home/twidi/.twicc/scratch/abc123-def456",
-    "orchestration_scratch_dir": null, "compacted": false, "hybrid": false,
+    "orchestration_scratch_dir": null, "compacted": false,
     "permission_mode": "default", "selected_model": "opus", "effort": "high", "thinking_enabled": true,
     "claude_in_chrome": false, "fast_mode": false, "question_widget": true,
     "process": {"state": "user_turn", "background_work_in_progress": null}

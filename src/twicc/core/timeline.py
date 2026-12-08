@@ -31,9 +31,6 @@ class SettingsChangedData(NamedTuple):
     changes: dict  # {field: [old, new]}
 
 
-# Legacy of the removed hybrid CLI mode (spec D3): rows stored before its removal may also carry ``hybrid`` in
-# ``process.started`` and ``process.ended``. The readers keep it; the writers no longer write it:
-# ``validate_data`` runs on writes only, and ``inherit_started_fields`` copies declared fields only.
 class ProcessStartedData(NamedTuple):
     provider: str
     cause: str = "new"  # "new" | "resume"

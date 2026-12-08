@@ -496,9 +496,6 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         )
         ticket = session_move_gate.current_ticket(session_id)
         if ticket and ticket.recovery:
-            # Legacy of the removed hybrid CLI mode (spec D1): such a row never replays a held input.
-            if session.hybrid:
-                raise session_move_gate.GateError("move_changed")
             # This input already applied its settings at its original SDK admission.
             # Replay on the live policy. New saved startup settings have their usual idle hook.
             live = self.get_live_agent(session_id)
@@ -991,13 +988,6 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             agent._move_suppressed_mode = None
         return settings
 
-    @staticmethod
-    async def _session_is_hybrid(session_id: str) -> bool:
-        """Whether the session ran in the removed hybrid CLI mode (legacy, spec D1)."""
-        from twicc.legacy_hybrid import is_legacy_hybrid_session
-
-        return await asyncio.to_thread(is_legacy_hybrid_session, session_id)
-
     async def _create_agent(
         self,
         session_id: str,
@@ -1014,18 +1004,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         is the canonical id in both ``resume=True`` and ``resume=False`` cases.
         ``resume`` is therefore unused here (the resume vs new-session decision
         is handled by ``agent.start(..., resume=resume, ...)`` downstream).
-
-        Every agent-construction path funnels through this factory
-        (``_start_agent`` for sends/creates AND the cron restart flow), so the
-        legacy refusal below covers them all.
         """
-        # Legacy of the removed hybrid CLI mode (spec D1): such a row is read-only. An SDK
-        # resume would not see its CLI-era messages.
-        if await self._session_is_hybrid(session_id):
-            raise RuntimeError(ui_message_text(
-                "The hybrid Claude CLI mode was removed: this session can't be resumed.",
-                "backend.claude.hybrid_disabled",
-            ))
         return ClaudeCodeAgent(
             session_id=session_id,
             project_id=project_id,

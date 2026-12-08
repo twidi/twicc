@@ -258,7 +258,7 @@ def test_claude_startup_cron_producer_is_cancelled_before_manager_shutdown(monke
         release, collected = threading.Event(), threading.Event()
         loop = asyncio.get_running_loop()
         sent, boundary = [], []
-        manager = SimpleNamespace(_agents={}, _session_is_hybrid=AsyncMock(return_value=False))
+        manager = SimpleNamespace(_agents={})
         def collect(sid):
             loop.call_soon_threadsafe(preparing.set)
             assert release.wait(timeout=5), 'controlled cron collection release'

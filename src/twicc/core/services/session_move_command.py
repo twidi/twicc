@@ -24,8 +24,6 @@ _MESSAGES = {
     "session_not_found": "The saved session was not found or is hidden.",
     "session_stale": "The session's saved transcript is missing.",
     "session_unavailable": "This session's history is unavailable.",
-    # Legacy of the removed hybrid CLI mode (spec D1).
-    "session_hybrid": "A session that ran in the removed hybrid CLI mode cannot be moved.",
     "session_subagent": "A subagent cannot be moved independently.",
     "provider_disabled": "The session provider is not running.",
     "provider_unsupported": "The session provider does not support moves.",

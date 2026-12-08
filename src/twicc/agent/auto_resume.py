@@ -494,14 +494,13 @@ def _db_checks(session_id: str, value: dict) -> str:
     from twicc.core.models import Session, SessionType, TimelineActor, TimelineEvent, TimelineKind
 
     row = (Session.objects.filter(id=session_id)
-           .values_list("auto_resume", "archived", "type", "hybrid").first())
+           .values_list("auto_resume", "archived", "type").first())
     if row is None:
         return "clear"
-    column, archived, session_type, hybrid = row
+    column, archived, session_type = row
     if column != value:
         return "stale"
-    # ``hybrid``: legacy of the removed hybrid CLI mode (spec D1), such a row never resumes.
-    if archived or session_type != SessionType.SESSION or hybrid:
+    if archived or session_type != SessionType.SESSION:
         return "clear"
     anchor = value.get("anchor_event_id")
     if isinstance(anchor, int):

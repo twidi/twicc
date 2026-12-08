@@ -286,7 +286,7 @@ def test_the_help_texts_describe_the_reduced_default():
 
 NEW_SLIM_FIELDS = {
     "last_line", "cwd", "git_directory", "project_directory", "artifacts_dir",
-    "scratch_dir", "orchestration_scratch_dir", "compacted", "hybrid",
+    "scratch_dir", "orchestration_scratch_dir", "compacted",
     "permission_mode", "selected_model", "effort", "thinking_enabled",
     "claude_in_chrome", "fast_mode", "question_widget",
 }

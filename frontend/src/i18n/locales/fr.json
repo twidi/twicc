@@ -4185,7 +4185,6 @@
     "backend.claude.agent_cannot_send_state": "Impossible d'envoyer le message : l'agent est à l'état {state}",
     "backend.claude.message_required": "Impossible de démarrer un nouvel agent sans message",
     "backend.claude.session_already_active": "La session {session_id} existe déjà et est active",
-    "backend.claude.hybrid_disabled": "Le mode hybride de la CLI Claude a été supprimé : cette session ne peut pas être reprise.",
     "backend.claude.binary_not_found": "Binaire Claude intégré introuvable à l'emplacement {path}",
     "backend.claude.unknown_tool_error": "Erreur inconnue",
     "backend.claude.usage_missing_keys": "Clés obligatoires manquantes : {keys}",

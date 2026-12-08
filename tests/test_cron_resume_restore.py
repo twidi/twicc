@@ -263,7 +263,6 @@ def test_reattach_leaves_another_session_alone(transactional_db):
 def test_a_start_failure_retries_with_a_warning_and_no_unexpected_error(monkeypatch):
     manager = SimpleNamespace(
         _agents={},
-        _session_is_hybrid=AsyncMock(return_value=False),
         send_to_session=AsyncMock(side_effect=AgentStartError("did not start", reason="start_failed")),
     )
     monkeypatch.setattr(
