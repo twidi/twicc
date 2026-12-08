@@ -107,15 +107,14 @@ const suggestionErrorMessage = computed(() => {
 })
 
 /**
- * The message a draft would be summarized from: its ephemeral prompt, else the
- * message kept in the store. Null for a real session, whose source message the
- * backend reads from the DB.
+ * The message a draft would be summarized from: the message kept in the store.
+ * Null for a real session, whose source message the backend reads from the DB.
  * @param {Object} session
  * @returns {string|null}
  */
 function draftPromptFor(session) {
-    if (!session?.draft && !session?.ephemeral) return null
-    return (session.ephemeralPrompt?.text || store.getDraftMessage(session.id)?.message)?.trim() || null
+    if (!session?.draft) return null
+    return store.getDraftMessage(session.id)?.message?.trim() || null
 }
 
 /**
@@ -213,7 +212,7 @@ function open({ showHint = false, session = null } = {}) {
     if (!titleGenerationEnabled.value) return
 
     const sessionId = currentSession.id
-    if (currentSession.draft || currentSession.ephemeral) {
+    if (currentSession.draft) {
         // DRAFT: use message from store, redo if message changed
         const currentPrompt = draftPromptFor(currentSession)
         const previousPrompt = store.getTitleSuggestionSourcePrompt(sessionId)
@@ -270,7 +269,7 @@ function regenerateSuggestion() {
     if (!props.session) return
 
     const sessionId = props.session.id
-    const isDraft = props.session.draft || props.session.ephemeral
+    const isDraft = props.session.draft
     const prompt = isDraft ? (store.getTitleSuggestionSourcePrompt(sessionId) || draftPromptFor(props.session)) : null
 
     if (!isDraft) {
@@ -317,7 +316,7 @@ async function handleSave() {
     }
 
     // For draft sessions, just update locally (no API call)
-    if (props.session.draft || props.session.ephemeral) {
+    if (props.session.draft) {
         store.updateSession({ ...props.session, title: trimmedTitle })
         // Also persist to IndexedDB for page refresh recovery
         store.setDraftTitle(props.session.id, trimmedTitle)

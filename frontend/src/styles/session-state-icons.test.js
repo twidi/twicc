@@ -42,11 +42,8 @@ test('4. the stylesheet is loaded by the app', () => {
     assert.match(read('../main.js'), /import '\.\/styles\/session-state-icons\.css'/)
 })
 
-test('5. one ephemeral colour, used by the sidebar, the header and the composer toggle', () => {
+test('5. one ephemeral colour, used by the sidebar', () => {
     assert.match(norm(css), /--session-ephemeral-color: var\(--wa-color-success-60\);/)
     assert.match(norm(css), /\.session-state-icon--ephemeral \{ color: var\(--session-ephemeral-color\); \}/)
-    for (const f of ['../components/session/list/SessionListItem.vue', '../components/session/detail/SessionHeader.vue', '../components/message/MessageInput.vue']) {
-        assert.match(read(f), /session-state-icon--ephemeral/, f)
-    }
-    assert.doesNotMatch(read('../components/session/detail/SessionHeader.vue'), />Ephemeral<\/wa-tag>/)
+    assert.match(read('../components/session/list/SessionListItem.vue'), /session-state-icon--ephemeral/)
 })

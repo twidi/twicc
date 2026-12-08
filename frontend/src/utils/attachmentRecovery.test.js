@@ -522,7 +522,6 @@ const between = (source, start, end) => source.slice(source.indexOf(start), sour
 test('ownership matrix: every cleanup caller uses its required operation', () => {
     const sessionView = read('../views/SessionView.vue')
     assert.match(sessionView, /store\.deleteDraftSession\(sessionId\.value, \{ releaseAttachments: true \}\)/)
-    assert.match(sessionView, /store\.discardEphemeralSession\(sessionId\.value\)/)
 
     const listItem = read('../components/session/list/SessionListItem.vue')
     assert.match(listItem, /store\.deleteDraftSession\(session\.id, \{ releaseAttachments: true \}\)/)

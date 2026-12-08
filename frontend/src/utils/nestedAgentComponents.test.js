@@ -118,7 +118,7 @@ test('actual subagent header Stop gate reads the run state, not the link', () =>
         computed,
         { mode: 'subagent', sessionId: 'agent' },
         { value: { synthetic: true, state: 'assistant_turn' } },
-        { value: { ephemeral: false, parent_session_id: 'root', provider: 'claude' } },
+        { value: { parent_session_id: 'root', provider: 'claude' } },
         {
             isAgentRunning: id => id === 'agent' && running,
             getAgentRunState: id => (id === 'agent' ? { runBackground, stoppedAt: linkStoppedAt } : null),

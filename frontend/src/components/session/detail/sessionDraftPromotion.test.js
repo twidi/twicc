@@ -20,7 +20,7 @@ test('a session opened empty keeps both turns through live item deliveries', asy
         fetchToolStates: async () => {}, readStaleSubagentRow() {}, markItemsLive() {},
         addSessionItems: (_, items) => history.push(...items),
     }
-    const deps = { props, session: computed(() => row), watch, isLaunchedEphemeral: () => false, store,
+    const deps = { props, session: computed(() => row), watch, store,
         beginRevealFlow: () => () => {}, sessionActive: ref(false), scrollerRef: ref(null), unavailableReason: ref(null),
         loadSessionData: async line => {
             fetched = true
@@ -49,7 +49,7 @@ test('first lines start history loading after a ready session opens empty', asyn
     const props = reactive({ sessionId: 's', projectId: 'p', parentSessionId: 'parent' })
     const scope = effectScope(), loads = []
     let fetched = false
-    const deps = { props, session: computed(() => row), watch, isLaunchedEphemeral: () => false, unavailableReason: ref(null),
+    const deps = { props, session: computed(() => row), watch, unavailableReason: ref(null),
         store: { areSessionItemsFetched: () => fetched, fetchToolStates: async () => {}, readStaleSubagentRow() {} },
         beginRevealFlow: () => () => {}, loadSessionData: async line => { fetched = true; loads.push(line) },
         sessionActive: ref(false), scrollerRef: ref(null),
@@ -72,7 +72,7 @@ test('a session whose history is unavailable loads nothing until the reason clea
     const props = reactive({ sessionId: 's', projectId: 'p', parentSessionId: 'parent' })
     const scope = effectScope(), loads = [], unavailableReason = ref('any_reason')
     let fetched = false
-    const deps = { props, session: computed(() => row), watch, isLaunchedEphemeral: () => false, unavailableReason,
+    const deps = { props, session: computed(() => row), watch, unavailableReason,
         store: { areSessionItemsFetched: () => fetched, fetchToolStates: async () => {}, readStaleSubagentRow() {} },
         beginRevealFlow: () => () => {}, loadSessionData: async line => { fetched = true; loads.push(line) },
         sessionActive: ref(false), scrollerRef: ref(null),
@@ -92,7 +92,7 @@ test('promoting a stable draft record loads its real history without waiting for
     const row = reactive({ id: 's', draft: true, last_line: 4 })
     const props = reactive({ sessionId: 's', projectId: 'p', parentSessionId: 'parent' })
     const scope = effectScope(), loads = []
-    const deps = { props, session: computed(() => row), watch, isLaunchedEphemeral: () => false, unavailableReason: ref(null),
+    const deps = { props, session: computed(() => row), watch, unavailableReason: ref(null),
         store: { areSessionItemsFetched: () => false, fetchToolStates: async () => {}, readStaleSubagentRow() {} },
         beginRevealFlow: () => () => {}, loadSessionData: async line => loads.push(line),
         sessionActive: ref(false), scrollerRef: ref(null),
@@ -114,7 +114,7 @@ test('draft promotion and compute readiness share one history load', async () =>
         const props = reactive({ sessionId: 's', projectId: 'p', parentSessionId: 'parent' })
         const scope = effectScope(), loads = []
         let fetched = false
-        const deps = { props, session: computed(() => row), watch, isLaunchedEphemeral: () => false, unavailableReason: ref(null),
+        const deps = { props, session: computed(() => row), watch, unavailableReason: ref(null),
             store: { areSessionItemsFetched: () => fetched, fetchToolStates: async () => {}, readStaleSubagentRow() {} },
             beginRevealFlow: () => () => {}, loadSessionData: async line => { fetched = true; loads.push(line) },
             sessionActive: ref(false), scrollerRef: ref(null),
@@ -147,7 +147,7 @@ test('opening a subagent tab whose row is present reads its stale row once; a ro
         const row = reactive({ id: 's', draft: false, last_line: 0, compute_version_up_to_date: ready })
         const props = reactive({ sessionId: 's', projectId: 'p', parentSessionId })
         const scope = effectScope(), reads = []
-        const deps = { props, session: computed(() => row), watch, isLaunchedEphemeral: () => false, unavailableReason: ref(null),
+        const deps = { props, session: computed(() => row), watch, unavailableReason: ref(null),
             store: { areSessionItemsFetched: () => false, fetchToolStates: async () => {}, readStaleSubagentRow: id => reads.push(id) },
             beginRevealFlow: () => () => {}, loadSessionData: async () => {}, sessionActive: ref(false), scrollerRef: ref(null),
         }

@@ -2,7 +2,7 @@
 import { remoteUiMessage } from '../../../i18n/remoteMessages.js'
 import { resolveUiMessage } from '../../../i18n/uiMessages.js'
 import { useI18n } from 'vue-i18n'
-const { t, n } = useI18n()
+const { t } = useI18n()
 import { INLINE_ARTIFACT_CONTEXT, INLINE_ARTIFACT_NAVIGATION, revealInlinePublication } from '../../../inline-artifacts/context.js'
 import { MARKDOWN_RENDER_VIEW_CONTEXT, STREAMING_VIEW_CONTEXT } from '../../../composables/streamPublicationKeys.js'
 import { createMessageSummaryVisit, MESSAGE_SUMMARY_VISIT } from '../../../composables/useMessageSummary.js'
@@ -39,9 +39,6 @@ import GroupToggle from './GroupToggle.vue'
 import { useCodeCommentsStore } from '../../../stores/codeComments'
 import MessageInput from '../../message/MessageInput.vue'
 import ComposerDropOverlay from '../../message/ComposerDropOverlay.vue'
-import EphemeralActionsBar from './EphemeralActionsBar.vue'
-import { isLaunchedEphemeral } from '../../../utils/ephemeralSessions.js'
-import { isProjectlessSession } from '../../../utils/projectless.js'
 import PendingRequestForm from '../../message/PendingRequestForm.vue'
 import HybridTerminalBlock from '../../message/HybridTerminalBlock.vue'
 import GoalBlock from '../../message/GoalBlock.vue'
@@ -227,21 +224,9 @@ watch([() => props.sessionId, () => props.viewActive, sessionActive,
     () => session.value?.provider, () => session.value?.draft], () => {
     if (!props.viewActive || !sessionActive.value || props.parentSessionId
         || session.value?.provider !== 'codex' || session.value?.type === 'subagent'
-        || session.value?.draft || isLaunchedEphemeral(session.value)) return
+        || session.value?.draft) return
     store.loadAsyncQuestions(props.projectId, props.sessionId).catch(error => console.warn('Failed to load async questions:', error))
 }, { immediate: true })
-const isEphemeral = computed(() => isLaunchedEphemeral(session.value))
-watch(isEphemeral, (active) => { if (active) showSessionSearch.value = false })
-const ephemeralNotice = computed(() => {
-    const result = session.value?.ephemeralResult
-    switch (session.value?.ephemeralPhase) {
-        case 'done': return { variant: 'success', text: t('session.ephemeral.finished') }
-        case 'error': return { variant: 'danger', text: t('session.ephemeral.failed', { error: result?.error_key === 'session.ephemeral.startFailed' ? t(result.error_key) : resolveUiMessage(remoteUiMessage(result, result?.error || '')) }) }
-        case 'stopped': return { variant: 'neutral', text: t('session.ephemeral.stopped') }
-        case 'lost': return { variant: 'warning', text: t('session.ephemeral.lost') }
-        default: return { variant: 'brand', text: t('session.ephemeral.running', { provider: providerLabel.value }) }
-    }
-})
 const project = computed(() => store.getProject(props.projectId))
 // The project whose directory is the projectless root: no session can run in it (the server
 // refuses sends with `project_read_only`), so a main session shows a banner instead of the composer.
@@ -269,7 +254,7 @@ store.$onAction(({ name, args: [sessionId, from, to] }) => {
 // Once confirmed, the pending reveal can follow the turn without its send
 // anchor. Before then, the store needs the anchor to match a background delivery.
 onBeforeUnmount(() => {
-    if (!props.parentSessionId && (isEphemeral.value || !isOptimisticUserLineNum(sendAnchor.anchor.value?.rowLineNum))) {
+    if (!props.parentSessionId && !isOptimisticUserLineNum(sendAnchor.anchor.value?.rowLineNum)) {
         store.endSendAnchor(props.sessionId)
     }
 })
@@ -333,7 +318,7 @@ const isComputePending = computed(() => {
 const eventHistory = useSessionEventHistory({ store,
     sessionId: computed(() => props.sessionId),
     eligible: computed(() => !!session.value && !session.value.draft && !session.value.hidden
-        && !unavailableReason.value && !isLaunchedEphemeral(session.value)),
+        && !unavailableReason.value),
     active: computed(() => props.viewActive && sessionActive.value),
 })
 const eventHistoryPending = computed(() => ['loading', 'recovering'].includes(eventHistory.state.value?.status))
@@ -363,7 +348,7 @@ const projectDirectory = createProjectDirectoryStatus({
 
 function checkProjectDirectory() {
     const current = session.value
-    if (!current || props.parentSessionId || current.draft || isLaunchedEphemeral(current) || hasLiveProcess.value) {
+    if (!current || props.parentSessionId || current.draft || hasLiveProcess.value) {
         projectDirectory.clear()
         return
     }
@@ -657,7 +642,6 @@ const assistantTextFollow = useAssistantTextFollow({
     anchor: sendAnchor.anchor,
     sessionId: toRef(props, 'sessionId'),
     enabled: anchorMode,
-    ephemeral: isEphemeral,
     active: computed(() => props.viewActive && sessionActive.value),
     viewReady: () => !reveal.hidden.value && showVirtualScroller.value
         && !scrollerRef.value?.suspended && streamSwapSavedScrollTop === null && !keyboardScroll.isRestoring(),
@@ -1083,7 +1067,7 @@ watch([() => props.sessionId, session, () => session.value?.draft, () => session
     if (sessionChanged && props.parentSessionId) store.readStaleSubagentRow(newSessionId)
 
     // Don't load data for draft sessions (they have no items yet)
-    if (newSession.draft || isLaunchedEphemeral(newSession)) {
+    if (newSession.draft) {
         return
     }
 
@@ -2114,7 +2098,6 @@ function isSelectionInSessionContent(selection) {
  * When closing: leaves handled = false so the native Ctrl+F passes through to the browser.
  */
 function handleToggleSessionSearch(e) {
-    if (isEphemeral.value) return
     // Only respond for the main chat tab (not subagent views)
     if (props.parentSessionId) return
     // Only respond when this session is active (KeepAlive)
@@ -2587,15 +2570,6 @@ defineExpose({
         @dragover="onDragOver"
         @drop="onDrop"
     >
-        <wa-callout v-if="isEphemeral" :variant="ephemeralNotice.variant" class="ephemeral-notice">
-            <wa-spinner v-if="session.ephemeralPhase === 'running'" slot="icon"></wa-spinner>
-            <span>{{ ephemeralNotice.text }}</span>
-            <!-- A projectless run works in a new folder, deleted when the run ends. -->
-            <span v-if="isProjectlessSession(session) && session.ephemeralPhase === 'running'">{{ ' ' + $t('session.ephemeral.projectlessFolderNotice') }}</span>
-            <span v-if="settingsStore.areCostsShown && session.ephemeralResult?.cost_usd != null"> · {{ n(Number(session.ephemeralResult.cost_usd), { style: 'currency', currency: 'USD', minimumFractionDigits: 4, maximumFractionDigits: 4 }) }}</span>
-            <span v-if="session.ephemeralResult?.duration_ms != null">{{ $t('session.history.durationSeconds', { duration: n(session.ephemeralResult.duration_ms / 1000, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) }) }}</span>
-        </wa-callout>
-
         <!-- In-session search bar (Ctrl+F): it slides down from the top edge of this list, which
              clips what is above it (overflow: hidden), and back up when it closes. -->
         <Transition name="session-search">
@@ -2848,25 +2822,11 @@ defineExpose({
         <div class="session-footer">
             <!-- Footer motion (step 7d): each block mounts and unmounts through a JS-only
                  Transition (height + fade); the banners grow in (v-footer-enter). -->
-            <template v-if="isEphemeral">
-                <Transition :css="false" @enter="footerEnter" @leave="footerLeave">
-                    <PendingRequestForm
-                        v-if="hasAnswerablePendingRequest"
-                        ref="pendingFormRef"
-                        :session-id="sessionId"
-                        :pending-request="pendingRequest"
-                        :pending-count="pendingRequests.length"
-                        @request-open="setOpenBlock('pending', { focus: true })"
-                        @request-collapse="collapsePendingRequest"
-                    />
-                </Transition>
-                <EphemeralActionsBar :session-id="sessionId" />
-            </template>
             <!-- Unavailable history: nothing may write to this session, so the banner replaces
                  the message input and the hybrid terminal. One exception: a process that already
                  runs and waits on an answerable request keeps its form above the banner, so the
                  user can answer it (or stop the process) instead of leaving it blocked. -->
-            <template v-else-if="unavailableReason">
+            <template v-if="unavailableReason">
                 <Transition :css="false" @enter="footerEnter" @leave="footerLeave">
                     <PendingRequestForm
                         v-if="hasAnswerablePendingRequest"
@@ -3019,7 +2979,7 @@ defineExpose({
                      the degraded badge-only state (no form, answer happens inside the TUI) keeps
                      sending possible: it would steer or queue in the TUI. -->
                 <MessageInput
-                    v-if="!parentSessionId && !isEphemeral"
+                    v-if="!parentSessionId"
                     ref="messageInputRef"
                     :session-id="sessionId"
                     :project-id="projectId"
@@ -3066,7 +3026,6 @@ defineExpose({
     color: var(--wa-color-text-quiet);
 }
 
-.ephemeral-notice { margin: 0.75rem; flex-shrink: 0; }
 .session-items-list {
     display: flex;
     flex-direction: column;
@@ -3077,10 +3036,6 @@ defineExpose({
     /* The maximized pending request card's corners follow the host card's clip: in a
        panel card, under a tab bar or a header, the list reaches its bottom corners only. */
     --pending-maximized-radius: 0 0 var(--panel-inner-radius) var(--panel-inner-radius);
-}
-/* The ephemeral session's list is the card itself: all four corners. */
-.session-items-list.panel-card {
-    --pending-maximized-radius: var(--panel-inner-radius);
 }
 
 /* Drop zone visual feedback */

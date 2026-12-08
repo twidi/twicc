@@ -227,8 +227,8 @@ test('5. SessionItemsList: Transition wrappers, explicit notice v-if, banners (Â
     const transitions = all.filter((n) => n.tag === 'Transition' && attrsOf(n)['@enter'] === 'footerEnter')
     assert.deepEqual(
         transitions.map((n) => n.children.filter((c) => c.type === 1).map((c) => c.tag)),
-        [['PendingRequestForm'], ['PendingRequestForm'], ['GoalBlock'], ['PendingRequestForm'], ['HybridTerminalBlock']],
-        'the five instances, each alone in its Transition',
+        [['PendingRequestForm'], ['GoalBlock'], ['PendingRequestForm'], ['HybridTerminalBlock']],
+        'the four instances, each alone in its Transition',
     )
     for (const t of transitions) {
         assert.deepEqual(attrsOf(t), { ':css': 'false', '@enter': 'footerEnter', '@leave': 'footerLeave' })

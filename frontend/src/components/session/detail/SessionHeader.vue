@@ -333,7 +333,6 @@ const canArchive = computed(() =>
     props.mode === 'session'
     && !session.value?.archived
     && !session.value?.draft
-    && !session.value?.ephemeral
 )
 const canArchiveWithProcess = computed(() => canArchive.value && !!canStopProcess.value)
 // The compact pill shows the unarchive button in place of the archive one, for an archived session.
@@ -343,7 +342,7 @@ const canUnarchive = computed(() => props.mode === 'session' && !!session.value?
 const canStopAgent = computed(() => {
     if (props.mode !== 'subagent') return false
     const ps = processState.value
-    if (session.value?.ephemeral || !ps || !ps.synthetic || !ps.state || ps.state === PROCESS_STATE.DEAD) return false
+    if (!ps || !ps.synthetic || !ps.state || ps.state === PROCESS_STATE.DEAD) return false
     const parentId = session.value?.parent_session_id
     if (!parentId) return false
     if (!store.isAgentRunning(props.sessionId) || !store.getAgentRunState(props.sessionId)?.runBackground) return false
@@ -370,10 +369,6 @@ watch(canStopAgent, (canStop) => {
  * the process tree now — no grace window, no confirmation.
  */
 function handleStopProcess(event) {
-    if (session.value?.ephemeral && !session.value?.draft) {
-        store.stopEphemeralSession(props.sessionId)
-        return
-    }
     if (event?.shiftKey || stoppingProcess.value) {
         hardKillSessionProcess(props.sessionId)
         return
@@ -400,7 +395,7 @@ function handleStopAgent() {
 // ASSISTANT_TURN).
 const canInterruptTurn = computed(() => {
     const ps = processState.value
-    if (session.value?.ephemeral || !ps || ps.synthetic || ps.state !== PROCESS_STATE.ASSISTANT_TURN) return false
+    if (!ps || ps.synthetic || ps.state !== PROCESS_STATE.ASSISTANT_TURN) return false
     return !!getProviderHelpers(session.value?.provider)?.canInterruptTurn()
 })
 
@@ -453,7 +448,7 @@ function toggleCompact() {
 // What the row holds, or the size of its text, changing forgets the recorded wrap width.
 const actionsRef = ref(null)
 const actionsLabels = useActionsRowLabels(headerRef, actionsRef, () => [
-    props.sessionId, session.value?.draft, session.value?.ephemeral, session.value?.archived,
+    props.sessionId, session.value?.draft, session.value?.archived,
     settingsStore.isDevMode, compactHeight.value, rootFontSizePx.value, locale.value,
 ])
 
@@ -492,7 +487,7 @@ function openRenameDialog({ showHint = false } = {}) {
  * If the process has active crons or background shells, the composable shows the confirmation dialog.
  */
 function handleArchive() {
-    if (!session.value || session.value.archived || (session.value.draft || session.value.ephemeral)) return
+    if (!session.value || session.value.archived || session.value.draft) return
     stopSessionProcess(props.sessionId, { archive: true })
 }
 
@@ -563,7 +558,7 @@ function handleMuteToggle() {
  * @param {CustomEvent} event - The wa-select event (event.detail.item.value)
  */
 function handlePinSelect(event) {
-    if (!session.value || (session.value.draft || session.value.ephemeral)) return
+    if (!session.value || session.value.draft) return
     const value = event.detail.item.value
     const requested = value === 'none' ? null : value
     // Re-selecting the currently active mode toggles it off.
@@ -586,18 +581,6 @@ defineExpose({
         <!-- Row 1: state markers, provider, title, context ring (compact only). A click on the row
              toggles the compact panel. -->
         <div v-if="mode === 'session'" class="session-title" @click="toggleCompact">
-            <!-- Ephemeral marker: the sidebar's ghost, with the same colours. A state like draft, so it stays
-                 too; a draft can be ephemeral, and then both icons show. -->
-            <wa-icon
-                v-if="session.ephemeral"
-                :id="`session-header-${sessionId}-ephemeral-icon`"
-                name="ghost"
-                :label="$t('session.status.ephemeral')"
-                class="session-state-icon session-state-icon--ephemeral"
-                :class="session.ephemeralPhase"
-            ></wa-icon>
-            <AppTooltip v-if="session.ephemeral" :for="`session-header-${sessionId}-ephemeral-icon`">{{ $t('session.status.ephemeral') }}</AppTooltip>
-
             <!-- Stale marker: the session's files are gone from disk. Same family as draft. -->
             <wa-icon
                 v-if="session.stale"
@@ -831,7 +814,7 @@ defineExpose({
             <div v-if="mode === 'session'" ref="actionsRef" class="session-actions">
                 <!-- In-session search trigger: clickable equivalent of Ctrl+F (not for drafts) -->
                 <wa-button
-                    v-if="!session.draft && !session.ephemeral"
+                    v-if="!session.draft"
                     :id="`session-header-${sessionId}-search-button`"
                     variant="neutral"
                     appearance="plain"
@@ -842,11 +825,11 @@ defineExpose({
                     <wa-icon auto-width name="magnifying-glass" :label="$t('common.actions.search')"></wa-icon>
                     <span class="action-label">{{ $t('common.actions.search') }}</span>
                 </wa-button>
-                <AppTooltip v-if="!session.draft && !session.ephemeral" :for="`session-header-${sessionId}-search-button`">{{ searchTooltip }}</AppTooltip>
+                <AppTooltip v-if="!session.draft" :for="`session-header-${sessionId}-search-button`">{{ searchTooltip }}</AppTooltip>
 
                 <!-- Timeline of all projects, prefiltered on this session -->
                 <wa-button
-                    v-if="!session.draft && !session.ephemeral"
+                    v-if="!session.draft"
                     :id="`session-header-${sessionId}-timeline-button`"
                     variant="neutral"
                     appearance="plain"
@@ -857,11 +840,11 @@ defineExpose({
                     <wa-icon auto-width name="clock-rotate-left" :label="$t('session.timeline.viewLabel')"></wa-icon>
                     <span class="action-label">{{ $t('session.timeline.viewLabel') }}</span>
                 </wa-button>
-                <AppTooltip v-if="!session.draft && !session.ephemeral" :for="`session-header-${sessionId}-timeline-button`">{{ $t('session.timeline.openTooltip') }}</AppTooltip>
+                <AppTooltip v-if="!session.draft" :for="`session-header-${sessionId}-timeline-button`">{{ $t('session.timeline.openTooltip') }}</AppTooltip>
 
                 <!-- Pin mode dropdown (not for drafts) -->
                 <wa-dropdown
-                    v-if="!session.draft && !session.ephemeral"
+                    v-if="!session.draft"
                     class="pin-dropdown"
                     placement="bottom-start"
                     @wa-select="handlePinSelect"
@@ -890,10 +873,10 @@ defineExpose({
                         {{ $t('session.pin.everywhere') }}
                     </wa-dropdown-item>
                 </wa-dropdown>
-                <AppTooltip v-if="!session.draft && !session.ephemeral" :for="`session-header-${sessionId}-pin-button`">{{ pinTooltip }}</AppTooltip>
+                <AppTooltip v-if="!session.draft" :for="`session-header-${sessionId}-pin-button`">{{ pinTooltip }}</AppTooltip>
 
                 <wa-button
-                    v-if="!session.draft && !session.ephemeral"
+                    v-if="!session.draft"
                     :id="`session-header-${sessionId}-mute-button`"
                     :variant="session.mute_on_user_turn ? 'warning' : 'neutral'"
                     appearance="plain"
@@ -910,13 +893,13 @@ defineExpose({
                     <span class="action-label">{{ session.mute_on_user_turn ? $t('session.notifications.mutedLabel') : $t('session.notifications.mute') }}</span>
                 </wa-button>
                 <AppTooltip
-                    v-if="!session.draft && !session.ephemeral"
+                    v-if="!session.draft"
                     :for="`session-header-${sessionId}-mute-button`"
                 >{{ muteTooltip }}</AppTooltip>
 
                 <!-- Archive button (not for drafts or already archived) -->
                 <wa-button
-                    v-if="!session.archived && !session.draft && !session.ephemeral"
+                    v-if="!session.archived && !session.draft"
                     :id="`session-header-${sessionId}-archive-button`"
                     variant="neutral"
                     appearance="plain"
@@ -927,7 +910,7 @@ defineExpose({
                     <wa-icon auto-width name="box-archive" :label="$t('common.actions.archive')"></wa-icon>
                     <span class="action-label">{{ $t('common.actions.archive') }}</span>
                 </wa-button>
-                <AppTooltip v-if="!session.archived && !session.draft && !session.ephemeral" :for="`session-header-${sessionId}-archive-button`">{{ canStopProcess ? archiveProcessTooltip : $t('session.actions.archiveTooltip') }}</AppTooltip>
+                <AppTooltip v-if="!session.archived && !session.draft" :for="`session-header-${sessionId}-archive-button`">{{ canStopProcess ? archiveProcessTooltip : $t('session.actions.archiveTooltip') }}</AppTooltip>
 
                 <!-- Unarchive button (archived sessions only) -->
                 <wa-button
@@ -963,7 +946,7 @@ defineExpose({
                 <!-- Debug view toggle (dev mode only, main session): forces the debug
                      display mode for this session without touching the global setting -->
                 <wa-button
-                    v-if="mode === 'session' && !session.ephemeral && settingsStore.isDevMode"
+                    v-if="mode === 'session' && settingsStore.isDevMode"
                     :id="`session-header-${sessionId}-debug-button`"
                     :variant="isSessionDebugForced ? 'brand' : 'neutral'"
                     appearance="plain"
@@ -974,11 +957,11 @@ defineExpose({
                     <wa-icon auto-width name="bug" :label="$t('session.debug.viewLabel')"></wa-icon>
                     <span class="action-label">{{ $t('session.debug.label') }}</span>
                 </wa-button>
-                <AppTooltip v-if="mode === 'session' && !session.ephemeral && settingsStore.isDevMode" :for="`session-header-${sessionId}-debug-button`">{{ isSessionDebugForced ? $t('session.debug.restoreGlobalTooltip') : $t('session.debug.forceTooltip') }}</AppTooltip>
+                <AppTooltip v-if="mode === 'session' && settingsStore.isDevMode" :for="`session-header-${sessionId}-debug-button`">{{ isSessionDebugForced ? $t('session.debug.restoreGlobalTooltip') : $t('session.debug.forceTooltip') }}</AppTooltip>
 
                 <!-- Share button (main session only) -->
                 <wa-button
-                    v-if="mode === 'session' && !session.draft && !session.ephemeral"
+                    v-if="mode === 'session' && !session.draft"
                     :id="`session-header-${sessionId}-share-button`"
                     :variant="activeShareCount > 0 ? 'brand' : 'neutral'"
                     appearance="plain"
@@ -1009,7 +992,7 @@ defineExpose({
             </div>
 
             <!-- Stats container (not shown for draft sessions): labelled segments + the context ring -->
-            <div v-if="!session.draft && !session.ephemeral" class="session-stats">
+            <div v-if="!session.draft" class="session-stats">
                 <div class="stats-grid">
 
                     <div :id="`session-header-${sessionId}-messages`" class="stat">
@@ -1106,7 +1089,7 @@ defineExpose({
             />
 
             <!-- Process: status chip (indicator first, then turn duration and memory) + control buttons -->
-            <div v-if="!session.draft && !session.ephemeral && (processState || codeCommentsCount > 0)" class="meta-process">
+            <div v-if="!session.draft && (processState || codeCommentsCount > 0)" class="meta-process">
                 <span class="process-chip">
                     <!-- The code comments come first: they belong to the status, with the process state. -->
                     <CodeCommentsIndicator :count="codeCommentsCount" />

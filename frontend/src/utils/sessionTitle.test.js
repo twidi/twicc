@@ -175,13 +175,11 @@ test('real Save validates the unchanged automatic title through renameSession', 
     assert.match(dialog, /buildSessionTitlePatch\(/)
 })
 
-test('draft and ephemeral Save persist only locally', async () => {
-    for (const flag of ['draft', 'ephemeral']) {
-        const session = { id: 's', [flag]: true }
-        assert.deepEqual(await saveTitle(session, ' Local '), {
-            calls: [['local', { ...session, title: 'Local' }], ['draft', 's', 'Local'], ['saved'], ['close']], error: '',
-        })
-    }
+test('draft Save persists only locally', async () => {
+    const session = { id: 's', draft: true }
+    assert.deepEqual(await saveTitle(session, ' Local '), {
+        calls: [['local', { ...session, title: 'Local' }], ['draft', 's', 'Local'], ['saved'], ['close']], error: '',
+    })
 })
 
 test('invalid title inputs never save', async () => {

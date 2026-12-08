@@ -60,10 +60,7 @@ test('the trust hint starts with the shared trust description', () => {
     const fr = createAppI18n('fr').global
     assert.equal(fr.t('settings.projectless.trustByDefault.label'), 'Faire confiance aux nouvelles sessions hors projet')
     assert.equal(fr.t('session.projectless.trustDescription'), "Quand vous faites confiance à une session, Claude Code et Codex chargent la configuration présente dans ses fichiers (paramètres, hooks, serveurs MCP…) et tous les modes d'autorisation sont permis. Sinon, cette configuration est ignorée et les modes sans garde-fou sont bloqués.")
-    // Only a temporary folder follows the global setting: a running ephemeral run in a
-    // new folder reads it too; an ephemeral run in an existing folder follows that folder.
-    assert.equal(en.t('settings.projectless.trustByDefault.hint'), 'Applies to new sessions, and to running ephemeral sessions that work in a new folder. For an existing session, use Trust… in the session menu.')
-    assert.equal(fr.t('settings.projectless.trustByDefault.hint'), "S'applique aux nouvelles sessions et aux sessions éphémères en cours dans un nouveau dossier. Pour une session existante, utilisez Confiance… dans le menu de la session.")
+    assert.equal(en.t('settings.projectless.trustByDefault.hint'), 'Applies to new sessions. For an existing session, use Trust… in the session menu.')
     assert.equal(en.t('settings.projectless.inAllProjects.label'), 'Include projectless sessions in "All projects"')
 })
 
@@ -71,7 +68,7 @@ test('no agent defaults block', () => {
     assert.doesNotMatch(descriptor.source, /ProjectAgentDefaultsSection|agentDefaults|apiFetch/)
 })
 
-test('the projectless settings texts never speak of a folder, except the ephemeral case of the trust hint, in any catalog', async () => {
+test('the projectless settings texts never speak of a folder, in any catalog', async () => {
     for (const locale of CATALOGS) {
         await loadLocaleMessages(locale)
         const i18n = createAppI18n(locale).global
@@ -82,18 +79,7 @@ test('the projectless settings texts never speak of a folder, except the ephemer
             'session.projectless.trustLoadFailed', 'session.projectless.trustSaveFailed']
         for (const key of keys) {
             assert.ok(i18n.te(key, locale), `${locale}: ${key}`)
-            if (key === 'settings.projectless.trustByDefault.hint') {
-                // The trust hint names the new folder of an ephemeral run on purpose: the
-                // global setting decides the trust of that temporary folder. Only there:
-                // one folder word, after the ephemeral word.
-                const text = i18n.t(key)
-                const folders = [...text.matchAll(/folder|dossier|ordner|carpeta|pasta/gi)]
-                assert.equal(folders.length, 1, `${locale}: ${key}`)
-                const ephemeral = text.search(/ephemeral|éphémère|flüchtig|efímer|efêmer/i)
-                assert.ok(ephemeral >= 0 && ephemeral < folders[0].index, `${locale}: ${key}`)
-            } else {
-                assert.doesNotMatch(i18n.t(key), /folder|dossier|ordner|carpeta|pasta/i, `${locale}: ${key}`)
-            }
+            assert.doesNotMatch(i18n.t(key), /folder|dossier|ordner|carpeta|pasta/i, `${locale}: ${key}`)
             // Trust vocabulary, never a verb meaning "approve".
             assert.doesNotMatch(i18n.t(key), /approv|approu|aprob|aprova|genehmig/i, `${locale}: ${key}`)
         }

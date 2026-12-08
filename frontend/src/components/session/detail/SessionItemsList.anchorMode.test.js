@@ -142,7 +142,7 @@ test('the event transaction is skipped in anchor mode', () => {
 
 test('unmount keeps an optimistic main-chat anchor until the store can confirm its row', () => {
     const cleanup = blockFrom('onBeforeUnmount(() => {\n    if (!props.parentSessionId', '\n})')
-    assert.match(cleanup, /isEphemeral\.value \|\| !isOptimisticUserLineNum\(sendAnchor\.anchor\.value\?\.rowLineNum\)/)
+    assert.match(cleanup, /if \(!props\.parentSessionId && !isOptimisticUserLineNum\(sendAnchor\.anchor\.value\?\.rowLineNum\)\)/)
     assert.match(cleanup, /store\.endSendAnchor\(props\.sessionId\)/)
 })
 

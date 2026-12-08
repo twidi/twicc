@@ -17,7 +17,6 @@ import { useDragHover } from '../composables/useDragHover'
 import { useSessionLayout } from '../composables/useSessionLayout'
 import { PROCESS_STATE } from '../constants'
 import SessionHeader from '../components/session/detail/SessionHeader.vue'
-import { isLaunchedEphemeral } from '../utils/ephemeralSessions.js'
 import { handleDraftNeedsTitle, takeRenameDialogRequest } from '../composables/draftTitleRequest.js'
 import SessionItemsList from '../components/session/detail/SessionItemsList.vue'
 import SessionContent from '../components/session/detail/SessionContent.vue'
@@ -126,7 +125,7 @@ const isActive = ref(true)
 
 onMounted(() => {
     // Mark session as viewed on first render
-    !isLaunchedEphemeral(store.getSession(sessionId.value)) && notifySessionViewed(sessionId.value, 'mounted')
+    notifySessionViewed(sessionId.value, 'mounted')
     // Listen for tab keyboard shortcuts (dispatched by App.vue)
     window.addEventListener('twicc:tab-shortcut', handleTabShortcut)
     // Listen for layout keyboard shortcuts (maximize / minimize / restore the focused pane)
@@ -191,7 +190,7 @@ onActivated(() => {
     registerSessionCommands()
 
     // Mark session as viewed when re-activated (KeepAlive navigation back)
-    !isLaunchedEphemeral(store.getSession(sessionId.value)) && notifySessionViewed(sessionId.value, 'activated')
+    notifySessionViewed(sessionId.value, 'activated')
 
     // Re-resolve if the session disappeared from the store while this cached
     // instance was inactive — typically a draft we created was rebound to a
@@ -216,7 +215,7 @@ onDeactivated(() => {
     // Force-send session_viewed to ensure last_viewed_at is fresh before leaving.
     // Without this, the throttle can cause last_viewed_at to be stale (set at navigation time)
     // while last_new_content_at was updated during viewing — making the session appear unread.
-    !isLaunchedEphemeral(store.getSession(sessionId.value)) && forceNotifySessionViewed(sessionId.value, 'deactivated')
+    forceNotifySessionViewed(sessionId.value, 'deactivated')
 
     // Unregister contextual session commands from the command palette
     unregisterCommands([...SESSION_COMMAND_IDS, ...LAYOUT_COMMAND_IDS])
@@ -714,13 +713,6 @@ function redirectToSessionBase() {
 
 watch(absentActiveToolTab, (tab) => {
     if (tab) redirectToSessionBase()
-}, { immediate: true })
-
-// A launched ephemeral session has no tab at all (it shows only its answer), so any tab or subagent
-// URL — typed by hand, back/forward, the draft's old URL — goes back to the base route.
-const ephemeralOffMainTab = computed(() => isLaunchedEphemeral(session.value) && activeTabId.value !== 'main')
-watch(ephemeralOffMainTab, (offMain) => {
-    if (offMain) redirectToSessionBase()
 }, { immediate: true })
 
 function toolTabRouteLocation(tab, params = {}) {
@@ -1536,7 +1528,7 @@ function toggleMaximizeFocusedPane() {
 // `handled` is flipped back so App.vue swallows the key only when something happened (so
 // e.g. Alt+Shift+Enter in single pane, with nothing to maximize, stays inert).
 function handleLayoutShortcut(event) {
-    if (!isActive.value || isLaunchedEphemeral(session.value)) return
+    if (!isActive.value) return
     let acted = false
     if (event.detail?.action === 'maximize') acted = toggleMaximizeFocusedPane()
     else if (event.detail?.action === 'minimize') acted = minimizeFocusedPane()
@@ -1602,7 +1594,6 @@ const DIRECT_TAB_MAP = { 1: 'main', 2: 'files', 3: 'git', 4: 'terminal', 5: 'tas
  * Only the active SessionView instance processes the event (KeepAlive guard).
  */
 function handleTabShortcut(event) {
-    if (isLaunchedEphemeral(session.value)) return
     if (!isActive.value) return
 
     const { type, index } = event.detail
@@ -1873,7 +1864,7 @@ function registerSessionCommands() {
             category: 'session',
             when: () => {
                 const s = store.getSession(sessionId.value)
-                return !!s && !s.draft && !s.ephemeral
+                return !!s && !s.draft
             },
             action: () => sessionHeaderRef.value?.openRenameDialog(),
         },
@@ -1884,7 +1875,7 @@ function registerSessionCommands() {
             category: 'session',
             when: () => {
                 const s = store.getSession(sessionId.value)
-                return !!s && !s.draft && !s.ephemeral && !s.archived
+                return !!s && !s.draft && !s.archived
             },
             action: () => stopSessionProcess(sessionId.value, { archive: true }),
         },
@@ -1906,7 +1897,7 @@ function registerSessionCommands() {
             category: 'session',
             when: () => {
                 const s = store.getSession(sessionId.value)
-                return !!s && !s.draft && !s.ephemeral
+                return !!s && !s.draft
             },
             items: () => {
                 const s = store.getSession(sessionId.value)
@@ -1931,7 +1922,7 @@ function registerSessionCommands() {
             // comes through.
             when: () => {
                 const s = store.getSession(sessionId.value)
-                return !!s && !s.draft && !s.ephemeral
+                return !!s && !s.draft
             },
             toggled: () => !!store.getSession(sessionId.value)?.mute_on_user_turn,
             action: () => toggleSessionMute(sessionId.value),
@@ -1973,8 +1964,7 @@ function registerSessionCommands() {
                 const ps = store.getProcessState(sessionId.value)
                 return !!ps && ps.state !== PROCESS_STATE.DEAD && !ps.synthetic
             },
-            action: () => isLaunchedEphemeral(store.getSession(sessionId.value))
-                ? store.stopEphemeralSession(sessionId.value) : stopSessionProcess(sessionId.value),
+            action: () => stopSessionProcess(sessionId.value),
         },
         {
             id: 'session.force-stop',
@@ -1994,13 +1984,9 @@ function registerSessionCommands() {
             category: 'session',
             when: () => {
                 const s = store.getSession(sessionId.value)
-                return !!s && (!!s.draft || isLaunchedEphemeral(s))
+                return !!s && !!s.draft
             },
             action: () => {
-                if (isLaunchedEphemeral(store.getSession(sessionId.value))) {
-                    store.discardEphemeralSession(sessionId.value)
-                    return
-                }
                 // The user abandons the draft: release its staged attachments.
                 store.deleteDraftSession(sessionId.value, { releaseAttachments: true })
                 if (isAllProjectsMode.value) {
@@ -2063,7 +2049,6 @@ function registerSessionCommands() {
                     && s.provider === 'claude_code'
                     && !s.hidden
                     && !s.parent_session_id
-                    && !isLaunchedEphemeral(s)
                     && !(!s.draft && s.hybrid === true)
             },
             // Same as clicking the composer's hybrid button (enable/disable a
@@ -2267,7 +2252,7 @@ function buildSessionSettingsCommands() {
 function buildLayoutCommands() {
     // Shared guard: only the active session view, and never the mobile tab strip
     // (no dock regions there, so layout actions are meaningless / absent).
-    const ready = () => isActive.value && !isLaunchedEphemeral(session.value) && !layoutTabsMode.value
+    const ready = () => isActive.value && !layoutTabsMode.value
     // The focused tab can move to a dock unless it's center-only (chat / a subagent).
     const movableTab = (id) => id !== 'main' && !id.startsWith('agent-')
     return [
@@ -2381,17 +2366,8 @@ onBeforeUnmount(() => {
             mode="session"
         />
 
-        <SessionItemsList
-            v-if="isLaunchedEphemeral(session)"
-            ref="sessionItemsListRef"
-            class="panel-card"
-            :view-active="isActive"
-            :session-id="sessionId"
-            :project-id="projectId"
-            @needs-title="handleNeedsTitle"
-        />
         <SessionLayout
-            v-else-if="session"
+            v-if="session"
             ref="sessionLayoutRef"
             :layout="layout"
             :tab-href="sessionTabHref"
@@ -2611,14 +2587,14 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- Save-layout dialog (opened from the tab nav's Save button) -->
-        <LayoutSaveDialog v-if="session && !isLaunchedEphemeral(session)" ref="layoutSaveDialogRef" :intention="currentLayoutTemplate" :scopes="layoutSaveScopes" />
+        <LayoutSaveDialog v-if="session" ref="layoutSaveDialogRef" :intention="currentLayoutTemplate" :scopes="layoutSaveScopes" />
 
         <!-- Catalog manager (rename / delete + reassignment), opened from the layout menu's "Manage…" -->
-        <LayoutManagerDialog v-if="session && !isLaunchedEphemeral(session)" ref="layoutManagerDialogRef" />
+        <LayoutManagerDialog v-if="session" ref="layoutManagerDialogRef" />
 
         <!-- Tool panels: mounted once here, teleported to their center slot, dock region, or overlay.
              Moving a tab between docks just retargets its Teleport — the instance is never re-mounted. -->
-        <div v-if="session && !isLaunchedEphemeral(session)" class="layout-panel-host" aria-hidden="true">
+        <div v-if="session" class="layout-panel-host" aria-hidden="true">
             <Teleport v-if="isToolTabPresent('files')" :to="toolTarget('files')" :disabled="!toolTarget('files')">
                 <div class="layout-tool-wrap" v-show="layout.isToolPanelVisible('files')">
                     <FilesPanel

@@ -775,7 +775,6 @@ test('21. the pending request card and the accent fixes (§8)', () => {
     const list = parseCss(styleOf(read('../components/session/detail/SessionItemsList.vue')))
     assert.equal(rule(list, ['.session-items-list'], topLevel).decls['--pending-maximized-radius'],
         '0 0 var(--panel-inner-radius) var(--panel-inner-radius)')
-    assertPinned(rule(list, ['.session-items-list.panel-card'], topLevel), '--pending-maximized-radius: var(--panel-inner-radius);')
 
     for (const file of [
         '../components/message/PendingRequestForm.vue',
