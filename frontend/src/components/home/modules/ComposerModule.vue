@@ -260,7 +260,8 @@ onBeforeUnmount(() => {
 }
 
 /* `--composer-module-padding`: the space between the card's edges and its content, the same on every side (the
-   sentence's top, the input's sides and bottom). It grows with the module: more room around a wide composer. */
+   sentence's top, the input's sides and bottom). It grows with the module, once: more room around a wide composer,
+   never more than `m` (1rem). */
 .composer-module-card {
     --composer-module-padding: var(--wa-space-s);
     max-width: 50rem;
@@ -374,11 +375,6 @@ onBeforeUnmount(() => {
 @container composer-module (width >= 32rem) {
     .composer-module-card {
         --composer-module-padding: var(--wa-space-m);
-    }
-}
-@container composer-module (width >= 44rem) {
-    .composer-module-card {
-        --composer-module-padding: var(--wa-space-l);
     }
 }
 

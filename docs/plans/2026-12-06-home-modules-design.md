@@ -343,8 +343,8 @@ centered in the module.
   border.
 - One padding on every side of the card (`--composer-module-padding`, measured
   to the top of the capitals above the sentence): `s`, `m` from a 32rem wide
-  module, `l` from 44rem. The gap between the sentence and the input grows by
-  as much.
+  module, never more (`l` was too much). The gap between the sentence and the
+  input grows by as much.
 - No collapse button: `MessageInput` `collapsible` is false (no conversation to
   free room for).
 - The agent-settings button (home and chat) is a pill tinted with the provider
