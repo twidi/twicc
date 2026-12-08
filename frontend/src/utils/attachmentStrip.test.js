@@ -7,7 +7,6 @@ import { readFileSync } from 'node:fs'
 import {
     ATTACHMENT_SHARE_MODE,
     artifactNavigationTarget,
-    referenceAttachmentImageUrl,
     attachmentCountForMessage,
     attachmentKindIcon,
     attachmentMatchKey,
@@ -121,58 +120,6 @@ test('a file entry without artifact name or owner cannot open', () => {
     assert.equal(noOwner[0].canOpenArtifact, false)
 })
 
-test('string-content inline entries are chips with no native thumbnail dependency', () => {
-    const metadata = { owner: 's', entries: [entry(1, 'shot.png', 'image', 'inline'), entry(2, 'log.txt', 'text', 'file')] }
-    const strip = buildAttachmentStrip(metadata, [claudeImage('QUFB')], { stringContent: true })
-    assert.equal(strip[0].src, undefined)
-    assert.equal(strip[0].mode, 'inline')
-    assert.equal(strip[1].canOpenArtifact, true)
-})
-
-test('string-content image entries with a reference get a thumbnail from the resolver; others stay chips', () => {
-    const metadata = {
-        owner: 's',
-        entries: [
-            { ...entry(1, 'shot.png', 'image', 'inline'), reference: 'att_3bd7fe5bf701.png' },
-            { ...entry(2, 'old.png', 'image', 'inline') },
-            { ...entry(3, 'doc.pdf', 'PDF', 'inline'), reference: 'att_1e508b01c568.pdf' },
-            { ...entry(4, 'log.txt', 'text', 'file') },
-        ],
-    }
-    const asked = []
-    const imageUrl = (reference) => { asked.push(reference); return `/img/${reference}` }
-    const strip = buildAttachmentStrip(metadata, [], { stringContent: true, imageUrl })
-    assert.equal(strip[0].src, '/img/att_3bd7fe5bf701.png')
-    assert.equal(strip[1].src, undefined, 'no reference (ingested before the feature): icon tile')
-    assert.equal(strip[2].src, undefined, 'only images get a thumbnail')
-    assert.equal(strip[3].src, undefined)
-    assert.deepEqual(asked, ['att_3bd7fe5bf701.png'])
-    assert.equal(buildAttachmentStrip(metadata, [], { stringContent: true })[0].src, undefined, 'no resolver (share): icon tile')
-    assert.equal(buildAttachmentStrip(metadata, [], { stringContent: true, imageUrl: () => null })[0].src, undefined)
-    for (const item of strip) assert.ok(!('reference' in item), 'the reference is not part of the strip item')
-})
-
-test('messageAttachmentLayout forwards the resolver to string-content strips only', () => {
-    const metadata = { owner: 's', entries: [{ ...entry(1, 'shot.png', 'image', 'inline'), reference: 'att_3bd7fe5bf701.png' }] }
-    const imageUrl = (reference) => `/img/${reference}`
-    const stringLayout = messageAttachmentLayout({ twicc_attachments: metadata }, [{ type: 'text', text: 'hi' }], { stringContent: true, imageUrl })
-    assert.equal(stringLayout.strip[0].src, '/img/att_3bd7fe5bf701.png')
-    const native = messageAttachmentLayout({ twicc_attachments: metadata }, [claudeImage('QUFB')], { imageUrl })
-    assert.equal(native.strip[0].src, firstNativeImage, 'a native block wins outside string content')
-})
-
-test('referenceAttachmentImageUrl builds the item endpoint and refuses malformed input', () => {
-    const base = { projectId: '-p-q', sessionId: 'abc', lineNum: 45, reference: 'att_3bd7fe5bf701.png' }
-    assert.equal(referenceAttachmentImageUrl(base), '/api/projects/-p-q/sessions/abc/items/45/attachments/att_3bd7fe5bf701.png')
-    assert.equal(referenceAttachmentImageUrl({ ...base, reference: 'att_3bd7fe5bf701' }), '/api/projects/-p-q/sessions/abc/items/45/attachments/att_3bd7fe5bf701')
-    for (const reference of ['../x.png', '/etc/passwd', 'att_zz.png', 'notes.txt', '', null, undefined]) {
-        assert.equal(referenceAttachmentImageUrl({ ...base, reference }), null, String(reference))
-    }
-    for (const patch of [{ projectId: '' }, { sessionId: null }, { lineNum: 0 }, { lineNum: 'x' }]) {
-        assert.equal(referenceAttachmentImageUrl({ ...base, ...patch }), null)
-    }
-})
-
 test('a strip stores no filesystem path', () => {
     const strip = buildAttachmentStrip(mixedMetadata, [claudeImage('QUFB'), claudeImage('QkJC')])
     for (const item of strip) {
@@ -235,15 +182,14 @@ test('an all-file message without text renders only the strip', () => {
     const sdk = messageAttachmentLayout({ twicc_attachments: metadata }, [])
     assert.equal(sdk.strip.length, 2)
     assert.deepEqual(sdk.hiddenIndices, [])
-    // String content: the stored string is empty once the block is extracted.
-    const stringLayout = messageAttachmentLayout({ twicc_attachments: metadata }, [{ type: 'text', text: '' }], { stringContent: true })
-    assert.equal(stringLayout.strip.length, 2)
-    assert.deepEqual(stringLayout.hiddenIndices, [0], 'the blank text block is not rendered')
+    const blankText = messageAttachmentLayout({ twicc_attachments: metadata }, [{ type: 'text', text: '' }])
+    assert.equal(blankText.strip.length, 2)
+    assert.deepEqual(blankText.hiddenIndices, [0], 'the blank text block is not rendered')
 })
 
-test('string-content messages keep their typed text and never consume a block', () => {
+test('a text-only message keeps its typed text; an inline entry without a native block is a chip', () => {
     const metadata = { owner: 's', entries: [entry(1, 'shot.png', 'image', 'inline')] }
-    const layout = messageAttachmentLayout({ twicc_attachments: metadata }, [{ type: 'text', text: 'look' }], { stringContent: true })
+    const layout = messageAttachmentLayout({ twicc_attachments: metadata }, [{ type: 'text', text: 'look' }])
     assert.deepEqual(layout.hiddenIndices, [])
     assert.equal(layout.strip[0].src, undefined)
 })
@@ -341,18 +287,13 @@ test('a queued prompt in share mode has no artifact link', () => {
     assert.equal(display.text, '')
 })
 
-test('a queued string prompt is a string-content message: chips and its text', () => {
-    const display = queuedAttachmentDisplay(queued('typed text'))
-    assert.equal(display.text, 'typed text')
-    assert.equal(display.items[0].src, undefined)
-})
-
 test('other unknown entries get no queued display', () => {
     assert.equal(queuedAttachmentDisplay(null), null)
-    assert.equal(queuedAttachmentDisplay({ type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', prompt: 'x' } }), null)
-    assert.equal(queuedAttachmentDisplay(queued('x', { commandMode: 'bash' })), null)
-    assert.equal(queuedAttachmentDisplay({ ...queued('x'), attachment: { type: 'edited_text_file', commandMode: 'prompt', prompt: 'x' } }), null)
-    assert.equal(queuedAttachmentDisplay({ ...queued('x'), twicc_attachments: { owner: 's', entries: [] } }), null)
+    const prompt = [{ type: 'text', text: 'x' }]
+    assert.equal(queuedAttachmentDisplay({ type: 'attachment', attachment: { type: 'queued_command', commandMode: 'prompt', prompt } }), null)
+    assert.equal(queuedAttachmentDisplay(queued(prompt, { commandMode: 'bash' })), null)
+    assert.equal(queuedAttachmentDisplay({ ...queued(prompt), attachment: { type: 'edited_text_file', commandMode: 'prompt', prompt } }), null)
+    assert.equal(queuedAttachmentDisplay({ ...queued(prompt), twicc_attachments: { owner: 's', entries: [] } }), null)
     assert.equal(queuedAttachmentDisplay(queued(42)), null)
 })
 
@@ -566,8 +507,6 @@ test('wiring: renderers use the shared layout, share mode is explicit, item cont
 
     assert.match(claudeMessage, /messageAttachmentLayout\(/)
     assert.match(claudeMessage, /<AttachmentStrip/)
-    assert.match(claudeMessage, /referenceAttachmentImageUrl\(/)
-    assert.doesNotMatch(shareList, /referenceAttachmentImageUrl/, 'a share has no such endpoint: icon tiles')
     assert.match(contentList, /hiddenIndices/)
     assert.match(contentList, /nativeMediaStripItems\(/)
     assert.doesNotMatch(contentList, /DocumentContent|sdkBlockToMediaItem/, 'documents render in the strip, not as a placeholder')
