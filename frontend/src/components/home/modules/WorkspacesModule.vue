@@ -48,7 +48,7 @@ function openCreate() {
 </script>
 
 <template>
-    <div>
+    <div class="workspaces-module">
         <HomeModuleHeader :label="$t('common.entities.workspaces')">
             <template v-if="workspacesStore.hasArchivedWorkspaces" #after-label="{ compact }">
                 <wa-switch
@@ -92,8 +92,22 @@ function openCreate() {
 }
 
 .home-tile-grid {
+    --home-tile-gap: var(--wa-space-s);
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
-    gap: var(--wa-space-s);
+    gap: var(--home-tile-gap);
+}
+
+/* Same sizes as the named project tiles (ProjectsModule): two per row at least from 20rem
+   (320px: a phone), more as soon as 13rem tiles fit; narrower, one per row. Both modules
+   then show their tiles the same way, side by side or one above the other. */
+.workspaces-module {
+    container: workspaces-module / inline-size;
+}
+
+@container workspaces-module (width >= 20rem) {
+    .home-tile-grid {
+        grid-template-columns: repeat(auto-fill, minmax(min(calc((100% - var(--home-tile-gap)) / 2), 13rem), 1fr));
+    }
 }
 </style>
