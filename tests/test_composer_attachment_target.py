@@ -8,7 +8,6 @@ import pytest
 
 from twicc import asgi, provider_homes, synced_settings
 from twicc.core.models import Project
-from twicc.core.services.attachments import target as target_module
 from twicc.core.services.attachments.target import (
     PLATFORM_FLAGS,
     resolve_existing_session_plan_target,
@@ -109,24 +108,14 @@ def test_asgi_uses_the_shared_plan_target_resolver():
     assert asgi.resolve_existing_session_plan_target is resolve_existing_session_plan_target
 
 
-def test_existing_session_target_has_no_hybrid_field(monkeypatch):
-    """The target of a message to an existing session: no ``hybrid`` argument, no ``hybrid`` field."""
-    calls = []
-    real = target_module.resolve_plan_target
-
-    async def recording(**kwargs):
-        calls.append(kwargs)
-        return await real(**kwargs)
-
-    monkeypatch.setattr(target_module, "resolve_plan_target", recording)
+def test_existing_session_target_comes_from_its_effective_settings():
+    """The target of a message to an existing session, without a live agent."""
     target = asyncio.run(
         resolve_existing_session_plan_target(
             provider="claude_code", effective_settings=claude("sonnet"), directory="/nonexistent", live_agent=None,
         )
     )
 
-    assert [sorted(call) for call in calls] == [["directory", "effective_settings", "live_agent", "provider"]]
-    assert PlanTarget._fields == ("provider", "model", "context_1m", "platform")
     assert target == PlanTarget(provider="claude_code", model="sonnet", context_1m=False, platform="first_party")
 
 

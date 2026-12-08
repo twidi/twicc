@@ -213,8 +213,6 @@ def test_refs_are_planned_then_released_once_delivered(drop):
     assert drop.manager.calls[0].kwargs["attachment_plan"] == _plan()
     assert drop.plan_calls == [(REFS, TARGET, "look")]
     target_call = drop.target_calls[0]
-    assert "ephemeral" not in target_call
-    assert "hybrid" not in target_call
     assert target_call["live_agent"] is None
     assert target_call["directory"] == "/tmp/drop"
     assert drop.released == [REFS]

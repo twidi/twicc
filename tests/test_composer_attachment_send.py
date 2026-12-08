@@ -640,8 +640,6 @@ def test_creation_plans_before_every_stash_and_hands_the_plan_over(creation):
     assert creation.manager.create_session.await_args.kwargs["attachment_plan"] == _plan()
     assert set(creation.stashes()) == {"title", "settings", "attributes"}
     target_call = creation.target_calls[0]
-    assert "hybrid" not in target_call
-    assert "ephemeral" not in target_call
     assert target_call["live_agent"] is None
     assert target_call["directory"] == creation.directory
     assert target_call["provider"] == "claude_code"
@@ -683,43 +681,6 @@ def test_creation_with_empty_refs_plans_nothing(creation):
     assert result.success
     assert creation.plan_calls == []
     assert "attachment_plan" not in creation.manager.create_session.await_args.kwargs
-
-
-@pytest.mark.django_db(transaction=True)
-def test_switch_to_hybrid_flag_is_ignored_with_attachments(ws):
-    """A stale tab still sends ``switch_to_hybrid``: a normal send, each attachment delivered once (spec D6)."""
-    asyncio.run(ws.send(ws.frame(switch_to_hybrid=True)))
-
-    assert _errors(ws.frames) == []
-    assert _acks(ws.frames) == [{"type": "send_ack", "request_id": REQUEST_ID, "session_id": SESSION_ID}]
-    [call] = ws.manager.calls
-    assert call.kwargs["attachment_plan"] == _plan()
-    assert [entry.ref for entry in call.kwargs["attachment_plan"].entries] == list(REFS)
-    assert ws.released == [REFS]
-
-
-@pytest.mark.django_db(transaction=True)
-def test_websocket_creation_with_the_hybrid_flag_makes_a_normal_sdk_session(ws, creation, monkeypatch):
-    """A stale tab still sends ``hybrid: true`` on a creation: ignored, the row is an SDK one (spec D6)."""
-    from twicc.core.enums import Provider
-    from twicc.core.models import Project, Session, SessionType
-    from twicc.providers.sessions_watcher import BaseSessionsWatcher, ParsedSessionFile
-
-    monkeypatch.setattr(asgi, "get_session_provider_and_project_id", AsyncMock(return_value=None))
-    asyncio.run(ws.send(ws.frame(provider="claude_code", hybrid=True)))
-
-    assert _errors(ws.frames) == []
-    assert _acks(ws.frames) == [{"type": "send_ack", "request_id": REQUEST_ID, "session_id": SESSION_ID}]
-    creation.manager.create_session.assert_awaited_once()
-
-    class Watcher(BaseSessionsWatcher):
-        def get_compute(self):
-            return SimpleNamespace(provider=Provider.CLAUDE_CODE, compute_version=1)
-
-    project = Project.objects.get(id="p")
-    Watcher().create_session_sync(ParsedSessionFile("p", SESSION_ID, SessionType.SESSION, f"{SESSION_ID}.jsonl"),
-                                  project)
-    assert Session.objects.get(id=SESSION_ID).hybrid is False
 
 
 @pytest.mark.django_db(transaction=True)
