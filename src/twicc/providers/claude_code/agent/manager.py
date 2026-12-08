@@ -871,7 +871,6 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         attachment_plan: AttachmentPlan | None = None,
         completion_token: str | None = None,
         completion_cursor: int | None = None,
-        agent_created: bool = False,
     ) -> str:
         """Create a new session with a client-provided session ID.
 
@@ -926,7 +925,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                 settings=settings,
                 images=images, documents=documents,
                 ephemeral=ephemeral, ephemeral_admission=ephemeral_admission,
-                report_start_failure=not ephemeral, agent_created=agent_created,
+                report_start_failure=not ephemeral,
                 **content_kwargs,
             )
 
@@ -1266,7 +1265,6 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         resume: bool,
         settings: AgentSettings,
         ephemeral: bool = False,
-        agent_created: bool = False,
         **kwargs: Any,
     ) -> BaseAgent:
         """Build the right agent flavor for the session (SDK or hybrid CLI).
@@ -1308,7 +1306,6 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             on_cron_created=self._on_cron_created,
             on_cron_deleted=self._on_cron_deleted,
             ephemeral=ephemeral,
-            agent_created=agent_created,
         )
 
     # ------------------------------------------------------------------

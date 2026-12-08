@@ -100,7 +100,6 @@ from .approvals import (
     REQUEST_USER_INPUT_METHOD,
     approve_mcp_tool_call_response,
     auto_approve_response_for,
-    decline_response_for_tool,
     default_response_for,
     extract_codex_approval_paths,
     is_approval_method,
@@ -585,11 +584,8 @@ class CodexAgent(BaseAgent):
         work_dirs: list[str] | None = None,
         *,
         ephemeral: bool = False,
-        agent_created: bool = False,
     ) -> None:
-        super().__init__(
-            session_id, project_id, cwd, agent_settings=settings, ephemeral=ephemeral, agent_created=agent_created,
-        )
+        super().__init__(session_id, project_id, cwd, agent_settings=settings, ephemeral=ephemeral)
         # ``BaseAgent.__init__`` opened the agent lane. A failure in the rest of
         # the construction leaves no agent to close it: close it here (it has
         # no thread yet, so the close is inline).
@@ -4435,10 +4431,8 @@ class CodexAgent(BaseAgent):
             response = await self._await_pending_request(request)
             # Record refusals in _user_terminated_tool_ids so the Codex compute
             # can surface them as ToolResultLink.error when the matching
-            # function_call_output lands in the JSONL. Not for an agent-created
-            # run: TwiCC declined at once, no user refused (design 2026-12-06 §4.4).
-            if not getattr(self, "agent_created", False):
-                self._record_decision_outcome(method, params, response)
+            # function_call_output lands in the JSONL.
+            self._record_decision_outcome(method, params, response)
             return response
         if self._is_released_on_arrival(method, params, request):
             # Rule 2: Codex already dropped this approval with the aborted main
@@ -4456,19 +4450,10 @@ class CodexAgent(BaseAgent):
         elif outcome.resolution is AutoResolution.RELEASED:
             # Rule 2 or rule 3: like an interrupt or a kill, no reason is sent.
             self._label_interrupted(params)
-        elif outcome.resolution is AutoResolution.IMMEDIATE:
-            # An agent-created ephemeral run (design 2026-12-06 §4.4): resolved at
-            # arrival, nobody waited. No auto-deny label or reason, no interrupt
-            # label, no decision record.
-            pass
         else:
             # A human answer, or an automatic approve, which records nothing.
             self._record_decision_outcome(method, params, outcome.response)
         return outcome.response
-
-    def _immediate_decline(self, request: PendingRequest) -> dict:
-        """Refuse ``request`` at once, for an agent-created ephemeral run (design 2026-12-06 §4.4)."""
-        return decline_response_for_tool(request.tool_name)
 
     def _handle_auto_deny(self, params: dict | None, request: PendingRequest) -> None:
         """Label the auto-denied item and start telling the model why (never awaits).

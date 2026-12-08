@@ -967,7 +967,6 @@ class CodexAgentManager(BaseAgentManager):
         attachment_plan: AttachmentPlan | None = None,
         completion_token: str | None = None,
         completion_cursor: int | None = None,
-        agent_created: bool = False,
     ) -> str:
         """Create a brand-new Codex thread for the draft ``session_id``.
 
@@ -1011,7 +1010,7 @@ class CodexAgentManager(BaseAgentManager):
             return await self._create_session_locked(
                 session_id, project_id, cwd, text, settings, command,
                 images=images, ephemeral=ephemeral, ephemeral_admission=ephemeral_admission,
-                agent_created=agent_created, **completion_kwargs,
+                **completion_kwargs,
             )
 
         self._refuse_attachments_with_command(text)
@@ -1024,7 +1023,7 @@ class CodexAgentManager(BaseAgentManager):
             return await self._create_session_locked(
                 session_id, project_id, cwd, text, settings, command,
                 images=images, ephemeral=ephemeral, ephemeral_admission=ephemeral_admission,
-                agent_created=agent_created, **completion_kwargs,
+                **completion_kwargs,
                 prepared_attachments=prepared,
             )
         finally:
@@ -1045,7 +1044,6 @@ class CodexAgentManager(BaseAgentManager):
         prepared_attachments: PreparedAttachments | None = None,
         completion_token: str | None = None,
         completion_cursor: int | None = None,
-        agent_created: bool = False,
     ) -> str:
         """The locked part of :meth:`create_session`."""
         completion_kwargs = {}
@@ -1071,7 +1069,7 @@ class CodexAgentManager(BaseAgentManager):
             return await self._start_agent(
                 session_id, project_id, cwd, text, resume=False,
                 settings=settings, images=images,
-                ephemeral=ephemeral, ephemeral_admission=ephemeral_admission, agent_created=agent_created,
+                ephemeral=ephemeral, ephemeral_admission=ephemeral_admission,
                 **attachment_kwargs, **completion_kwargs,
             )
 
@@ -1122,7 +1120,6 @@ class CodexAgentManager(BaseAgentManager):
         ephemeral: bool = False,
         prepared_attachments: PreparedAttachments | None = None,
         initial_text: str = "",
-        agent_created: bool = False,
         **kwargs: Any,
     ) -> CodexAgent:
         """Spin up the AsyncCodex client + thread, wrap them in a CodexAgent.
@@ -1352,7 +1349,6 @@ class CodexAgentManager(BaseAgentManager):
                 untrusted=untrusted,
                 work_dirs=work_dirs,
                 ephemeral=ephemeral,
-                agent_created=agent_created,
             )
             agent._initial_content = initial_content
 

@@ -204,8 +204,7 @@ def default_response_for(method: str) -> dict:
 def decline_response_for_tool(tool_name: str) -> dict:
     """Wire response refusing a request, by its ``PendingRequest.tool_name``.
 
-    A refusal, not a dismissal: an elicitation gets ``decline``. Used for the
-    requests of an agent-created ephemeral run, which nobody can answer, and by
+    A refusal, not a dismissal: an elicitation gets ``decline``. Used by
     ``CodexWSHandler._safe_default_for`` for every tool except ``mcpToolCall``,
     ``elicitationForm`` and ``elicitationUrl``, which keep ``cancel`` there.
 

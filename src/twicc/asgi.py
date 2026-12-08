@@ -329,9 +329,6 @@ async def broadcast_process_state(info: AgentInfo, *, resync: bool = False) -> N
     so the frontend restores the state without any notification, and the
     external notifications only move their baseline.
     """
-    if info.extra and info.extra.get("agent_created"):
-        # The interface does not show an ephemeral run created by an agent (CLI or MCP).
-        return
     if info.extra and info.extra.get("ephemeral"):
         message = serialize_agent_info(info)
         message["type"] = "process_state"

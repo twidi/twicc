@@ -33,7 +33,6 @@ from .exceptions import AgentStartError, SendDeliveryError
 from .completion_types import CompletionCandidate, CompletionInput, CompletionSnapshot, NativeMessageRef, VerifiedMessageRef
 from .semantic_types import EndingContext, EndingResolution, Classification
 from . import ephemeral as ephemeral_runs
-from . import ephemeral_results
 from .shell_notice import (
     SHELL_NOTICE_DELAY_SECONDS,
     SHELL_NOTICE_REMINDER_DELAY_SECONDS,
@@ -562,9 +561,6 @@ class BaseAgentManager:
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
             ephemeral_runs.clear(self.provider.value)
-            # A DEAD callback that did not come (a timed-out wait) recorded nothing:
-            # a wait must not report such a run live until the retention ends.
-            ephemeral_results.forget_provider(self.provider.value)
 
             # Clear the stop event last so a future `_ensure_timeout_monitor_running`
             # creates a fresh one tied to the new lifecycle.
@@ -627,13 +623,10 @@ class BaseAgentManager:
     async def _start_agent(
         self, session_id: str, project_id: str, cwd: str, text: str, resume: bool,
         *, settings: AgentSettings, ephemeral: bool = False, ephemeral_admission=None,
-        report_start_failure: bool = True, use_cron_cwd: bool = False, agent_created: bool = False,
+        report_start_failure: bool = True, use_cron_cwd: bool = False,
         **start_kwargs: Any,
     ) -> str:
-        """Launch an agent. ``report_start_failure=False`` means that no caller waits for the launch.
-
-        ``agent_created`` marks an ephemeral run created by an agent (CLI or MCP).
-        """
+        """Launch an agent. ``report_start_failure=False`` means that no caller waits for the launch."""
         self._check_ephemeral_readonly(session_id, ephemeral_admission)
         if resume:
             # Last guard of every resume (sends, parked restarts, commands): the
@@ -644,9 +637,7 @@ class BaseAgentManager:
                 if not use_cron_cwd:
                     cwd = directory or ""
         if not resume and ephemeral_admission is None:
-            ephemeral_admission = ephemeral_runs.reserve(
-                session_id, self.provider.value, project_id, ephemeral=ephemeral, agent_created=agent_created,
-            )
+            ephemeral_admission = ephemeral_runs.reserve(session_id, self.provider.value, project_id, ephemeral=ephemeral)
         ids = [session_id]
         succeeded = False
         try:
@@ -656,8 +647,7 @@ class BaseAgentManager:
             canonical_id = await self._start_agent_with_admission(
                 session_id, project_id, cwd, text, resume, settings=settings,
                 ephemeral=ephemeral, ephemeral_admission=ephemeral_admission,
-                ephemeral_ids=ids, report_start_failure=report_start_failure, agent_created=agent_created,
-                **start_kwargs,
+                ephemeral_ids=ids, report_start_failure=report_start_failure, **start_kwargs,
             )
             succeeded = True
             return canonical_id
@@ -736,7 +726,6 @@ class BaseAgentManager:
         ephemeral_ids: list[str],
         prepared_attachments: PreparedAttachments | None = None,
         report_start_failure: bool = True,
-        agent_created: bool = False,
         **start_kwargs: Any,
     ) -> str:
         """Build a provider agent, bind it to its canonical id, register and start.
@@ -777,8 +766,6 @@ class BaseAgentManager:
                 label, session_id, project_id,
             )
             factory_kwargs: dict[str, Any] = {"ephemeral": True} if ephemeral else {}
-            if ephemeral and agent_created:
-                factory_kwargs["agent_created"] = True
             if prepared_attachments is not None:
                 factory_kwargs["prepared_attachments"] = prepared_attachments
                 factory_kwargs["initial_text"] = text
@@ -853,12 +840,10 @@ class BaseAgentManager:
 
                         rekey_pending_session_attributes(session_id, agent.session_id)
 
-                    # An agent-created run is not shown: the interface has no draft to bind.
-                    if not getattr(agent, "agent_created", False):
-                        await self.notify_session_bound(
-                            draft_session_id=session_id,
-                            session_id=agent.session_id,
-                        )
+                    await self.notify_session_bound(
+                        draft_session_id=session_id,
+                        session_id=agent.session_id,
+                    )
 
                 await self._register_and_start(agent, text, resume=resume, **start_kwargs)
             except BaseException as exc:
@@ -892,7 +877,6 @@ class BaseAgentManager:
                 if self._agents.get(agent.session_id) is agent:
                     self._agents.pop(agent.session_id, None)
                     ephemeral_runs.agent_ended(agent.session_id)
-                    self._ephemeral_agent_gone(agent)
                 if failure is not None:
                     raise failure from exc
                 raise
@@ -993,7 +977,6 @@ class BaseAgentManager:
                 if self._agents.get(session_id) is agent:
                     self._agents.pop(session_id, None)
                     ephemeral_runs.agent_ended(session_id)
-                    self._ephemeral_agent_gone(agent)
                 raise
         if not getattr(agent, "ephemeral", False):
             await self._broadcast_session_updated(session_id)
@@ -1855,9 +1838,6 @@ class BaseAgentManager:
 
             # Reserve before the first await. A newer registration revokes it.
             final_title_run = authorize_final_title_check(self, agent)
-        if info.state == AgentState.DEAD and getattr(agent, "agent_created", False):
-            # Before any early return below: a dead agent-created run always records its end.
-            self._record_agent_created_result(agent, AgentState.DEAD)
         guard = self._completion_lifecycle_guard(agent)
         async with agent._completion_publication_lock:
             if not self._completion_lifecycle_is_current(agent, guard):
@@ -1930,30 +1910,8 @@ class BaseAgentManager:
         error = (agent.error or agent.kill_reason) if status == "error" else None
         return status, agent.ephemeral_final_text or "", error
 
-    @staticmethod
-    def _record_agent_created_result(agent: BaseAgent, state: AgentState) -> None:
-        """Keep the end of an agent-created run, once (the first call wins). Never awaits.
-
-        Called by the DEAD state change, by :meth:`_complete_ephemeral` and by
-        :meth:`_ephemeral_agent_gone` (the start-failure sites). A backend stop
-        loses the result (spec §4.4).
-        """
-        if agent.ephemeral_result_emitted:
-            return
-        agent.ephemeral_result_emitted = True
-        if state == AgentState.DEAD and agent.kill_reason == "shutdown":
-            ephemeral_results.forget(agent.ephemeral_draft_id)
-        else:
-            ephemeral_results.record(agent.ephemeral_draft_id, *BaseAgentManager._ephemeral_end_status(agent, state))
-
     async def _complete_ephemeral(self, agent: BaseAgent, state: AgentState) -> None:
         if agent.ephemeral_result_emitted or state not in (AgentState.USER_TURN, AgentState.DEAD):
-            return
-        if getattr(agent, "agent_created", False):
-            # No frame: the interface does not show the run. The result waits in memory.
-            self._record_agent_created_result(agent, state)
-            if state == AgentState.USER_TURN:
-                self._spawn_ephemeral_done_kill(agent)
             return
         if state == AgentState.DEAD and agent.kill_reason == "shutdown":
             return
@@ -2456,19 +2414,6 @@ class BaseAgentManager:
             del self._agents[agent.session_id]
             self._forget_session_row_waits(agent.session_id)
             ephemeral_runs.agent_ended(agent.session_id)
-            self._ephemeral_agent_gone(agent)
-
-    @staticmethod
-    def _ephemeral_agent_gone(agent: BaseAgent) -> None:
-        """Record the run end of an agent-created ephemeral agent that left the registry.
-
-        Never awaits: safe under the manager lock and inside the DEAD callback.
-        """
-        if not getattr(agent, "ephemeral", False):
-            return
-        if getattr(agent, "agent_created", False):
-            # A start failure removes the agent with no DEAD state change: record its end here.
-            BaseAgentManager._record_agent_created_result(agent, AgentState.DEAD)
 
     async def _broadcast_session_updated(self, session_id: str) -> None:
         """Push a ``session_updated`` message via WebSocket.

@@ -127,7 +127,6 @@ class BaseAgent(StopOriginMixin):
         agent_settings: AgentSettings,
         *,
         ephemeral: bool = False,
-        agent_created: bool = False,
     ) -> None:
         # Fail fast if the subclass forgot to set its provider key. Without
         # this guard, the missing attribute would only surface deep inside
@@ -142,9 +141,6 @@ class BaseAgent(StopOriginMixin):
         self.project_id = project_id
         self.cwd = cwd
         self.ephemeral = ephemeral
-        # An ephemeral run created by an agent (CLI or MCP): no interface frame,
-        # and its result is kept in ``twicc.agent.ephemeral_results``.
-        self.agent_created = ephemeral and agent_created
         self.ephemeral_draft_id = session_id
         self.ephemeral_final_text: str = ""
         self.ephemeral_usage: dict = {}
@@ -1508,14 +1504,7 @@ class BaseAgent(StopOriginMixin):
 
         The return type is ``Any`` because each provider's wire decision is its
         own type — the caller in the subclass casts.
-
-        An agent-created ephemeral run has nobody to answer: the request is
-        declined at once (``_immediate_decline``), never registered nor broadcast
-        (design ``docs/plans/2026-12-06-projectless-ephemeral-sessions-design.md`` §4.4).
         """
-        if getattr(self, "agent_created", False):
-            self._log_immediate_resolution(request, "decline")
-            return self._immediate_decline(request)
         try:
             return await self._wait_for_pending_request(request, None)
         finally:
@@ -1537,12 +1526,6 @@ class BaseAgent(StopOriginMixin):
         Everything up to the registration runs without an ``await``, so a caller that
         checks a condition right before this call cannot race an interrupt.
 
-        An agent-created ephemeral run has nobody to answer (design
-        ``docs/plans/2026-12-06-projectless-ephemeral-sessions-design.md`` §4.4): the
-        request resolves at once, never registered nor broadcast, with
-        ``values.approve`` when the action is ``approve``, else with
-        ``_immediate_decline`` (``wait`` counts as ``deny``).
-
         Returns the response and how the wait ended (``AutoResolution``).
         """
         timeout = read_approval_timeout()
@@ -1553,17 +1536,10 @@ class BaseAgent(StopOriginMixin):
                     self.session_id, request.tool_name, request.request_id,
                 )
             return ArmedOutcome(values.deny, AutoResolution.RELEASED)
-        covered = self._interrupt_requested_at is not None and values.origin_at <= self._interrupt_requested_at
-        action = "deny" if covered or self._approve_blocked or timeout.action == "deny" else "approve"
-        if getattr(self, "agent_created", False):
-            # ``action`` ignores ``wait``: nobody can answer here, so ``wait`` counts as ``deny``.
-            if timeout.action == "approve" and action == "approve":
-                self._log_immediate_resolution(request, "approve")
-                return ArmedOutcome(values.approve, AutoResolution.IMMEDIATE)
-            self._log_immediate_resolution(request, "decline")
-            return ArmedOutcome(self._immediate_decline(request), AutoResolution.IMMEDIATE)
         armed_values: ArmableValues | None = None
         if timeout.action != "wait":
+            covered = self._interrupt_requested_at is not None and values.origin_at <= self._interrupt_requested_at
+            action = "deny" if covered or self._approve_blocked or timeout.action == "deny" else "approve"
             request = replace(
                 request,
                 auto_deny_at=request.created_at + timeout.seconds,
@@ -1579,21 +1555,6 @@ class BaseAgent(StopOriginMixin):
         finally:
             # Also on a cancellation (kill / interrupt), so no entry leaks.
             self._pending_resolutions.pop(request.request_id, None)
-
-    def _immediate_decline(self, request: PendingRequest) -> Any:
-        """The provider's refusal of ``request`` for an agent-created ephemeral run.
-
-        A deny for an action, a decline for a question or an elicitation, in the
-        provider's wire shape. Providers that run agent-created runs override it.
-        """
-        raise NotImplementedError(f"{type(self).__name__} cannot decline a request at once")
-
-    def _log_immediate_resolution(self, request: PendingRequest, outcome: str) -> None:
-        with provider_log_context(self.provider):
-            self._logger.info(
-                "[session %s] Resolving %s request %s at once (%s): agent-created run, nobody can answer",
-                self.session_id, request.tool_name, request.request_id, outcome,
-            )
 
     async def _wait_for_pending_request(self, request: PendingRequest, values: ArmableValues | None) -> Any:
         """Shared body: register ``request``, broadcast, wait for its Future, clean up.
@@ -1886,17 +1847,8 @@ class BaseAgent(StopOriginMixin):
             label=self.current_status_label(),
             label_ui_message=self.current_status_label_ui_message(),
             background_work_in_progress=self.background_work_snapshot(),
-            extra=self._info_extra(),
+            extra={"ephemeral": True, "ephemeral_draft_id": self.ephemeral_draft_id} if getattr(self, "ephemeral", False) else {},
         )
-
-    def _info_extra(self) -> dict:
-        """The ``extra`` of :meth:`get_info`: the ephemeral markers, or nothing."""
-        if not getattr(self, "ephemeral", False):
-            return {}
-        extra = {"ephemeral": True, "ephemeral_draft_id": self.ephemeral_draft_id}
-        if getattr(self, "agent_created", False):
-            extra["agent_created"] = True
-        return extra
 
     def current_status_label(self) -> str | None:
         """Return the status-line override a fresh client must show, or ``None``.
@@ -2355,8 +2307,7 @@ class BaseAgent(StopOriginMixin):
         so it lives here and every provider's agent inherits it.
         """
         if getattr(self, "ephemeral", False):
-            # The interface shows a run it created, never one an agent created.
-            return bool(getattr(self, "agent_created", False))
+            return False
         if self._hidden is not None:
             return self._hidden
 

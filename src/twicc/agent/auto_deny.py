@@ -32,9 +32,6 @@ class AutoResolution(StrEnum):
     TIMER_APPROVE = "timer_approve"
     # TwiCC resolved it before its deadline (interrupt or stop rules): not an auto-deny.
     RELEASED = "released"
-    # An agent-created ephemeral run: nobody can answer, so TwiCC resolved it at
-    # arrival, never registered. Not an auto-deny.
-    IMMEDIATE = "immediate"
 
 
 class ArmableValues(NamedTuple):
@@ -71,11 +68,6 @@ AUTO_DENY_MESSAGE = (
     "(for example an `rm` with `-f` or `-r`, a path built from a variable, or another reason). "
     "Do not retry it as is: find another way to reach your goal, or explain to the user what you need."
 )
-
-# The deny message of a request of an agent-created ephemeral run (Claude): no
-# person can answer it, so TwiCC denies it at once (design
-# ``docs/plans/2026-12-06-projectless-ephemeral-sessions-design.md`` §4.4).
-IMMEDIATE_DENY_MESSAGE = "No person can answer this request: TwiCC denied it."
 
 # Claude tools whose prompt in ``bypassPermissions`` is a safety check on a
 # potentially dangerous action: the CLI's shell tools (``Monitor`` runs a shell

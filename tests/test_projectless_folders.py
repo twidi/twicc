@@ -287,11 +287,11 @@ def test_reserve_skips_rows_sessions_and_disk_names(monkeypatch):
     assert folders.reserve_session_folder() == f"{root}/dddddd"
 
 
-def test_reserve_never_reads_the_old_temporary_folder_list(monkeypatch, fresh_data_dir):
-    """A folder listed in an old ``projectless-temporary.json`` is never read (spec 2026-12-07 D7).
+def test_reserve_reuses_a_name_listed_in_an_old_temporary_folder_list(monkeypatch, fresh_data_dir):
+    """A name listed in an old ``projectless-temporary.json`` is reusable (spec 2026-12-07 D7).
 
-    The listed name is free when nothing else takes it: no folder, no Claude
-    project dir, no folder row, no session row.
+    The list does not reserve the name: the name is free when nothing else
+    takes it (no folder, no Claude project dir, no folder row, no session row).
     """
     draw_names(monkeypatch, "first1", "secnd2")
     listed = f"{projectless_root()}/first1"

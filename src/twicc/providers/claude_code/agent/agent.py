@@ -39,7 +39,7 @@ import orjson
 from twicc import backend_stop
 from twicc.agent import AgentInfo, AgentState, BaseAgent, PendingRequest, StateChangeCallback
 from twicc.agent.completion_types import NativeMessageRef
-from twicc.agent.auto_deny import AUTO_DENY_MESSAGE, AUTO_DENY_TOOLS, IMMEDIATE_DENY_MESSAGE, ArmableValues
+from twicc.agent.auto_deny import AUTO_DENY_MESSAGE, AUTO_DENY_TOOLS, ArmableValues
 from twicc.agent.plugin import get_plugin_dir
 from twicc.agent.shell_notice import (
     ClaudeLiveOwners,
@@ -64,7 +64,6 @@ from twicc.pending_session_attributes import read_system_prompt_addendum
 from twicc.providers.claude_code.bin import resolve_bundled_binary
 from twicc.providers.claude_code.constants import FORCED_CLI_SETTINGS
 from twicc.providers.claude_code.notifications import MONITOR_STARTED_RE
-from twicc.providers.claude_code.pending_question import build_question_response
 from twicc.providers.helpers import AgentSettings
 from twicc.providers.stop_errors import claude_resume_blocked, claude_stop_error
 from twicc.server_env import strip_django_settings_env
@@ -315,7 +314,6 @@ class ClaudeCodeAgent(BaseAgent):
         on_cron_deleted: CronDeletedCallback,
         *,
         ephemeral: bool = False,
-        agent_created: bool = False,
     ) -> None:
         """Initialize a Claude Code agent wrapper.
 
@@ -335,9 +333,7 @@ class ClaudeCodeAgent(BaseAgent):
             on_cron_deleted: Async callback fired when a CronDelete PostToolUse event occurs.
                 Receives (session_id, cron_id).
         """
-        super().__init__(
-            session_id, project_id, cwd, agent_settings=settings, ephemeral=ephemeral, agent_created=agent_created,
-        )
+        super().__init__(session_id, project_id, cwd, agent_settings=settings, ephemeral=ephemeral)
         self._move_boundary = MoveBoundary()
         # The only provider with ``command_lifecycle``: keep in-flight delivery uuids (turn triggers spec §6).
         self._turn_triggers = TurnTriggerTracker(track_lifecycle=True)
@@ -1049,18 +1045,6 @@ class ClaudeCodeAgent(BaseAgent):
                 and data.get("destination") in (None, "session")
             ):
                 self.agent_settings = self.agent_settings._replace(permission_mode=data["mode"])
-
-    def _immediate_decline(self, request: PendingRequest) -> Any:
-        """Refuse ``request`` at once, for an agent-created ephemeral run (design 2026-12-06 §4.4).
-
-        Dispatches on ``tool_name``, never on ``request_type``: an elicitation is
-        an ``ask_user_question`` request too, but its bridge expects a dict.
-        """
-        if request.tool_name in ("elicitationForm", "elicitationUrl"):
-            return {"action": "decline"}
-        if request.tool_name == "AskUserQuestion":
-            return build_question_response(request, action="cancel", answers={})
-        return PermissionResultDeny(message=IMMEDIATE_DENY_MESSAGE, interrupt=False)
 
     async def _handle_elicitation_request(self, params: dict) -> dict:
         """Elicitation-bridge handler: create a pending request and wait for the user.
