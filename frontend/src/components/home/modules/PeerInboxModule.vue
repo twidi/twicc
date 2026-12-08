@@ -98,11 +98,22 @@ function composeNew() {
     background-color: var(--block-card-bg);
     border: var(--wa-panel-border-width) var(--wa-panel-border-style) var(--block-card-border);
     border-radius: var(--wa-panel-border-radius);
+    /* The rows' peer, title and message at the session rows' size (PeerInboxRow). */
+    --pir-text-size: var(--wa-font-size-s);
 }
 
 /* The content's last block keeps no margin under it: the card's padding is the gap. */
 .peer-inbox-module-body :deep(.peer-inbox-content > :last-child) {
     margin-bottom: 0;
+}
+
+/* Reduced-height tags (the rows' status): WA sizes a tag from the form
+   controls' height, too tall beside the rows' smaller text. */
+.peer-inbox-module-body :deep(wa-tag) {
+    font-size: var(--wa-font-size-xs);
+    height: 1.6em;
+    line-height: 1;
+    padding-inline: 0.5em;
 }
 
 /* The section titles, one step smaller than the dialog's (h4: size l). */

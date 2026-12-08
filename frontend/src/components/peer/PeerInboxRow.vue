@@ -287,7 +287,10 @@ const timestampSeconds = computed(() =>
 .pir__icon { flex-shrink: 0; }
 .pir__icon--in { color: var(--wa-color-brand-fill-loud, var(--wa-color-brand-60)); }
 .pir__icon--out { color: var(--wa-color-success-fill-loud, var(--wa-color-success-60)); }
+/* The peer, the title and the message take --pir-text-size: unset, the
+   container's size (the dialog); the home's module sets it smaller. */
 .pir__heading {
+    font-size: var(--pir-text-size, inherit);
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -311,6 +314,7 @@ const timestampSeconds = computed(() =>
    emphasis under the peer name (bold), which stays the loudest element. A
    title is one flattened line by construction; a long one ellipsizes. */
 .pir__title {
+    font-size: var(--pir-text-size, inherit);
     margin-left: 2rem;
     font-weight: 600;
     overflow: hidden;
@@ -326,6 +330,7 @@ const timestampSeconds = computed(() =>
    Two lines: enough to recognise the message, never enough to push the
    routing lines off screen. */
 .pir__message {
+    font-size: var(--pir-text-size, inherit);
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
