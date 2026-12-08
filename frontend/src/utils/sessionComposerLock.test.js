@@ -7,7 +7,7 @@ import * as sessionComposerLock from './sessionComposerLock.js'
 test('locks sending during compute preparation without overriding a pending-request reason', () => {
     assert.deepEqual(
         sessionComposerLock.resolveSessionComposerLock({
-            hasAnswerablePendingRequest: false,
+            hasPendingRequest: false,
             isComputePending: true,
         }),
         {
@@ -18,7 +18,7 @@ test('locks sending during compute preparation without overriding a pending-requ
     )
     assert.deepEqual(
         sessionComposerLock.resolveSessionComposerLock({
-            hasAnswerablePendingRequest: true,
+            hasPendingRequest: true,
             isComputePending: true,
         }),
         {

@@ -1,10 +1,10 @@
 import { i18n } from '../i18n/index.js'
 
 export function resolveSessionComposerLock({
-    hasAnswerablePendingRequest,
+    hasPendingRequest,
     isComputePending,
 }) {
-    if (hasAnswerablePendingRequest) {
+    if (hasPendingRequest) {
         return {
             locked: true,
             reason: i18n.global.t('composer.lock.pendingRequest'),

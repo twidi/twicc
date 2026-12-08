@@ -371,7 +371,7 @@ const pendingRequest = computed(() => pendingRequests.value[0] || null)
 const hasPendingRequest = computed(() => pendingRequests.value.length > 0)
 
 const composerSendingLock = computed(() => resolveSessionComposerLock({
-    hasAnswerablePendingRequest: hasPendingRequest.value,
+    hasPendingRequest: hasPendingRequest.value,
     isComputePending: isComputePending.value,
 }))
 
