@@ -96,8 +96,9 @@ def test_live_gate(diagnostic, monkeypatch, capsys, status, expected):
 
 def test_hybrid_flag_is_gone(diagnostic):
     # Spec D8: the diagnostic follows the SDK only; the removed hybrid probe has no flag.
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as excinfo:
         diagnostic.main(['--live', '--yes', '--hybrid'])
+    assert excinfo.value.code == 2
 
 
 def test_title_reader_ignores_incomplete_append(diagnostic, tmp_path):

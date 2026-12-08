@@ -214,7 +214,7 @@ class TitlePublicationWorker:
                 return
             remaining = budget.deadline - self._loop.time()
             if remaining <= 0:
-                self._log_failure(decision, 'sdk', 'budget_exhausted', budget.attempts, 'pending')
+                self._log_failure(decision, 'budget_exhausted', budget.attempts, 'pending')
                 return
             if not await self.hooks.prepare_dispatch(decision, process):
                 return
@@ -223,7 +223,7 @@ class TitlePublicationWorker:
             try:
                 remaining = budget.deadline - self._loop.time()
                 if remaining <= 0:
-                    self._log_failure(decision, 'sdk', 'budget_exhausted', budget.attempts, 'pending')
+                    self._log_failure(decision, 'budget_exhausted', budget.attempts, 'pending')
                     return
                 if self._quiescing or not self._current(decision, process):
                     return
@@ -235,7 +235,7 @@ class TitlePublicationWorker:
                     await rename_running_session(process.agent._client, sid, decision.title, timeout=timeout)
                 success = True
             except (TitleControlError, TimeoutError) as error:
-                self._log_failure(decision, 'sdk', error.reason if isinstance(error, TitleControlError) else 'timeout',
+                self._log_failure(decision, error.reason if isinstance(error, TitleControlError) else 'timeout',
                                   budget.attempts, 'pending')
             finally:
                 if not self._closed:
@@ -249,13 +249,13 @@ class TitlePublicationWorker:
                 # can lag. Task4 confirms only on admissible transcript evidence.
                 return
         if self.coordinator.current_decision(sid) == decision:
-            self._log_failure(decision, 'sdk', 'budget_exhausted', budget.attempts, 'pending')
+            self._log_failure(decision, 'budget_exhausted', budget.attempts, 'pending')
 
     @staticmethod
-    def _log_failure(decision, route, reason, attempt, state):
+    def _log_failure(decision, reason, attempt, state):
         # Error messages can include title text or credentials. Log stable reasons only.
-        logger.warning('Claude title publication session=%s route=%s token=%s reason=%s attempt=%d state=%s',
-                       decision.session_id, route, decision.token, reason, attempt, state)
+        logger.warning('Claude title publication session=%s route=sdk token=%s reason=%s attempt=%d state=%s',
+                       decision.session_id, decision.token, reason, attempt, state)
 
     async def quiesce_active_publications(self) -> None:
         """Stop active dispatch while retaining final ingestion and inactive writes."""
