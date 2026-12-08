@@ -3,6 +3,9 @@
 from twicc.core.session_availability import SESSION_UNAVAILABLE
 
 AGENT_START_FAILED = "agent_start_failed"
+# A stop (a user's stop, the shutdown) took the session before a parked send
+# reached a process: the message was surely not delivered, a retry is safe.
+STOPPED_BEFORE_DELIVERY = "stopped_before_delivery"
 
 
 class SendDeliveryError(RuntimeError):
@@ -15,7 +18,7 @@ class SendDeliveryError(RuntimeError):
     drop the optimistic chat message.
 
     Known codes: ``agent_starting``, ``agent_dead``, ``agent_start_failed``,
-    and the generic default ``send_failed``.
+    ``stopped_before_delivery``, and the generic default ``send_failed``.
     """
 
     def __init__(self, message: str, *, code: str = "send_failed", ui_message: dict | None = None) -> None:

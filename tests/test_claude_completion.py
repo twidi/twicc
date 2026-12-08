@@ -639,6 +639,48 @@ def test_an_authentication_failure_records_auth(monkeypatch):
     asyncio.run(scenario())
 
 
+def _stopping(agent, stop):
+    """A stop that owns the agent's death is in flight: a final reason, or a stop request."""
+    if stop == "reason":
+        agent.kill_reason = "manual"
+    else:
+        assert agent.mark_stopping()
+
+
+def _assert_the_stop_owns_the_death(agent, stop):
+    snapshot = agent.completion_controller.snapshot()
+    assert agent.state == AgentState.DEAD
+    assert agent.error is None
+    assert agent.kill_reason == ("manual" if stop == "reason" else None)
+    assert snapshot.outcome != "provider_error"
+    assert snapshot.stop_error is None
+
+
+@pytest.mark.parametrize("stop", ["reason", "request"])
+def test_an_authentication_failure_during_a_stop_keeps_the_stop(monkeypatch, stop):
+    """The stop owns the death: no ``auth_required`` reason, no auth stop note, no provider error."""
+    from twicc.providers.claude_code import auth
+    async def scenario():
+        agent = make_agent()
+        agent._shutdown_sdk_client = AsyncMock()
+        monkeypatch.setattr(auth, "mark_unauthenticated_and_broadcast", AsyncMock())
+        _stopping(agent, stop)
+        await feed(agent, [answer("a"), failed("auth-error", "authentication_failed")])
+        _assert_the_stop_owns_the_death(agent, stop)
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stop", ["reason", "request"])
+def test_an_api_error_result_during_a_stop_keeps_the_stop(stop):
+    async def scenario():
+        agent = make_agent()
+        agent._shutdown_sdk_client = AsyncMock()
+        _stopping(agent, stop)
+        await feed(agent, [answer("a"), failed("e", "rate_limit"), result(error=True, status=429)])
+        _assert_the_stop_owns_the_death(agent, stop)
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("exc", [
     ProcessError("Command failed", exit_code=-9), ProcessError("x", exit_code=-11), ProcessError("x", exit_code=-6),
     ProcessError("x", exit_code=1), RuntimeError("bug"), ClaudeSDKError("sdk"),

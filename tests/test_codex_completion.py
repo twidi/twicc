@@ -1137,6 +1137,36 @@ def test_a_terminal_error_notification_records_its_category(monkeypatch, info, u
 
 
 @pytest.mark.usefixtures("short_status_wait")
+@pytest.mark.parametrize("stop", ["reason", "request"])
+def test_a_terminal_error_notification_during_a_stop_keeps_the_stop(monkeypatch, stop):
+    """A stop owns the death (a final reason, or a stop request): the error records no error text,
+    no reason and no stop note, as ``_handle_error``."""
+    from twicc.providers.codex import auth
+
+    async def scenario():
+        agent = make_agent()
+        agent._completion_activity()
+        monkeypatch.setattr(auth, "mark_unauthenticated_and_broadcast", AsyncMock())
+        if stop == "reason":
+            agent.kill_reason = "manual"
+        else:
+            assert agent.mark_stopping()
+        payload = ErrorNotification.model_validate({
+            "error": {"message": "x", "codexErrorInfo": "other"},
+            "threadId": agent.session_id, "turnId": "physical-1", "willRetry": False,
+        })
+        await agent._handle_stream_event(SimpleNamespace(method="error", payload=payload))
+        assert agent.state == AgentState.DEAD
+        assert agent.error is None
+        assert agent.kill_reason == ("manual" if stop == "reason" else None)
+        snapshot = agent.completion_controller.snapshot()
+        assert snapshot.outcome != "provider_error"
+        assert snapshot.stop_error is None
+        cleanup(agent)
+    asyncio.run(scenario())
+
+
+@pytest.mark.usefixtures("short_status_wait")
 @pytest.mark.parametrize(("returncode", "category"), [(-15, None), (-9, "crash")])
 def test_a_handle_error_crash_reads_the_exit_status_before_closing(returncode, category):
     async def scenario():
@@ -1151,6 +1181,26 @@ def test_a_handle_error_crash_reads_the_exit_status_before_closing(returncode, c
         snapshot = agent.completion_controller.snapshot()
         assert snapshot.outcome == "provider_error"
         assert snapshot.stop_error == category
+        cleanup(agent)
+    asyncio.run(scenario())
+
+
+@pytest.mark.usefixtures("short_status_wait")
+def test_a_handle_error_during_a_shutdown_stays_quiet():
+    """The shutdown recorded its final reason first (it marks no stop request): it owns the death."""
+    async def scenario():
+        agent = make_agent()
+        agent._app_server_process = process_with(-9)
+        agent._codex.close = AsyncMock()
+        agent._completion_activity()
+        agent.kill_reason = "shutdown"
+        await agent._handle_error("Turn run failed: x", exc=RuntimeError("x"))
+        assert agent.state == AgentState.DEAD
+        assert agent.error is None
+        assert agent.kill_reason == "shutdown"
+        snapshot = agent.completion_controller.snapshot()
+        assert snapshot.outcome != "provider_error"
+        assert snapshot.stop_error is None
         cleanup(agent)
     asyncio.run(scenario())
 

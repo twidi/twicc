@@ -3419,18 +3419,19 @@ class CodexAgent(BaseAgent):
         §5.5). The read can wait; another path that owns the death meanwhile
         (or before) keeps its ``error`` and ``kill_reason``.
         """
-        previous_kill_reason = getattr(self, "kill_reason", None)
+        previous_kill_reason = self.kill_reason
         exit_status = await self._app_server_exit_status(process_ended=self._reports_process_end(exc))
-        dead = getattr(self, "state", None) == AgentState.DEAD
-        stop_requested = getattr(self, "_stop_requested", False)
-        if dead or stop_requested or getattr(self, "kill_reason", None) != previous_kill_reason:
-            # No error log: this is no crash.
+        dead = self.state == AgentState.DEAD
+        stop_owns = self._stop_owns_the_death()
+        if stop_owns or self.kill_reason != previous_kill_reason:
+            # A stop request, a final reason (a manual stop, the shutdown) or a reason
+            # set during the wait owns the death. No error log: this is no crash.
             logger.debug(
                 "Error for session %s owned by another stop path (kill_reason=%s): %s",
-                self.session_id, getattr(self, "kill_reason", None), error_message,
+                self.session_id, self.kill_reason, error_message,
             )
-            if stop_requested and not dead:
-                # A requested stop whose error arrived first: finish the death now, quietly,
+            if stop_owns and not dead:
+                # A stop whose error arrived first: finish the death now, quietly,
                 # so the stop does not wait for its own timeout.
                 self._cancel_all_pending_futures()
                 await self._close_codex_after_error()
@@ -3834,13 +3835,19 @@ class CodexAgent(BaseAgent):
             # the new auth state without waiting for the next
             # ``codex login status`` poll (up to 30s away).
             self._cancel_all_pending_futures()
-            self.error = payload.error.message
-            self.error_ui_message = None
-            self._note_kill_reason("auth_required" if is_auth_error else "error")
+            if self._stop_owns_the_death():
+                # A stop owns the death: it keeps its reason, and no error text
+                # or stop-error note describes it (as ``_handle_error``).
+                logger.debug("Error notification for session %s owned by a stop (kill_reason=%s)",
+                             self.session_id, self.kill_reason)
+            else:
+                self.error = payload.error.message
+                self.error_ui_message = None
+                self._note_kill_reason("auth_required" if is_auth_error else "error")
+                self._completion_note_stop_error(
+                    codex_stop_error(payload.error.codex_error_info, unauthorized=is_auth_error),
+                    resume_blocked=codex_resume_blocked(payload.error.codex_error_info))
             self.last_activity = time.time()
-            self._completion_note_stop_error(
-                codex_stop_error(payload.error.codex_error_info, unauthorized=is_auth_error),
-                resume_blocked=codex_resume_blocked(payload.error.codex_error_info))
             await self._transition_to_dead()
 
             if is_auth_error:

@@ -10,6 +10,7 @@ import orjson
 import pytest
 
 from openai_codex.generated.v2_all import ErrorNotification
+from twicc.agent.states import AgentState
 from twicc.core.enums import ItemDisplayLevel, ItemKind
 from twicc.providers.codex.agent.agent import CodexAgent
 from twicc.providers.codex.agent_runs import is_task_complete
@@ -132,6 +133,8 @@ def test_terminal_notification_closes_without_injecting_error():
         agent.last_activity = 0
         agent.error = None
         agent.kill_reason = None
+        agent.state = AgentState.ASSISTANT_TURN
+        agent._stop_requested = False
         agent._thread = SimpleNamespace(inject_user_message=AsyncMock())
         agent._codex = SimpleNamespace(close=AsyncMock())
         agent._cancel_all_pending_futures = Mock()

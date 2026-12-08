@@ -23,7 +23,7 @@ from twicc.agent import (
 )
 from twicc.agent import session_move_gate
 from twicc.agent.send_lanes import send_lane
-from twicc.agent.exceptions import AgentStartError, SessionUnavailableError
+from twicc.agent.exceptions import STOPPED_BEFORE_DELIVERY, AgentStartError, SessionUnavailableError
 from twicc.agent.completion_types import CompletionInput
 from twicc.core.enums import Provider
 from twicc.blocking_waits import EXTERNAL_WAITS
@@ -53,6 +53,14 @@ logger = logging.getLogger(__name__)
 # answer the same question ("may this session come back?") and must stay
 # aligned, whichever one is read first.
 _NO_CRON_RESTART_REASONS = FINAL_STOP_REASONS
+
+
+def _stopped_before_delivery() -> SendDeliveryError:
+    """The definite refusal of a send that a stop took before any process received it."""
+    return SendDeliveryError(ui_message_text(
+        "The session was stopped before the message was delivered; it was not sent",
+        "backend.claude.stopped_before_delivery",
+    ), code=STOPPED_BEFORE_DELIVERY)
 
 
 def _parked_content_kwargs(pending: dict) -> dict:
@@ -167,16 +175,24 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         if handoff is not None and not handoff.done():
             handoff.set_result(receipt)
 
-    def _finish_deferred_completion_handoff(self, token: str | None) -> None:
+    def _finish_deferred_completion_handoff(self, token: str | None, refusal: SendDeliveryError | None = None) -> None:
+        """End the handoff of a parked send that no replacement agent will receive.
+
+        Without ``refusal`` the outcome stays unknown (``send_uncertain``).
+        With it, the parked send was surely not delivered: its waiter gets
+        that definite error.
+        """
         handoff = self._deferred_completion_receipts.get(token)
         if handoff is not None and not handoff.done():
-            handoff.set_result(None)
+            handoff.set_result(refusal)
 
     async def wait_for_completion_input(self, token: str) -> CompletionInput | None:
         handoff = self._deferred_completion_receipts.get(token)
         if handoff is None:
             return await super().wait_for_completion_input(token)
         receipt = await asyncio.shield(handoff)
+        if isinstance(receipt, SendDeliveryError):
+            raise receipt
         accepted = await asyncio.shield(receipt) if receipt is not None else None
         if not accepted:
             raise SendDeliveryError(ui_message_text(
@@ -724,11 +740,14 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                             await agent.note_interrupt_requested(stop=True)
                             await agent.interrupt_or_kill(reason="apply-settings")
                             if not self._settings_restart_allowed(agent, stop_event):
-                                # A shutdown or a forced stop arrived during the kill: it
-                                # owns the session now. No restart, no delivery.
+                                # A shutdown or another stop arrived during the kill: it
+                                # owns the session now. No restart, no delivery: a send
+                                # reports a definite refusal, so the user can retry it.
                                 self._drop_parked_send(session_id)
                                 if staged_agent is not None and completion_token is not None and has_input:
                                     staged_agent._completion_input_settled(completion_token, "rejected")
+                                if has_content:
+                                    raise _stopped_before_delivery()
                                 return False
                             if will_restart:
                                 # Broadcast "starting" so the frontend blocks interaction
@@ -1705,17 +1724,22 @@ class ClaudeCodeAgentManager(BaseAgentManager):
     def _settings_restart_allowed(self, agent: ClaudeCodeAgent, stop_event: asyncio.Event | None) -> bool:
         """Whether an apply-settings kill of ``agent`` may stop it and restart its session.
 
-        ``stop_event`` is the manager's stop event read before the kill. No
-        while a shutdown runs or after it ran: ``shutdown`` sets that event
-        first and drops it (``None``) at its end, so the event read before the
-        kill stays set. A restart then would start a new agent after
-        ``shutdown`` drained them, so after the DB writer stops. ``None`` read
-        before the kill is no shutdown: the event exists only once the first
-        start of the manager's lifecycle has completed. No either when another
-        stop owns the agent: a stop request in flight (``kill_agent`` /
-        ``hard_kill_agent`` mark it stopping) or a final reason (a deliberate
-        stop, the shutdown). That stop wins: no restart and no re-send of the
-        parked text.
+        ``stop_event`` is the manager's stop event, read before the kill.
+
+        Refused while a shutdown runs or after it ran. A restart then would
+        start a new agent after ``shutdown`` stopped all agents, so after the
+        DB writer stops. ``shutdown`` sets the stop event first. It replaces
+        the event with ``None`` only at its end. So the event read before the
+        kill stays set.
+
+        A stop event that is ``None`` before the kill is no shutdown. The
+        manager creates the event only when the first start of its lifecycle
+        completes.
+
+        Refused also when another stop owns the agent. ``kill_agent`` and
+        ``hard_kill_agent`` mark the agent stopping (``_stop_requested``). A
+        final ``kill_reason`` (a deliberate stop, the shutdown) also shows such
+        a stop. That stop wins: no restart, and no re-send of the parked text.
         """
         return (
             (stop_event is None or not stop_event.is_set())
@@ -1724,15 +1748,17 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         )
 
     def _drop_parked_send(self, session_id: str) -> None:
-        """Drop a parked send whose restart will not happen, as the cron restart does on failure.
+        """Drop a parked send whose restart a stop refused.
 
-        A cron restart task already launched owns the parked send: it keeps it.
+        No process received it: its waiter gets a definite refusal
+        (``stopped_before_delivery``), so the user can retry it. A cron
+        restart task already launched owns the parked send: it keeps it.
         """
         if session_id in self._cron_restart_tasks:
             return
         pending = self._pending_after_restart.pop(session_id, None)
         if pending is not None:
-            self._finish_deferred_completion_handoff(pending.get("completion_token"))
+            self._finish_deferred_completion_handoff(pending.get("completion_token"), _stopped_before_delivery())
 
     async def _apply_pending_settings(self, agent: ClaudeCodeAgent) -> None:
         async def recheck(shutdown):
@@ -1821,19 +1847,30 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                 try:
                     location = await self._check_session_writable(agent.session_id)
                 except SessionUnavailableError as error:
-                    self._pending_after_restart.pop(agent.session_id, None)
+                    pending = self._pending_after_restart.pop(agent.session_id, None)
+                    if pending is not None:
+                        # No process received it: its waiter gets this definite refusal.
+                        self._finish_deferred_completion_handoff(pending.get("completion_token"), error)
                     logger.info("Pending startup settings for session %s not applied: %s", agent.session_id, error)
                     return
                 if location is not None:
                     project_id, directory = location
                     # An unconfigured destination follows the normal missing-directory refusal.
                     cwd = directory or ""
+            # The reads above yielded: a successor, a stop or a turn can own the
+            # agent now. This obsolete callback then neither stops it again nor
+            # restarts its session (after its ``wait_for_dead`` returned).
+            if self._agents.get(agent.session_id) not in (None, agent):
+                # A successor owns the session, and any parked send.
+                return
             stop_event = self._stop_event
-            if (agent.state != AgentState.USER_TURN or self.get_live_agent(agent.session_id) is not agent
-                    or not self._settings_restart_allowed(agent, stop_event)):
-                # The reads above yielded: a stop, a shutdown or a turn took the agent
-                # meanwhile. This obsolete callback neither stops it again nor restarts
-                # its session, after its ``wait_for_dead`` returned.
+            if not self._settings_restart_allowed(agent, stop_event):
+                # A shutdown or another stop owns the agent: no restart will
+                # deliver the parked send. Dropped as after the kill.
+                self._drop_parked_send(agent.session_id)
+                return
+            if agent.state != AgentState.USER_TURN or self.get_live_agent(agent.session_id) is not agent:
+                # A turn started (its next USER_TURN runs this again), or the agent died.
                 return
             # A stop for the pending approvals (spec 2026-11-23, section 4.1).
             await agent.note_interrupt_requested(stop=True)

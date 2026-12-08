@@ -1170,16 +1170,20 @@ class BaseAgent(StopOriginMixin):
             return False
         if new_state == AgentState.DEAD:
             # Completion bookkeeping must not keep the agent alive: a failure
-            # here is logged and the agent still reaches DEAD.
+            # here is logged and the agent still reaches DEAD. Each step has its
+            # own guard: a receipt failure does not skip the terminate.
             try:
                 for token, receipt in self._completion_input_receipts.items():
                     item = self._completion_inputs.get(token)
                     if not receipt.done() and (item is None or item[0] is None or item[2] != "accepted"):
                         receipt.set_result(False)
-                if self._completion_enabled:
-                    self._completion_terminate("provider_error" if self.error else "ended")
             except Exception:
-                logger.exception("Completion cleanup failed at the death of session %s", self.session_id)
+                logger.exception("Completion receipts cleanup failed at the death of session %s", self.session_id)
+            if self._completion_enabled:
+                try:
+                    self._completion_terminate("provider_error" if self.error else "ended")
+                except Exception:
+                    logger.exception("Completion terminate failed at the death of session %s", self.session_id)
         self._state_revision += 1
         old_state = self.state
         self.previous_state = old_state
@@ -1498,6 +1502,17 @@ class BaseAgent(StopOriginMixin):
                 raise
         if captured_outer_cancel is not None:
             raise captured_outer_cancel
+
+    def _stop_owns_the_death(self) -> bool:
+        """Whether a stop already owns this agent's death.
+
+        The agent is DEAD, a stop request is in flight (``_stop_requested``),
+        or a final reason is recorded (:data:`FINAL_STOP_REASONS`). A provider
+        error that arrives then is no crash: its path stays quiet. It records
+        no ``error`` and no stop-error note, so the DEAD broadcast and the
+        completion outcome show the stop.
+        """
+        return self.state == AgentState.DEAD or self._stop_requested or self.kill_reason in FINAL_STOP_REASONS
 
     def _note_kill_reason(self, reason: str) -> None:
         """Record why the agent stops, unless a final stop already owns the death.

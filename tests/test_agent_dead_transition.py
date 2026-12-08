@@ -14,6 +14,7 @@ after DEAD runs nothing.
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -208,6 +209,26 @@ async def test_a_failing_death_cleanup_still_ends_dead():
 
 
 @pytest.mark.asyncio
+async def test_a_failing_receipt_cleanup_still_terminates_the_completion():
+    """Each completion step at the death has its own guard."""
+    agent = RecordingAgent()
+
+    class BrokenReceipts(dict):
+        def items(self):
+            raise RuntimeError("receipt bug")
+
+    agent._completion_input_receipts = BrokenReceipts()
+    agent._completion_enabled = True
+    terminated = []
+    agent._completion_terminate = terminated.append
+
+    await asyncio.wait_for(agent._transition_to_dead(), WAIT)
+
+    assert agent.state == AgentState.DEAD
+    assert terminated == ["ended"]
+
+
+@pytest.mark.asyncio
 async def test_a_cancelled_joiner_raises_and_the_first_transition_still_completes():
     agent = RecordingAgent()
     agent.gate = asyncio.Event()
@@ -342,16 +363,37 @@ def _pending_settings_case():
     manager = ClaudeCodeAgentManager.__new__(ClaudeCodeAgentManager)
     manager._stop_event = asyncio.Event()  # a running manager
     manager._pending_after_restart = {agent.session_id: {"text": "parked", "completion_token": "token"}}
+    manager._deferred_completion_receipts = {}
     manager._agents = {agent.session_id: agent}
     manager._cron_restart_tasks = {}
     manager._restart_after_kill = AsyncMock()
     manager._broadcast_agent_state = AsyncMock()
-    manager.handoffs = []
-    manager._finish_deferred_completion_handoff = manager.handoffs.append
     manager._parked_release_after_start = lambda session_id, pending: None
     manager._session_has_crons = AsyncMock(return_value=False)
     manager._check_session_writable = AsyncMock(return_value=None)
     return manager, agent, parent
+
+
+PENDING = "pending"
+
+
+def _apply_pending_settings(manager, agent):
+    """Run the USER_TURN settings check; return what the parked send's waiter gets.
+
+    ``PENDING`` while its handoff is open, else the error ``wait_for_completion_input`` raises.
+    """
+    from twicc.agent import SendDeliveryError
+
+    async def scenario():
+        manager._deferred_completion_receipts["token"] = asyncio.get_running_loop().create_future()
+        await manager._apply_pending_settings(agent)
+        if not manager._deferred_completion_receipts["token"].done():
+            return PENDING
+        with pytest.raises(SendDeliveryError) as raised:
+            await manager.wait_for_completion_input("token")
+        return raised.value
+
+    return asyncio.run(scenario())
 
 
 def _assert_no_restart(manager) -> None:
@@ -359,11 +401,31 @@ def _assert_no_restart(manager) -> None:
     manager._broadcast_agent_state.assert_not_awaited()
 
 
+def _assert_stopped_before_delivery(error) -> None:
+    """A definite refusal: the message was not delivered, the user may retry it."""
+    from twicc.agent.exceptions import STOPPED_BEFORE_DELIVERY
+
+    assert error.code == STOPPED_BEFORE_DELIVERY
+    assert error.ui_message["key"] == "backend.claude.stopped_before_delivery"
+
+
+def _stop(manager, agent, stop) -> None:
+    """A shutdown (running or ended) or a user's stop (its final reason, or its request in flight)."""
+    if stop in ("shutdown", "shutdown ended"):
+        manager._stop_event.set()
+        if stop == "shutdown ended":
+            manager._stop_event = None
+    elif stop == "stop reason":
+        agent.kill_reason = "manual"
+    else:
+        agent._stop_requested = True
+
+
 @pytest.mark.django_db(transaction=True)
 def test_a_pending_settings_restart_skips_an_agent_that_died_during_its_checks():
     """A USER_TURN callback applies startup settings while the agent is stopped.
 
-    The callback reads the session's crons, an await. A stop ends the agent
+    The callback reads the session's crons, an await. The agent dies
     meanwhile. The callback must then neither stop it again nor restart the
     session with the parked text: the agent is no longer the live one.
     """
@@ -371,13 +433,13 @@ def test_a_pending_settings_restart_skips_an_agent_that_died_during_its_checks()
     parked = dict(manager._pending_after_restart)
 
     async def session_has_crons(dying) -> bool:
-        # A stop ends the agent during this await.
+        # The agent dies during this await.
         dying.state = AgentState.DEAD
         del manager._agents[dying.session_id]
         return False
 
     manager._session_has_crons = session_has_crons
-    asyncio.run(manager._apply_pending_settings(agent))
+    assert _apply_pending_settings(manager, agent) == PENDING
 
     parent.note_interrupt_requested.assert_not_awaited()
     parent.interrupt_or_kill.assert_not_awaited()
@@ -386,21 +448,60 @@ def test_a_pending_settings_restart_skips_an_agent_that_died_during_its_checks()
 
 
 @pytest.mark.django_db(transaction=True)
-def test_a_pending_settings_restart_skips_an_idle_agent_that_is_no_longer_registered():
-    """Still USER_TURN, but replaced by another agent of the session during the checks."""
+@pytest.mark.parametrize("case", ["successor", "stopped, with a successor", "no successor"])
+def test_a_pending_settings_restart_skips_an_idle_agent_that_is_no_longer_registered(case):
+    """Still USER_TURN, but no longer the registered agent of the session after the checks.
+
+    Only the registered agent is stopped and restarted. A successor owns the
+    session and the parked send, even when a stop owns the old agent.
+    """
     manager, agent, parent = _pending_settings_case()
+    parked = dict(manager._pending_after_restart)
 
     async def session_has_crons(replaced) -> bool:
-        manager._agents[replaced.session_id] = SimpleNamespace(state=AgentState.STARTING)  # its successor
+        if case == "no successor":
+            del manager._agents[replaced.session_id]
+        else:
+            manager._agents[replaced.session_id] = SimpleNamespace(state=AgentState.STARTING)
+        if case.startswith("stopped"):
+            replaced.kill_reason = "manual"
         return False
 
     manager._session_has_crons = session_has_crons
-    asyncio.run(manager._apply_pending_settings(agent))
+    assert _apply_pending_settings(manager, agent) == PENDING
 
     assert agent.state == AgentState.USER_TURN
     parent.note_interrupt_requested.assert_not_awaited()
     parent.interrupt_or_kill.assert_not_awaited()
     _assert_no_restart(manager)
+    assert manager._pending_after_restart == parked
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("stop", ["shutdown", "stop reason", "stop request", "stop that ended the agent"])
+def test_a_stop_before_the_settings_kill_drops_the_parked_send(stop):
+    """A stop owns the agent before the kill: no kill, no restart, and the parked send ends.
+
+    Its waiter gets a definite refusal at once, as after the kill: no restart will deliver it.
+    """
+    manager, agent, parent = _pending_settings_case()
+
+    async def session_has_crons(stopped) -> bool:
+        if stop == "stop that ended the agent":
+            stopped.kill_reason = "manual"
+            stopped.state = AgentState.DEAD
+            del manager._agents[stopped.session_id]
+        else:
+            _stop(manager, stopped, stop)
+        return False
+
+    manager._session_has_crons = session_has_crons
+    _assert_stopped_before_delivery(_apply_pending_settings(manager, agent))
+
+    parent.note_interrupt_requested.assert_not_awaited()
+    parent.interrupt_or_kill.assert_not_awaited()
+    _assert_no_restart(manager)
+    assert manager._pending_after_restart == {}
 
 
 @pytest.mark.django_db(transaction=True)
@@ -409,62 +510,91 @@ def test_a_stop_during_the_settings_kill_wins_over_the_restart(stop):
     """A shutdown, or a user's stop, arrives while the apply-settings kill runs.
 
     That stop owns the session: no STARTING broadcast, no new agent, and the
-    parked text is dropped (its handoff ends), never re-sent. A shutdown shows
-    as its set stop event, or as no stop event once it ended. A user's stop
-    shows as its reason, or as its request in flight (``kill_agent`` marks the
-    agent stopping).
+    parked text is dropped, never re-sent. Its waiter gets a definite refusal,
+    so the user can retry it. A shutdown shows as its set stop event, or as no
+    stop event once it ended. A user's stop shows as its reason, or as its
+    request in flight (``kill_agent`` marks the agent stopping).
     """
     manager, agent, parent = _pending_settings_case()
 
     async def kill(reason) -> None:
-        if stop == "shutdown":
-            manager._stop_event.set()
-        elif stop == "shutdown ended":
-            manager._stop_event.set()
-            manager._stop_event = None
-        elif stop == "stop reason":
-            agent.kill_reason = "manual"
-        else:
-            agent._stop_requested = True
+        _stop(manager, agent, stop)
         agent.state = AgentState.DEAD
 
     parent.interrupt_or_kill.side_effect = kill
-    asyncio.run(manager._apply_pending_settings(agent))
+    _assert_stopped_before_delivery(_apply_pending_settings(manager, agent))
 
     parent.interrupt_or_kill.assert_awaited_once_with(reason="apply-settings")
     _assert_no_restart(manager)
     assert manager._pending_after_restart == {}
-    assert manager.handoffs == ["token"]
 
 
-@pytest.mark.parametrize("stop", ["shutdown", "shutdown ended", "force"])
+@pytest.mark.django_db(transaction=True)
+def test_a_refused_settings_restart_leaves_the_parked_send_to_its_cron_restart_task():
+    manager, agent, parent = _pending_settings_case()
+    parked = dict(manager._pending_after_restart)
+    manager._cron_restart_tasks[agent.session_id] = SimpleNamespace(done=lambda: False)
+
+    async def kill(reason) -> None:
+        _stop(manager, agent, "stop reason")
+        agent.state = AgentState.DEAD
+
+    parent.interrupt_or_kill.side_effect = kill
+    assert _apply_pending_settings(manager, agent) == PENDING
+    _assert_no_restart(manager)
+    assert manager._pending_after_restart == parked
+
+
+@pytest.mark.django_db(transaction=True)
+def test_an_unavailable_session_refuses_the_parked_send_definitely():
+    from twicc.agent.exceptions import SessionUnavailableError
+
+    manager, agent, parent = _pending_settings_case()
+    refusal = SessionUnavailableError("unavailable", session_id=agent.session_id, reason="missing")
+    manager._session_has_crons = AsyncMock(return_value=True)
+    manager._check_session_writable = AsyncMock(side_effect=refusal)
+
+    assert _apply_pending_settings(manager, agent) is refusal
+    parent.interrupt_or_kill.assert_not_awaited()
+    assert manager._pending_after_restart == {}
+
+
+@pytest.mark.parametrize("stop", ["shutdown", "shutdown ended", "force", "force without content"])
 def test_a_stop_during_the_inline_settings_kill_wins_over_the_restart(stop):
-    """The same race on a user's send that carries a startup change."""
+    """The same race on a user's send that carries a startup change.
+
+    A send reports a definite refusal (the user can retry it). A settings-only
+    call has nothing to deliver: it reports no delivery.
+    """
     from tests.test_timeline_origin_markers import HIGH, _idle_manager
+    from twicc.agent import SendDeliveryError
 
     started = []
+    text = "" if stop == "force without content" else "hello"
 
     async def scenario():
         manager, agent = _idle_manager(started)
         manager._stop_event = asyncio.Event()  # a running manager
 
         async def kill(reason) -> None:
-            if stop == "shutdown":
-                manager._stop_event.set()
-            elif stop == "shutdown ended":
-                manager._stop_event.set()
-                manager._stop_event = None
+            if stop.startswith("shutdown"):
+                _stop(manager, agent, stop)
             else:
                 agent.kill_reason = "force"
                 agent._stop_requested = True
             agent.state = AgentState.DEAD
 
         agent.interrupt_or_kill.side_effect = kill
-        delivered = await manager.send_to_session("s1", "-p", "/tmp", "hello", HIGH)
-        return manager, delivered
+        try:
+            return manager, await manager.send_to_session("s1", "-p", "/tmp", text, HIGH)
+        except SendDeliveryError as error:
+            return manager, error
 
-    manager, delivered = asyncio.run(scenario())
-    assert delivered is False
+    manager, outcome = asyncio.run(scenario())
+    if text:
+        _assert_stopped_before_delivery(outcome)
+    else:
+        assert outcome is False
     assert started == []
     assert manager._pending_after_restart == {}
 
@@ -483,5 +613,5 @@ def test_a_pending_settings_restart_runs_before_the_first_start_completed():
         agent.state = AgentState.DEAD
 
     parent.interrupt_or_kill.side_effect = kill
-    asyncio.run(manager._apply_pending_settings(agent))
+    _apply_pending_settings(manager, agent)
     manager._restart_after_kill.assert_awaited_once()

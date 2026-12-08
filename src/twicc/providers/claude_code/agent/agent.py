@@ -3031,9 +3031,11 @@ class ClaudeCodeAgent(BaseAgent):
                         self.session_id,
                     )
                     self._cancel_all_pending_futures()
-                    self._note_kill_reason("auth_required")
-                    self._completion_note_stop_error(claude_stop_error(msg.error))
-                    self._completion_terminate("provider_error")
+                    if not self._stop_owns_the_death():
+                        # A stop that owns the death keeps its reason and its outcome.
+                        self._note_kill_reason("auth_required")
+                        self._completion_note_stop_error(claude_stop_error(msg.error))
+                        self._completion_terminate("provider_error")
                     self.last_activity = time.time()
                     self._first_turn_done_event.set()
                     await self._transition_to_dead()
@@ -3185,19 +3187,20 @@ class ClaudeCodeAgent(BaseAgent):
         """
         # Read the CLI exit status before TwiCC shuts the CLI down: a stop signal or a clean exit
         # is an external stop, not a crash (spec 2026-11-21 timeline speech error stops, section 5.5).
-        previous_kill_reason = getattr(self, "kill_reason", None)
+        previous_kill_reason = self.kill_reason
         exit_status = await self._cli_exit_status(exc)
-        dead = getattr(self, "state", None) == AgentState.DEAD
-        stop_requested = getattr(self, "_stop_requested", False)
-        if dead or stop_requested or getattr(self, "kill_reason", None) != previous_kill_reason:
-            # Another path owns the death (the message loop's own error, or a manual or settings stop,
-            # possibly set during the wait): it keeps its error and kill_reason. No error log: this is no crash.
+        dead = self.state == AgentState.DEAD
+        stop_owns = self._stop_owns_the_death()
+        if stop_owns or self.kill_reason != previous_kill_reason:
+            # Another path owns the death (the message loop's own error, a stop request, a final
+            # reason such as a manual stop or the shutdown, possibly set during the wait): it keeps
+            # its error and kill_reason. No error log: this is no crash.
             logger.debug(
                 "Error for session %s owned by another stop path (kill_reason=%s): %s",
-                self.session_id, getattr(self, "kill_reason", None), error_message,
+                self.session_id, self.kill_reason, error_message,
             )
-            if stop_requested and not dead:
-                # A requested stop whose error arrived first: finish the death now, quietly (as the
+            if stop_owns and not dead:
+                # A stop whose error arrived first: finish the death now, quietly (as the
                 # ``_interrupting`` clean path), so the stop does not wait for its own timeout.
                 self._cancel_all_pending_futures()
                 self.last_activity = time.time()

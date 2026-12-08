@@ -4174,6 +4174,7 @@
     "backend.claude.sdk_error": "Error del SDK: {diagnostic}",
     "backend.claude.message_loop_error": "Error inesperado en el bucle de mensajes: {diagnostic}",
     "backend.claude.delivery_unresolved": "La entrega del mensaje sigue sin resolverse; no reintentes",
+    "backend.claude.stopped_before_delivery": "La sesión se detuvo antes de entregar el mensaje; no se envió",
     "backend.claude.agent_cannot_send_state": "No se puede enviar el mensaje: el agente está en el estado {state}",
     "backend.claude.message_required": "No se puede iniciar un agente nuevo sin un mensaje",
     "backend.claude.session_already_active": "La sesión {session_id} ya existe y está activa",

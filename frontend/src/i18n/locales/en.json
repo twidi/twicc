@@ -4174,6 +4174,7 @@
     "backend.claude.sdk_error": "SDK error: {diagnostic}",
     "backend.claude.message_loop_error": "Unexpected error in message loop: {diagnostic}",
     "backend.claude.delivery_unresolved": "Message delivery remains unresolved; do not retry",
+    "backend.claude.stopped_before_delivery": "The session was stopped before the message was delivered; it was not sent",
     "backend.claude.agent_cannot_send_state": "Cannot send message: agent is in state {state}",
     "backend.claude.message_required": "Cannot start a new agent without a message",
     "backend.claude.session_already_active": "Session {session_id} already exists and is active",
