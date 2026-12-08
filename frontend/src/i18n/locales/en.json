@@ -1104,6 +1104,8 @@
     "home.modules.pinned.label": "Pinned sessions",
     "home.modules.projectless.label": "Projectless sessions",
     "home.modules.projectless.viewAll": "View all projectless sessions",
+    "home.modules.shares.label": "Shared links",
+    "home.modules.shares.viewAll": "Open all shared links",
     "home.modules.projects.label": "Projects",
     "home.modules.quotaDetails.label": "Usage quota details",
     "home.modules.quotas.label": "Usage quotas",

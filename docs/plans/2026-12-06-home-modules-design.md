@@ -100,7 +100,7 @@ shows the default home. The home menu has "Make it the default home".
 | Id | Width | Modules |
 | --- | --- | --- |
 | `classic` (default) | narrow | projectless, workspaces, projects (all full width). Same page as before this change. Shown as "Default home": the name tells the user it can be changed. The id stays `classic` (stored as `defaultHomeId`). |
-| `overview` | wide | composer (full), attention (1), drafts (1), recent (1), active (1), pinned (1), bookmarks (1), peerInbox (1), projectless (1), projects (2), timeline (1), workspaces (2), quotas (1), quotaDetails (full), statistics (full). Every new module type is added here, so the user can see it; its arrangement comes later. |
+| `overview` | wide | composer (full), attention (1), drafts (1), recent (1), active (1), pinned (1), bookmarks (1), peerInbox (1), shares (1), projectless (1), projects (2), timeline (1), workspaces (2), quotas (1), quotaDetails (full), statistics (full). Every new module type is added here, so the user can see it; its arrangement comes later. |
 
 Official ids never start with `custom-`. Custom ids always do. A future official
 home cannot collide with a home a user already created.
@@ -120,6 +120,7 @@ home cannot collide with a home a user already created.
 | `pinned` | `PinnedSessionsModule`: the pinned sessions (see "Session modules") | 1 |
 | `bookmarks` | `BookmarksModule`: every bookmarked artifact, grouped (see "Bookmarked artifacts module") | 1 |
 | `peerInbox` | `PeerInboxModule`: the peer inbox (see "Peer inbox module") | 1 |
+| `shares` | `SharesModule`: the public links, grouped by shared object (see "Shared links module") | 1 |
 | `timeline` | `TimelinePanel` for all projects, 600px box (see below) | 1 |
 | `quotas` | `QuotasModule`: the usage quotas, compact (see "Quota modules") | 1 |
 | `quotaDetails` | `QuotaDetailsModule`: the usage quotas, detailed (see "Quota modules") | full |
@@ -236,6 +237,21 @@ home cannot collide with a home a user already created.
   filters and search. The dialog has no URL: `HomeViewAllLink` without `to` is
   a button that runs `navigate`, with the link's look.
 - Card look, up to 600px, then the body scrolls.
+
+### Shared links module
+
+- The body is the "Shared links" dialog's own, `ShareLinksContent`: the links
+  grouped by the object they share (a session or an artifact), each group with
+  its kind, title, project (`ProjectBadge`) and links (`ShareListPanel`: copy,
+  edit, revoke, delete). `ShareManagerDialog` keeps only its title and footer.
+- The newest 5 objects show (`groupLimit`; a group keeps all its links). When
+  the list is cut, the content's `more` slot holds a `HomeViewAllLink` that
+  opens the full dialog (no URL: a button running `navigate`).
+- Shown only when a share host is configured (the command palette's condition
+  for this screen) and at least one link exists: links are created from a
+  session or an artifact, so an empty module has nothing to offer.
+- Card look, up to 600px, then the body scrolls. No load: the links are in the
+  store from the websocket connection.
 
 ### Quota modules
 
@@ -423,4 +439,4 @@ The home menu's "Manage homes" opens the settings on this section
 - Module options (for example a timeline limited to one workspace) and several modules of one type.
 - Per-device arrangements.
 - A help page for homes.
-- New-concept modules (public links…). They plug into the registry.
+- Other new-concept modules. They plug into the registry.

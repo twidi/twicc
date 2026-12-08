@@ -46,6 +46,7 @@ export const OFFICIAL_HOMES = [
             { key: 'pinned', type: 'pinned', span: 1 },
             { key: 'bookmarks', type: 'bookmarks', span: 1 },
             { key: 'peerInbox', type: 'peerInbox', span: 1 },
+            { key: 'shares', type: 'shares', span: 1 },
             { key: 'projectless', type: 'projectless', span: 1 },
             { key: 'projects', type: 'projects', span: 2 },
             { key: 'timeline', type: 'timeline', span: 1 },

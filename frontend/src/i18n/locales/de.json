@@ -1104,6 +1104,8 @@
     "home.modules.pinned.label": "Angeheftete Sitzungen",
     "home.modules.projectless.label": "Sitzungen ohne Projekt",
     "home.modules.projectless.viewAll": "Alle Sitzungen ohne Projekt anzeigen",
+    "home.modules.shares.label": "Freigegebene Links",
+    "home.modules.shares.viewAll": "Alle freigegebenen Links öffnen",
     "home.modules.projects.label": "Projekte",
     "home.modules.quotaDetails.label": "Details der Nutzungskontingente",
     "home.modules.quotas.label": "Nutzungskontingente",

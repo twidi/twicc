@@ -1104,6 +1104,8 @@
     "home.modules.pinned.label": "Sesiones fijadas",
     "home.modules.projectless.label": "Sesiones sin proyecto",
     "home.modules.projectless.viewAll": "Ver todas las sesiones sin proyecto",
+    "home.modules.shares.label": "Enlaces compartidos",
+    "home.modules.shares.viewAll": "Abrir todos los enlaces compartidos",
     "home.modules.projects.label": "Proyectos",
     "home.modules.quotaDetails.label": "Detalle de las cuotas de uso",
     "home.modules.quotas.label": "Cuotas de uso",

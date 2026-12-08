@@ -1104,6 +1104,8 @@
     "home.modules.pinned.label": "Sessions épinglées",
     "home.modules.projectless.label": "Sessions hors projet",
     "home.modules.projectless.viewAll": "Voir toutes les sessions hors projet",
+    "home.modules.shares.label": "Liens de partage",
+    "home.modules.shares.viewAll": "Ouvrir tous les liens de partage",
     "home.modules.projects.label": "Projets",
     "home.modules.quotaDetails.label": "Détail des quotas d'utilisation",
     "home.modules.quotas.label": "Quotas d'utilisation",
