@@ -14,7 +14,7 @@ from tests.timeline_decision_helpers import accept_legacy_message_decisions
 from twicc.agent.completion_types import NativeMessageRef
 from twicc.agent.states import AgentState
 from twicc.core.enums import ItemKind, Provider
-from twicc.core.models import TimelineDecision, LogicalTurn, ProcessRun, Session, SessionItem, TimelineEvent, TimelineKind
+from twicc.core.models import LogicalTurn, ProcessRun, Session, SessionItem, TimelineEvent, TimelineKind
 from twicc.core.services.timeline_messages import record_indexed_messages, recover_referenced_messages
 
 # Export imported fixtures for pytest discovery.
@@ -349,73 +349,6 @@ def test_two_ended_intervals_keep_exact_refs_when_indexing_reverses(bridge, cont
     assert TimelineEvent.objects.filter(kind=TimelineKind.TURN_ENDED).count() == 2
 
 
-@pytest.mark.parametrize("ending", ["interrupted", "provider_error", "stop"])
-@pytest.mark.parametrize("source_first", [True, False])
-def test_markerless_hybrid_candidate_without_end_proof_never_captures(bridge, content_row_factory, ending, source_first):
-    from tests.test_hybrid_completion import make_agent
-    from twicc.providers.claude_code.compute import ClaudeCodeSessionCompute
-    manager, previous = bridge
-    agent = make_agent()
-    agent.session_id = previous.session_id
-    agent.project_id = previous.project_id
-    agent.process_run = previous.process_run
-    Session.objects.filter(pk=agent.session_id).update(provider="claude_code")
-    ref = NativeMessageRef("claude_uuid", "answer-candidate")
-    if source_first:
-        index(agent, content_row_factory, ref, 1, "unverified candidate", final=False)
-    async def scenario():
-        compute = ClaudeCodeSessionCompute()
-        events = compute.extract_completion_observations({"type": "assistant", "uuid": ref.native_id,
-            "message": {"content": [{"type": "text", "text": "unverified candidate"}]}}, 1)
-        agent.observe_jsonl_observations(events)
-        if ending == "stop":
-            closed = agent.completion_controller.terminate("ended", asyncio.get_running_loop().time())
-        else:
-            from tests.test_hybrid_completion import observation
-            agent.observe_jsonl_observations((observation(ending),))
-            closed = agent.completion_controller.snapshot()
-        await asyncio.to_thread(manager._store_completion_snapshot_admitted, agent, closed,
-                                state=AgentState.USER_TURN)
-    with patch("twicc.providers.claude_code.sessions_watcher.get_watcher") as watcher:
-        watcher.return_value.timeline_since = timezone.now() - timedelta(minutes=1)
-        asyncio.run(scenario())
-    if not source_first:
-        index(agent, content_row_factory, ref, 1, "unverified candidate", final=False)
-    record_indexed_messages(agent.session_id, new_line_nums=[1],
-                            timeline_since=timezone.now() - timedelta(minutes=1))
-    recover_referenced_messages(agent.session_id)
-    assert refs(TimelineEvent.objects.get(kind=TimelineKind.TURN_ENDED)) == []
-    assert not TimelineEvent.objects.filter(kind=TimelineKind.ASSISTANT_MESSAGE_SENT).exists()
-
-
-def test_explicit_hybrid_final_survives_later_unverified_candidate_and_stop(bridge, content_row_factory):
-    from tests.test_hybrid_completion import make_agent, observation
-    from twicc.providers.claude_code.compute import ClaudeCodeSessionCompute
-    manager, previous = bridge
-    agent = make_agent()
-    agent.session_id, agent.project_id, agent.process_run = previous.session_id, previous.project_id, previous.process_run
-    Session.objects.filter(pk=agent.session_id).update(provider="claude_code")
-    final = NativeMessageRef("claude_uuid", "answer-explicit")
-    candidate = NativeMessageRef("claude_uuid", "answer-candidate")
-    async def scenario():
-        compute = ClaudeCodeSessionCompute()
-        for ref, marker in [(final, "end_turn"), (candidate, None)]:
-            agent.observe_jsonl_observations(compute.extract_completion_observations({
-                "type": "assistant", "uuid": ref.native_id, "message": {
-                "content": [{"type": "text", "text": "answer"}], "stop_reason": marker}}, 1))
-        agent.observe_jsonl_observations((observation("interrupted"),))
-        await asyncio.to_thread(manager._store_completion_snapshot_admitted, agent,
-            agent.completion_controller.snapshot(), state=AgentState.USER_TURN)
-    asyncio.run(scenario())
-    index(agent, content_row_factory, final, 1, "explicit final")
-    index(agent, content_row_factory, candidate, 2, "unverified", final=False)
-    recover_referenced_messages(agent.session_id)
-    end = TimelineEvent.objects.get(kind=TimelineKind.TURN_ENDED)
-    assert refs(end) == [final]
-    assert linked_texts(end) == ["explicit final"]
-    assert TimelineEvent.objects.filter(kind=TimelineKind.ASSISTANT_MESSAGE_SENT).count() == 1
-
-
 @pytest.mark.parametrize("status", ["failed", "interrupted", "completed"])
 @pytest.mark.parametrize("runtime_available", [True, False])
 @pytest.mark.parametrize("expired", [True, False])
@@ -463,51 +396,6 @@ def test_live_indexing_uses_verified_replacement_finals_during_open_interval(bri
     recover_referenced_messages(agent.session_id)
     messages = list(TimelineEvent.objects.filter(kind=TimelineKind.ASSISTANT_MESSAGE_SENT))
     assert [message.data["text"] for message in messages] == (["candidate"] if status == "completed" and runtime_available else [])
-
-
-@pytest.mark.parametrize("ending", ["end", "interrupted"])
-def test_open_claude_candidate_waits_for_successful_native_end_proof(bridge, content_row_factory, ending):
-    from tests.test_hybrid_completion import make_agent, observation
-    from twicc.providers.claude_code.compute import ClaudeCodeSessionCompute
-    manager, previous = bridge
-    agent = make_agent()
-    agent.session_id, agent.project_id, agent.process_run = previous.session_id, previous.project_id, previous.process_run
-    agent.process_run.state = "user_turn"
-    ProcessRun.objects.filter(pk=agent.process_run.pk).update(state="user_turn")
-    Session.objects.filter(pk=agent.session_id).update(provider="claude_code")
-    final = NativeMessageRef("claude_uuid", "answer-candidate")
-    async def scenario():
-        agent.observe_jsonl_observations((observation("user_message", "user"),))
-        await manager._persist_process_run_transition(agent, AgentState.ASSISTANT_TURN)
-        events = ClaudeCodeSessionCompute().extract_completion_observations({"type": "assistant",
-            "uuid": final.native_id, "message": {"content": [{"type": "text", "text": "candidate"}]}}, 1)
-        agent.observe_jsonl_observations(events)
-        assert agent.completion_controller.snapshot().final_refs == ()
-        await manager._persist_completion(agent, agent.completion_controller.snapshot())
-        await asyncio.to_thread(index, agent, content_row_factory, final, 1, "candidate", final=False)
-        await asyncio.to_thread(record_indexed_messages, agent.session_id, new_line_nums=[1],
-                                timeline_since=timezone.now() - timedelta(minutes=1))
-        assert not await asyncio.to_thread(lambda: TimelineEvent.objects.filter(kind=TimelineKind.ASSISTANT_MESSAGE_SENT).exists())
-        agent._completion_holds_changed(frozenset({"child"}))
-        agent.observe_jsonl_observations((observation(ending),))
-        await manager._persist_completion(agent, agent.completion_controller.snapshot())
-        agent._cancel_completion_timer()
-    with patch("twicc.providers.claude_code.sessions_watcher.get_watcher") as watcher:
-        watcher.return_value.timeline_since = timezone.now() - timedelta(minutes=1)
-        asyncio.run(scenario())
-    messages = list(TimelineEvent.objects.filter(kind=TimelineKind.ASSISTANT_MESSAGE_SENT))
-    assert [message.data["text"] for message in messages] == (["candidate"] if ending == "end" else [])
-    turn = LogicalTurn.objects.get(session_id=agent.session_id)
-    if ending == "interrupted":
-        assert turn.outcome == "ended" and turn.closed_at is not None
-        boundary = TimelineEvent.objects.get(kind=TimelineKind.TURN_ENDED)
-        assert boundary.occurred_at == turn.closed_at
-        assert refs(boundary) == [NativeMessageRef("claude_uuid", "user")]
-        assert turn.final_refs == [final._asdict()]
-        assert not TimelineDecision.objects.filter(kind="ending", force_pending=True).exists()
-    else:
-        assert turn.outcome is None and turn.closed_at is None
-        assert not TimelineEvent.objects.filter(kind=TimelineKind.TURN_ENDED).exists()
 
 
 def test_closed_codex_markerless_final_uses_saved_refs_without_runtime(bridge, content_row_factory):

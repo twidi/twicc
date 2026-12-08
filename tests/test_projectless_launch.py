@@ -209,28 +209,6 @@ def test_saved_content_uses_folder(monkeypatch, session, folder):
     assert send.await_args.args[:4] == (SESSION_ID, PROJECTLESS_PROJECT_ID, folder, "hi")
 
 
-def test_hybrid_adoption_uses_folder(monkeypatch, session, folder):
-    from twicc.providers.claude_code.agent.hybrid import tmux as hybrid_tmux
-
-    Session.objects.filter(pk=SESSION_ID).update(hybrid=True)
-    built = []
-
-    class AdoptedAgent:
-        def __init__(self, **kwargs):
-            built.append(kwargs)
-
-    monkeypatch.setattr(hybrid_tmux, "list_hybrid_sessions", lambda: [hybrid_tmux.HYBRID_SESSION_PREFIX + SESSION_ID])
-    monkeypatch.setattr(hybrid_tmux, "pane_status", lambda session_id: (123, False))
-    monkeypatch.setattr("twicc.providers.claude_code.agent.hybrid.agent.HybridClaudeAgent", AdoptedAgent)
-    manager = ClaudeCodeAgentManager()
-    manager._register_and_start = AsyncMock()
-
-    asyncio.run(manager.adopt_running_hybrid_sessions())
-
-    assert [(agent["project_id"], agent["cwd"]) for agent in built] == [(PROJECTLESS_PROJECT_ID, folder)]
-    manager._register_and_start.assert_awaited_once()
-
-
 # --- guards ------------------------------------------------------------------
 
 

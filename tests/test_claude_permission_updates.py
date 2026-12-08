@@ -10,10 +10,9 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny, PermissionUpdate
+from claude_agent_sdk import PermissionUpdate
 
 from twicc.providers.claude_code.agent import permissions
-from twicc.providers.claude_code.agent.hybrid.responses import to_hook_output
 from twicc.providers.claude_code.agent.permissions import (
     permission_update_to_dict,
     serialize_and_filter_suggestions,
@@ -100,36 +99,3 @@ def test_a_whole_tool_rule_goes_back_to_the_cli_without_rule_content() -> None:
 def test_a_rule_with_content_survives_the_round_trip() -> None:
     [suggestion] = serialize_and_filter_suggestions(_updates(RULE_WITH_CONTENT), CWD)
     assert PermissionUpdate.from_dict(suggestion).to_dict() == RULE_WITH_CONTENT
-
-
-# ----------------------------------------------------------------------
-# Hybrid hook output
-# ----------------------------------------------------------------------
-
-
-def _decision(response) -> dict:
-    return to_hook_output(response)["hookSpecificOutput"]["decision"]
-
-
-def test_the_hook_output_carries_the_serialized_updates() -> None:
-    decision = _decision(PermissionResultAllow(updated_permissions=_updates(RULE_WITH_CONTENT, WHOLE_TOOL_RULE)))
-    assert decision["updatedPermissions"] == [RULE_WITH_CONTENT, WHOLE_TOOL_RULE]
-
-
-def test_the_hook_output_sends_all_updates_or_none() -> None:
-    # An update the SDK cannot serialize may be a restriction the others come with.
-    decision = _decision(PermissionResultAllow(updated_permissions=_updates(RULE_WITH_CONTENT, UNKNOWN_TYPE)))
-    assert decision["behavior"] == "allow"
-    assert "updatedPermissions" not in decision
-
-
-def test_the_hook_output_keeps_the_updated_input_when_updates_are_dropped() -> None:
-    decision = _decision(
-        PermissionResultAllow(updated_input={"answers": {"q": "a"}}, updated_permissions=_updates(UNKNOWN_TYPE)),
-    )
-    assert decision["updatedInput"] == {"answers": {"q": "a"}}
-
-
-def test_a_deny_has_no_updates() -> None:
-    assert _decision(PermissionResultDeny(message="no")) == {"behavior": "deny", "message": "no"}
-

@@ -196,7 +196,6 @@ async def test_idle_agent_stop_can_drain_another_path(watcher, monkeypatch):
     agent = _make_agent('s')
     agent.state = AgentState.USER_TURN
     agent.project_id = 'a'
-    agent.is_hybrid = False
     monkeypatch.setitem(manager._agents, 's', agent)
     stop_mock = AsyncMock(side_effect=stop)
     monkeypatch.setattr(agent, 'interrupt_or_kill', stop_mock)

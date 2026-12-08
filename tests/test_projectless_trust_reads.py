@@ -34,7 +34,6 @@ from twicc.core.services.attachments import target as attachment_target
 from twicc.projectless import PROJECTLESS_PROJECT_ID, projectless_root
 from twicc.projects import ensure_projectless_project_sync
 from twicc.providers.claude_code.agent.agent import ClaudeCodeAgent
-from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
 from twicc.providers.claude_code.ws import _clamp_setmode_permissions_for_trust
 from twicc.providers.codex.agent.agent import CodexAgent
 from twicc.providers.helpers import AgentSettings
@@ -100,14 +99,6 @@ def codex_agent(cwd):
     )
 
 
-def hybrid_clamped_mode(cwd, mode):
-    agent = SimpleNamespace(
-        is_hybrid=True, project_id=PROJECTLESS_PROJECT_ID, cwd=cwd, agent_settings=AgentSettings(permission_mode="default"),
-    )
-    settings = asyncio.run(ClaudeCodeAgentManager._hybrid_trust_clamped(agent, AgentSettings(permission_mode=mode)))
-    return settings.permission_mode
-
-
 def test_agents_read_folder_decision(folder):
     subdirectory = os.path.join(folder, "sub")
     claude = claude_agent(folder)
@@ -122,12 +113,10 @@ def test_agents_read_folder_decision(folder):
         )
 
     assert flags() == (True, True, True)
-    assert hybrid_clamped_mode(folder, "bypassPermissions") == "default"
 
     set_folder_trust(folder, True)
 
     assert flags() == (False, False, False)
-    assert hybrid_clamped_mode(folder, "bypassPermissions") == "bypassPermissions"
 
     set_folder_trust(folder, False)
 

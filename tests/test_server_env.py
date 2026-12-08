@@ -8,7 +8,6 @@ the MCP server) set it again, so every launch point strips it too.
 
 import os
 
-from twicc.providers.claude_code.agent.hybrid import tmux as hybrid_tmux
 from twicc.providers.helpers import get_provider_helpers_registry
 from twicc.rpc import invoker
 from twicc.server_env import (
@@ -43,11 +42,6 @@ def test_terminal_sanitation_strips_it():
     env = {DJANGO_SETTINGS_ENV: "twicc.settings"}
     sanitize_terminal_env(env)
     assert env == {}
-
-
-def test_hybrid_launch_command_unsets_it():
-    command = hybrid_tmux.launch_command(["claude"])
-    assert f"-u {DJANGO_SETTINGS_ENV}" in command
 
 
 class _FakeCommand:

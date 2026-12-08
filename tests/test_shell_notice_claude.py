@@ -9,11 +9,9 @@ from claude_agent_sdk import AssistantMessage, ResultMessage, SystemMessage, Use
 from claude_agent_sdk.types import StreamEvent, ToolResultBlock, ToolUseBlock
 
 from tests.shell_notice_helpers import run_async
-from twicc.agent.base_agent import BaseAgent
 from twicc.agent.shell_notice import OwnerFacts, ShellOwner
 from twicc.agent.states import AgentState
 from twicc.providers.claude_code.agent.agent import ClaudeCodeAgent
-from twicc.providers.claude_code.agent.hybrid.agent import HybridClaudeAgent
 from twicc.providers.helpers import AgentSettings
 
 
@@ -243,11 +241,6 @@ def test_dead_transition_closes_the_main_turn():
     agent._main_turn_open = True
     agent._set_state(AgentState.DEAD)
     assert agent._main_turn_open is False
-
-
-def test_hybrid_agents_keep_the_default_hooks():
-    assert HybridClaudeAgent.shell_notice_state is BaseAgent.shell_notice_state
-    assert HybridClaudeAgent.shell_notice_lookups is BaseAgent.shell_notice_lookups
 
 
 @run_async

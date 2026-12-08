@@ -716,11 +716,10 @@ class ClaudeCodeAgent(BaseAgent):
             A list of serialised permission suggestion dicts, or ``None`` if there
             are none (or all were filtered out).
         """
-        # Shared brick: serialize, cwd-filter, ungroup (kept identical for the
-        # hybrid path). Then drop any setMode suggestion from the SDK — we
-        # inject our own mode-picker at the end so the user always sees the
-        # full set of mode options regardless of context (SDK-only policy:
-        # the hybrid path keeps hook-native setMode suggestions verbatim).
+        # Shared brick: serialize, cwd-filter, ungroup. Then drop any setMode
+        # suggestion from the SDK — we inject our own mode-picker at the end so
+        # the user always sees the full set of mode options regardless of
+        # context.
         result = [
             s for s in serialize_and_filter_suggestions(context.suggestions, self.cwd)
             if s.get("type") != "setMode"
@@ -1025,8 +1024,8 @@ class ClaudeCodeAgent(BaseAgent):
         switch to default"). ``ws.py`` persists it and the CLI applies it
         through ``updated_permissions``, but nothing else updates this
         in-memory copy before the next send or USER_TURN — and the auto-deny
-        arming reads it. Same rule as ``HybridClaudeAgent.resolve_pending_request``:
-        only a session-destination (or destination-less) ``setMode`` counts.
+        arming reads it. Only a session-destination (or destination-less)
+        ``setMode`` counts.
         The settings monitor then sees no difference and does not re-apply it.
         """
         for permission in response.updated_permissions or ():
@@ -1171,7 +1170,6 @@ class ClaudeCodeAgent(BaseAgent):
         images: list[dict] | None = None,
         documents: list[dict] | None = None,
         content: AttachmentContent | None = None,
-        on_delivered: Callable[[], Any] | None = None,
         completion_token: str | None = None,
         completion_cursor: int | None = None,
         move_delivery=None,
@@ -1190,9 +1188,6 @@ class ClaudeCodeAgent(BaseAgent):
             documents: Optional list of SDK DocumentBlockParam objects
             content: Optional committed composer attachments; replaces
                 ``prompt``/``images``/``documents`` in the first message
-            on_delivered: Accepted so the manager forwards the same start
-                kwargs to SDK and hybrid agents; the SDK start never invokes
-                it (its delivery is known when ``start`` returns)
 
         Raises:
             RuntimeError: If the process is already started
@@ -1406,14 +1401,13 @@ class ClaudeCodeAgent(BaseAgent):
             mcp_servers_option = str(write_claude_mcp_config(self.session_id)) if _mcp_on else {}
             mcp_allowed_option = ["mcp__twicc"] if _mcp_on else []
 
-            # The environment shared with the hybrid CLI (todo/task tools, Bash
-            # ceiling, MCP tool timeout): see ``FORCED_CLI_ENV``.
+            # The forced environment (todo/task tools, Bash ceiling, MCP tool
+            # timeout): see ``FORCED_CLI_ENV``.
             from ..constants import FORCED_CLI_ENV, MCP_CLI_ENV
 
             env_option = {**FORCED_CLI_ENV, **(MCP_CLI_ENV if _mcp_on else {})}
             # TwiCC titles its sessions itself and ignores the CLI's ``ai-title``
-            # entries: skip the small-model request that generates them (the
-            # hybrid mode gets the same through ``-n``).
+            # entries: skip the small-model request that generates them.
             env_option["CLAUDE_CODE_DISABLE_TERMINAL_TITLE"] = "1"
             # Claude Code writes a periodic progress summary for each running
             # subagent, at the price of extra model requests. TwiCC does not show

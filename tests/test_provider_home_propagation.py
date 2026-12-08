@@ -73,13 +73,6 @@ class TestPurgesKeepTheOverlay:
         for key, value in overlay.items():
             assert env[key] == value
 
-    def test_hybrid_purged_names_never_list_the_overlay(self, overlay, monkeypatch):
-        from twicc.providers.claude_code.agent.hybrid import tmux as hybrid_tmux
-
-        for key, value in overlay.items():
-            monkeypatch.setenv(key, value)
-        assert not set(overlay) & set(hybrid_tmux._purged_env_names())
-
     def test_devctl_purge(self, overlay):
         devctl = _load_devctl()
         env = _polluted(overlay)
@@ -99,35 +92,14 @@ class TestLaunchPoints:
         for key, value in overlay.items():
             assert env[key] == value
 
-    def test_hybrid_launch_command(self, overlay, monkeypatch):
-        from twicc.providers.claude_code.agent.hybrid import tmux as hybrid_tmux
-
-        monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "sdk-py")
-        command = hybrid_tmux.launch_command(["claude", "--resume", "abc"])
-        assert command.startswith("exec env ")
-        assert "-u CLAUDE_CODE_ENTRYPOINT" in command
-        assert "CLAUDE_CODE_NO_FLICKER=1" in command
-        for key, value in overlay.items():
-            assert f"{key}={value}" in command
-            assert f"-u {key}" not in command
-        assert command.endswith("claude --resume abc")
-
     def test_tmux_new_session_argv_carries_e_flags(self, overlay):
         argv = _tmux_client_argv(
-            socket="twicc-abc", config_arg="/dev/null", name="twicc-global",
-            attach_only=False, env_overlay=overlay,
+            socket="twicc-abc", config_arg="/dev/null", name="twicc-global", env_overlay=overlay,
         )
         assert argv[:8] == ["tmux", "-L", "twicc-abc", "-f", "/dev/null", "new-session", "-A", "-s"]
         assert argv[8] == "twicc-global"
         tail = argv[9:]
         assert tail == [item for key, value in overlay.items() for item in ("-e", f"{key}={value}")]
-
-    def test_tmux_attach_argv_has_no_e_flags(self, overlay):
-        argv = _tmux_client_argv(
-            socket="twicc-hybrid-abc", config_arg="/dev/null", name="twicc-hybrid-x",
-            attach_only=True, env_overlay=overlay,
-        )
-        assert argv == ["tmux", "-L", "twicc-hybrid-abc", "-f", "/dev/null", "attach-session", "-t", "=twicc-hybrid-x"]
 
     def test_twicc_claude_exec_sees_the_overlay(self, overlay, monkeypatch):
         cli_claude = importlib.import_module("twicc.cli.claude")  # not the typer command of the same name
@@ -161,12 +133,6 @@ class TestLaunchPoints:
         assert provider_home.codex.is_dir()
         for key, value in overlay.items():
             assert seen[key] == value
-
-
-def test_hybrid_launch_unsets_the_openrouter_key():
-    from twicc.providers.claude_code.agent.hybrid import tmux as hybrid_tmux
-
-    assert "TWICC_OPENROUTER_API_KEY" in hybrid_tmux._purged_env_names()
 
 
 def test_registry_purge_drops_the_openrouter_key():

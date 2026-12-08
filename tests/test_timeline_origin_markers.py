@@ -205,7 +205,7 @@ def test_the_pending_settings_restart_that_re_sends_a_parked_text_is_system(proj
     assert seen == [SYSTEM_ORIGIN]
 
 
-# --- Cron restarts and hybrid boot adoption ---------------------------------------------------------------------
+# --- Cron restarts ----------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("carrier", [None, UI_ORIGIN], ids=["boot-unset", "runtime-ui"])
@@ -238,33 +238,4 @@ def test_a_cron_restart_sends_under_the_system_marker(monkeypatch, carrier):
             return current_origin()
 
     assert asyncio.run(scenario()) == carrier
-    assert seen == [SYSTEM_ORIGIN]
-
-
-@pytest.mark.django_db(transaction=True)
-def test_hybrid_boot_adoption_registers_under_the_system_marker(project, monkeypatch):
-    from twicc.providers.claude_code.agent.hybrid import tmux as hybrid_tmux
-
-    Session.objects.create(id="h1", file_path="h1.jsonl", project=project, provider=Provider.CLAUDE_CODE.value, hybrid=True)
-    monkeypatch.setattr(hybrid_tmux, "list_hybrid_sessions", lambda: [hybrid_tmux.HYBRID_SESSION_PREFIX + "h1"])
-    monkeypatch.setattr(hybrid_tmux, "pane_status", lambda session_id: (123, False))
-
-    class _FakeHybrid:
-        def __init__(self, **kwargs):
-            self.session_id = kwargs["session_id"]
-
-    monkeypatch.setattr("twicc.providers.claude_code.agent.hybrid.agent.HybridClaudeAgent", _FakeHybrid)
-    seen = []
-
-    async def register(agent, text, *, resume, **kwargs):
-        seen.append(current_origin())
-
-    async def scenario():
-        manager = ClaudeCodeAgentManager.__new__(ClaudeCodeAgentManager)
-        manager._lock = asyncio.Lock()
-        manager._agents = {}
-        manager._register_and_start = register
-        await manager.adopt_running_hybrid_sessions()
-
-    asyncio.run(scenario())
     assert seen == [SYSTEM_ORIGIN]

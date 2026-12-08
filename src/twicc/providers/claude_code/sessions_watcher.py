@@ -776,20 +776,6 @@ class ClaudeCodeSessionsWatcher(BaseSessionsWatcher):
         manager = get_claude_code_agent_manager()
         await manager.discard_active_tool(update.session_id, update.tool_use_id)
 
-    async def _after_compaction_synced(self, session_id: str) -> None:
-        """Compaction already travels in source order through the committed hook."""
-        return
-
-    def _after_live_slice_committed(self, session, result) -> None:
-        if not session.hybrid or not result.updates.completion_observations:
-            return
-        from twicc.providers.claude_code.agent.hybrid.signals import HybridJsonlSignals
-        from twicc.providers.claude_code.agent.manager import get_claude_code_agent_manager
-
-        get_claude_code_agent_manager().observe_hybrid_jsonl_signals(
-            session.id, HybridJsonlSignals(observations=result.updates.completion_observations),
-        )
-
 
 # ---- Singleton accessor ----
 

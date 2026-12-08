@@ -47,7 +47,6 @@ from twicc.core.ui_messages import ui_message_text
 from twicc.auth.access import scope_allowed
 from twicc.auth.local_access import scope_remote_access_blocked
 from twicc.auth.session_auth import SESSION_AUTH_KEY, SESSION_FINGERPRINT_KEY
-from twicc.core.session_availability import aunavailable_reason_by_id, unavailable_message
 from twicc.paths import ENV_SECRET_KEYS, tmux_socket_suffix
 from twicc.projectless import is_projectless
 from twicc.provider_homes import provider_env_overlay
@@ -74,14 +73,6 @@ READ_BUFFER_SIZE = 20480
 # would make a worktree's terminals attach to main's shells (and carry main's
 # provider homes). Computed once at import: the data dir is fixed per process.
 TMUX_SOCKET_NAME = "twicc" + tmux_socket_suffix()
-
-# Hybrid CLI sessions live on a SEPARATE tmux socket (same per-instance suffix).
-# The user's custom tmux config (``terminalTmuxConfigPath``) is loaded
-# server-wide on the main socket, so a dedicated socket is the only way to
-# guarantee it never reaches the embedded Claude TUI (and vice-versa). Every
-# tmux call bound to a terminal context routes through ``tmux_socket_for``; the
-# hybrid agent's own primitives (hybrid/tmux.py) import this name directly.
-HYBRID_TMUX_SOCKET_NAME = "twicc-hybrid" + tmux_socket_suffix()
 
 # Maximum length for terminal tab labels (stored in tmux user options)
 TERMINAL_LABEL_MAX_LENGTH = 30
@@ -230,19 +221,11 @@ def resolve_tmux_config_path(file_path: str) -> str | None:
 def tmux_session_name(terminal_context: str, terminal_index: int = 0) -> str:
     """Return the tmux session name for a given terminal context and index.
 
-    terminal_context is a string like 's:<id>', 'p:<id>', 'w:<id>', 'h:<id>',
-    or 'global'. For session terminals ('s:' prefix), keep the existing naming
-    scheme for backward compatibility with running tmux sessions. Hybrid
-    contexts ('h:' prefix) map onto the hybrid agent's own tmux session —
-    the terminal layer only ever ATTACHES to those, it never creates them.
+    terminal_context is a string like 's:<id>', 'p:<id>', 'w:<id>', or
+    'global'. For session terminals ('s:' prefix), keep the existing naming
+    scheme for backward compatibility with running tmux sessions.
     All names are prefixed with 'twicc-' and sanitized (no dots/colons).
     """
-    if terminal_context.startswith("h:"):
-        # Single source of truth for the name lives with the hybrid agent.
-        # Local import: hybrid/tmux.py imports this module's constants.
-        from twicc.providers.claude_code.agent.hybrid.tmux import hybrid_tmux_session_name
-
-        return hybrid_tmux_session_name(terminal_context[2:])
     if terminal_context.startswith("s:"):
         # Backward compat: session terminals keep old naming
         session_id = terminal_context[2:]
@@ -254,17 +237,6 @@ def tmux_session_name(terminal_context: str, terminal_index: int = 0) -> str:
     if terminal_index == 0:
         return base
     return f"{base}__{terminal_index}"
-
-
-def tmux_socket_for(terminal_context: str) -> str:
-    """Return the tmux socket name to use for a given terminal context.
-
-    Hybrid contexts (``h:`` prefix) get their own dedicated socket
-    (``HYBRID_TMUX_SOCKET_NAME``) so the user's custom tmux config — loaded
-    server-wide on the main socket — can never reach the embedded Claude TUI.
-    Every context-bound tmux invocation MUST route its ``-L`` through here.
-    """
-    return HYBRID_TMUX_SOCKET_NAME if terminal_context.startswith("h:") else TMUX_SOCKET_NAME
 
 
 # ── Terminal environment sanitation ───────────────────────────────────────
@@ -355,8 +327,6 @@ def purge_tmux_global_env(socket: str) -> None:
     the vars globally makes newly created sessions/panes clean (already-running
     panes keep their env). A no-op when no server is running on ``socket``.
 
-    Only ever called on the main terminal socket, never the hybrid one — the
-    embedded Claude CLI there legitimately wants the agent environment.
     """
     tmux_path = get_tmux_path()
     if tmux_path is None:
@@ -471,22 +441,17 @@ def _tmux_client_argv(
     socket: str,
     config_arg: str,
     name: str,
-    attach_only: bool,
     env_overlay: dict[str, str],
 ) -> list[str]:
     """argv of the tmux client exec'd by :func:`spawn_tmux_pty` (pure, testable).
 
-    ``attach_only`` → ``attach-session -t =<name>`` (never creates anything).
-    Otherwise ``new-session -A -s <name>`` plus one ``-e NAME=VALUE`` per
+    ``new-session -A -s <name>`` plus one ``-e NAME=VALUE`` per
     ``env_overlay`` entry (tmux ≥ 3.2): a freshly created session carries the
     configured provider homes even when the tmux server predates a ``.env``
     change and froze another environment. ``-e`` is ignored by ``-A`` when the
     session already exists (that session keeps its own environment).
     """
-    argv = ["tmux", "-L", socket, "-f", config_arg]
-    if attach_only:
-        return [*argv, "attach-session", "-t", "=" + name]
-    argv += ["new-session", "-A", "-s", name]
+    argv = ["tmux", "-L", socket, "-f", config_arg, "new-session", "-A", "-s", name]
     for key, value in env_overlay.items():
         argv += ["-e", f"{key}={value}"]
     return argv
@@ -497,7 +462,6 @@ def spawn_tmux_pty(
     terminal_context: str,
     terminal_index: int = 0,
     config_path: str | None = None,
-    attach_only: bool = False,
     cols: int = DEFAULT_COLS,
     rows: int = DEFAULT_ROWS,
 ) -> tuple[int, int]:
@@ -506,20 +470,13 @@ def spawn_tmux_pty(
     Uses ``tmux -L <socket> -f <cfg> new-session -A -s <name> [-e NAME=VALUE…]``
     which:
     - ``-L <socket>``: a dedicated socket (isolation from the user's tmux and
-      from other TwiCC instances), ``tmux_socket_for(terminal_context)`` —
-      hybrid contexts get their own socket so the user's tmux config can't
-      leak into the embedded Claude TUI
+      from other TwiCC instances), ``TMUX_SOCKET_NAME``
     - ``-f <cfg>``: config file — ``/dev/null`` unless a valid user path is passed
     - ``new-session -A``: attach if session exists, create if not
     - ``-s <name>``: deterministic session name
     - ``-e NAME=VALUE``: one per configured provider home, so a NEW session
       gets this instance's values even on a server whose global environment
       was frozen by an older backend (see ``_tmux_client_argv``)
-
-    With ``attach_only=True`` the client runs ``attach-session -t =<name>``
-    instead: it never creates anything, and exits immediately when the target
-    session does not exist (hybrid terminals: the tmux session belongs to the
-    hybrid agent, the terminal layer only ever views it).
 
     The dedicated socket is non-negotiable. When a user config is loaded, the
     caller must still force ``mouse off`` at session level after the session is
@@ -559,10 +516,9 @@ def spawn_tmux_pty(
         os.environ.update(overlay)
 
         os.execvp(tmux_path, _tmux_client_argv(
-            socket=tmux_socket_for(terminal_context),
+            socket=TMUX_SOCKET_NAME,
             config_arg=config_arg,
             name=name,
-            attach_only=attach_only,
             env_overlay=overlay,
         ))
         os._exit(1)
@@ -611,7 +567,7 @@ def tmux_session_exists(terminal_context: str, terminal_index: int = 0) -> bool:
     name = tmux_session_name(terminal_context, terminal_index)
     try:
         result = subprocess.run(
-            [tmux_path, "-L", tmux_socket_for(terminal_context), "has-session", "-t", name],
+            [tmux_path, "-L", TMUX_SOCKET_NAME, "has-session", "-t", name],
             capture_output=True,
             timeout=5,
         )
@@ -636,7 +592,7 @@ def list_tmux_terminals(terminal_context: str) -> list[TerminalInfo]:
 
     try:
         result = subprocess.run(
-            [tmux_path, "-L", tmux_socket_for(terminal_context), "list-sessions",
+            [tmux_path, "-L", TMUX_SOCKET_NAME, "list-sessions",
              "-F", "#{session_name}\t#{@twicc_label}\t#{@twicc_autoattach}"],
             capture_output=True,
             text=True,
@@ -683,7 +639,7 @@ def kill_tmux_terminal(terminal_context: str, terminal_index: int = 0) -> bool:
     name = tmux_session_name(terminal_context, terminal_index)
     try:
         result = subprocess.run(
-            [tmux_path, "-L", tmux_socket_for(terminal_context), "kill-session", "-t", name],
+            [tmux_path, "-L", TMUX_SOCKET_NAME, "kill-session", "-t", name],
             capture_output=True,
             timeout=5,
         )
@@ -718,7 +674,7 @@ def tmux_set_option(terminal_context: str, option: str, value: str, terminal_ind
     name = tmux_session_name(terminal_context, terminal_index)
     try:
         result = subprocess.run(
-            [tmux_path, "-L", tmux_socket_for(terminal_context), "set-option", "-t", name, option, value],
+            [tmux_path, "-L", TMUX_SOCKET_NAME, "set-option", "-t", name, option, value],
             capture_output=True, timeout=5,
         )
         return result.returncode == 0
@@ -755,7 +711,7 @@ def _unset_tmux_terminal_label(terminal_context: str, terminal_index: int) -> bo
     name = tmux_session_name(terminal_context, terminal_index)
     try:
         result = subprocess.run(
-            [tmux_path, "-L", tmux_socket_for(terminal_context), "set-option", "-u", "-t", name, _TMUX_LABEL_OPTION],
+            [tmux_path, "-L", TMUX_SOCKET_NAME, "set-option", "-u", "-t", name, _TMUX_LABEL_OPTION],
             capture_output=True, timeout=5,
         )
         return result.returncode == 0
@@ -785,7 +741,7 @@ def _unset_tmux_terminal_autoattach(terminal_context: str, terminal_index: int) 
     name = tmux_session_name(terminal_context, terminal_index)
     try:
         result = subprocess.run(
-            [tmux_path, "-L", tmux_socket_for(terminal_context), "set-option", "-u", "-t", name, _TMUX_AUTOATTACH_OPTION],
+            [tmux_path, "-L", TMUX_SOCKET_NAME, "set-option", "-u", "-t", name, _TMUX_AUTOATTACH_OPTION],
             capture_output=True, timeout=5,
         )
         return result.returncode == 0
@@ -796,8 +752,7 @@ def _unset_tmux_terminal_autoattach(terminal_context: str, terminal_index: int) 
 def _tmux_set_global_option(option: str, value: str, socket: str = TMUX_SOCKET_NAME) -> bool:
     """Set a tmux global (server-wide) option on the given twicc socket.
 
-    ``socket`` defaults to the main socket; pass ``tmux_socket_for(context)``
-    so a hybrid attach configures its own dedicated server, not the main one.
+    ``socket`` defaults to the main socket.
     """
     tmux_path = get_tmux_path()
     if tmux_path is None:
@@ -830,7 +785,7 @@ def _tmux_scroll(terminal_context: str, lines: int, terminal_index: int = 0) -> 
     count = abs(lines)
     # Single tmux invocation: enter copy-mode (no-op if already in) + scroll N lines
     subprocess.run(
-        [tmux_path, "-L", tmux_socket_for(terminal_context),
+        [tmux_path, "-L", TMUX_SOCKET_NAME,
          "copy-mode", "-eH", "-t", name, ";",
          "send-keys", "-t", name, "-X", "-N", str(count), cmd],
         capture_output=True, timeout=5,
@@ -840,7 +795,7 @@ def _tmux_scroll(terminal_context: str, lines: int, terminal_index: int = 0) -> 
     # will be empty — that means we're at the bottom (position 0).
     try:
         result = subprocess.run(
-            [tmux_path, "-L", tmux_socket_for(terminal_context), "display-message",
+            [tmux_path, "-L", TMUX_SOCKET_NAME, "display-message",
              "-t", name, "-p", "#{scroll_position},#{history_size}"],
             capture_output=True, text=True, timeout=5,
         )
@@ -874,7 +829,7 @@ def _tmux_pane_state(terminal_context: str, terminal_index: int = 0) -> dict | N
     name = tmux_session_name(terminal_context, terminal_index)
     try:
         result = subprocess.run(
-            [tmux_path, "-L", tmux_socket_for(terminal_context), "display-message",
+            [tmux_path, "-L", TMUX_SOCKET_NAME, "display-message",
              "-t", name, "-p",
              "#{alternate_on},#{pane_in_mode},#{scroll_position},#{history_size}"],
             capture_output=True, text=True, timeout=5,
@@ -994,44 +949,8 @@ async def terminal_application(scope, receive, send):
             cwd = home
         archived = False
 
-    # ── Hybrid terminals: attach-only ─────────────────────────────────
-    # An ``h:<session_id>`` context views the hybrid agent's own tmux
-    # session (the one running the claude TUI). The terminal layer NEVER
-    # creates it — when it does not exist (CLI not launched yet, or dead
-    # and cleaned up), tell the client the PTY is gone and close. The
-    # next send relaunches the CLI and the frontend reconnects.
-    hybrid_attach = terminal_context.startswith("h:")
-    if hybrid_attach:
-        # Typing into the TUI writes to the session: refused when its history
-        # is unavailable. The reason is printed as terminal output, then the
-        # same close as "no PTY".
-        unavailable = await aunavailable_reason_by_id(terminal_context[2:])
-        if unavailable is not None:
-            import orjson
-
-            await send({"type": "websocket.accept"})
-            await send({
-                "type": "websocket.send",
-                "text": f"\r\n{unavailable_message(terminal_context[2:], unavailable)}\r\n",
-            })
-            await send({"type": "websocket.send", "text": orjson.dumps({"type": "pty_exited"}).decode()})
-            await send({"type": "websocket.close", "code": 1000})
-            return
-        exists = (
-            get_tmux_path() is not None
-            and await asyncio.to_thread(tmux_session_exists, terminal_context, terminal_index)
-        )
-        if not exists:
-            await send({"type": "websocket.accept"})
-            await send({
-                "type": "websocket.send",
-                "text": json.dumps({"type": "pty_exited"}),
-            })
-            await send({"type": "websocket.close", "code": 1000})
-            return
-
     # ── Spawn PTY (tmux or raw shell) ────────────────────────────────
-    use_tmux = wants_tmux(scope) or hybrid_attach
+    use_tmux = wants_tmux(scope)
     if use_tmux and get_tmux_path() is None:
         logger.warning(
             "tmux requested but not installed for terminal %s, falling back to raw shell",
@@ -1064,15 +983,15 @@ async def terminal_application(scope, receive, send):
     # GIT_EDITOR=true from a backend once launched under an agent), purge its
     # global env BEFORE we create the session, so the new pane's shell starts
     # clean. No-op when no server exists yet — the sanitized child env then
-    # seeds a clean server. Never the hybrid socket (its CLI wants agent env).
-    if use_tmux and not hybrid_attach:
-        await asyncio.to_thread(purge_tmux_global_env, tmux_socket_for(terminal_context))
+    # seeds a clean server.
+    if use_tmux:
+        await asyncio.to_thread(purge_tmux_global_env, TMUX_SOCKET_NAME)
 
     try:
         if use_tmux:
             child_pid, master_fd = spawn_tmux_pty(
                 cwd, terminal_context, terminal_index, config_path=tmux_config_path,
-                attach_only=hybrid_attach, cols=cols, rows=rows,
+                cols=cols, rows=rows,
             )
         else:
             child_pid, master_fd = spawn_pty(cwd, cols=cols, rows=rows)
@@ -1107,7 +1026,7 @@ async def terminal_application(scope, receive, send):
         # Force mouse off at both session and global level — ensures clean
         # state regardless of prior tmux server configuration or user config.
         await asyncio.to_thread(tmux_set_option, terminal_context, "mouse", "off", terminal_index=terminal_index)
-        await asyncio.to_thread(_tmux_set_global_option, "mouse", "off", tmux_socket_for(terminal_context))
+        await asyncio.to_thread(_tmux_set_global_option, "mouse", "off", TMUX_SOCKET_NAME)
 
     # ── PTY output reader task ────────────────────────────────────────
     # Uses add_reader for event-driven reading, and an asyncio.Queue
@@ -1176,7 +1095,7 @@ async def terminal_application(scope, receive, send):
 
     async def receive_loop():
         """Process incoming WebSocket messages until disconnect."""
-        # Set @twicc_used once, on the first input to a (non-hybrid) tmux session, so the tmux
+        # Set @twicc_used once, on the first input to a tmux session, so the tmux
         # reaper spares it. Local to the loop → persists across iterations, fires at most once.
         marked_used = False
         while True:
@@ -1201,9 +1120,9 @@ async def terminal_application(scope, receive, send):
                             os.write(master_fd, data.encode())
                         except OSError:
                             return
-                        # First real input → mark the session "used" for the tmux reaper. Skip
-                        # hybrid (separate socket, out of the reaper's scope). Once per connection.
-                        if use_tmux and not hybrid_attach and not marked_used:
+                        # First real input → mark the session "used" for the tmux reaper.
+                        # Once per connection.
+                        if use_tmux and not marked_used:
                             marked_used = True
                             await asyncio.to_thread(
                                 tmux_set_option, terminal_context, TMUX_USED_OPTION, "1",

@@ -212,7 +212,7 @@ def test_send_hands_the_structured_content_to_the_sdk(monkeypatch):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_start_uses_the_content_and_never_invokes_on_delivered(monkeypatch):
+def test_start_uses_the_content(monkeypatch):
     from twicc.core.services import trust
     from twicc.providers.claude_code import sessions_watcher
 
@@ -235,17 +235,15 @@ def test_start_uses_the_content_and_never_invokes_on_delivered(monkeypatch):
     agent._reconcile_context = AsyncMock()
     agent._run_message_loop = AsyncMock()
     monkeypatch.setattr(agent_module, "apply_pending_context", lambda session_id, text: text)
-    on_delivered = MagicMock()
 
     async def run() -> None:
-        await agent.start("hello", AsyncMock(), resume=False, content=_content("hello"), on_delivered=on_delivered)
+        await agent.start("hello", AsyncMock(), resume=False, content=_content("hello"))
         if agent._message_loop_task:
             await agent._message_loop_task
 
     asyncio.run(run())
     assert agent.error is None
     assert [part["type"] for part in queried[0]] == ["image", "document", "image", "text", "text"]
-    on_delivered.assert_not_called()
 
 
 # ----------------------------------------------------------------------
@@ -278,8 +276,6 @@ class RecordingLock:
 
 
 class FakeAgent:
-    is_hybrid = False
-
     def __init__(self, events: list, state=AgentState.USER_TURN, settings=None) -> None:
         self.events = events
         self.state = state

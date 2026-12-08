@@ -24,7 +24,7 @@ from twicc.agent import (
 from twicc.agent import session_move_gate
 from twicc.agent.send_lanes import send_lane
 from twicc.agent.exceptions import AgentStartError, SessionUnavailableError
-from twicc.agent.completion_types import CompletionInput, CompletionSnapshot
+from twicc.agent.completion_types import CompletionInput
 from twicc.core.enums import Provider
 from twicc.blocking_waits import EXTERNAL_WAITS
 from twicc.core.ui_messages import ui_message_text
@@ -38,7 +38,6 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from twicc.core.services.attachments.types import AttachmentPlan
-    from twicc.providers.claude_code.agent.hybrid.signals import HybridHookOutcome, HybridJsonlSignals
     from twicc.providers.helpers import AgentSettings
 
 logger = logging.getLogger(__name__)
@@ -75,17 +74,12 @@ def _parked_content_kwargs(pending: dict) -> dict:
 def _parked_start_kwargs(pending: dict) -> dict:
     """The start kwargs of a parked send delivered by ``_start_agent``.
 
-    Adds ``on_delivered`` when the entry has one: a hybrid agent calls it after
-    its first paste succeeds; an SDK agent accepts it and never calls it (the
-    manager releases once ``_start_agent`` returns, see
-    ``_parked_release_after_start``).
+    The entry's ``on_delivered`` release never reaches the start: the manager
+    calls it once ``_start_agent`` returns (see ``_parked_release_after_start``).
     """
     kwargs = _parked_content_kwargs(pending)
     if pending.get("completion_origin") is not None:
         kwargs["completion_origin"] = pending["completion_origin"]
-    on_delivered = pending.get("on_delivered")
-    if on_delivered is not None:
-        kwargs["on_delivered"] = on_delivered
     return kwargs
 
 
@@ -163,7 +157,6 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         # Settings a background shell held back, applied once the last one
         # ends (see ``_after_background_work_change``); cancelled at shutdown.
         self._deferred_settings_tasks: dict[str, asyncio.Task[None]] = {}
-        self._hybrid_signal_tasks: set[asyncio.Task] = set()
 
     def completion_input_is_deferred(self, token: str) -> bool:
         return token in self._deferred_completion_receipts
@@ -210,8 +203,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         agent = getattr(self, '_title_processes', {}).get(session_id)
         if agent is None:
             return None
-        return ActiveTitleProcess(agent._title_process_token, agent, agent._title_ready,
-                                  getattr(agent, 'is_hybrid', False))
+        return ActiveTitleProcess(agent._title_process_token, agent, agent._title_ready, False)
 
     async def _title_lane(self, operation):
         from twicc.providers.claude_code.title_publication import title_state_transaction
@@ -310,7 +302,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                 ).exists():
                     return False
                 attach_claude_process_locked(
-                    agent.session_id, agent._title_process_token, hybrid=getattr(agent, 'is_hybrid', False),
+                    agent.session_id, agent._title_process_token, hybrid=False,
                     baseline=baseline, initial_transcript_absent=boundary is None,
                 )
                 return True
@@ -363,7 +355,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         prior = self._resolve_title_process(agent.session_id)
         if prior is not None and agent.session_id in worker._retiring:
             await worker.finish_process(agent.session_id, prior.process_token)
-        # Launch and adoption cannot overtake an inactive transcript write.
+        # A launch cannot overtake an inactive transcript write.
         async with worker.process_publication_reservation(agent.session_id):
             if self._resolve_title_process(agent.session_id) is not None:
                 raise RuntimeError(ui_message_text(
@@ -377,9 +369,9 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         try:
             await super()._register_and_start(agent, text, resume, **start_kwargs)
         except BaseException:
-            # Adoption already owns a live process. Once provider start enters,
-            # only confirmed death and the final drain may release ownership.
-            if not start_kwargs.get('adopt', False) and not agent._title_launch_entered:
+            # Once provider start enters, only confirmed death and the final
+            # drain may release ownership.
+            if not agent._title_launch_entered:
                 from twicc.providers.claude_code.title_publication import get_title_coordinator
                 async with worker.process_publication_reservation(agent.session_id):
                     def unwind():
@@ -598,8 +590,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         elif not (ticket and ticket.recovery):
             # A native replay already uses the live bundle, irrespective of the saved preference.
             settings = self._settings_after_move(staged_agent, settings)
-        is_command = text.lstrip().startswith("/") or (
-            getattr(staged_agent, "is_hybrid", False) and text.lstrip().startswith("!"))
+        is_command = text.lstrip().startswith("/")
         has_input = (not is_command and (
             bool(text) or bool(images) or bool(documents) or saved_content is not None
             or bool(attachment_plan and attachment_plan.entries)))
@@ -670,13 +661,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                         del self._agents[session_id]
 
                     elif agent.state == AgentState.USER_TURN:
-                        # What applies to the running process: the clamped mode
-                        # (a restart keeps ``settings``, the new start clamps).
-                        applied = await self._hybrid_trust_clamped(agent, settings)
-                        changes = provider_helpers.classify_agent_settings_changes(
-                            agent.agent_settings, applied,
-                            categories=self._settings_categories_for(agent),
-                        )
+                        changes = provider_helpers.classify_agent_settings_changes(agent.agent_settings, settings)
                         has_startup_changes = bool(changes[AgentSettingCategory.STARTUP])
 
                         if has_startup_changes and agent.background_shell_count():
@@ -693,7 +678,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                                 session_id, changes[AgentSettingCategory.STARTUP],
                                 agent.background_shell_count(),
                             )
-                            await agent.apply_live_settings(applied)
+                            await agent.apply_live_settings(settings)
                             delivered = False
                             if has_content:
                                 provider_admission = True
@@ -776,7 +761,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                             return False
                         else:
                             # Only live/idle changes → apply on the live agent
-                            await agent.apply_live_settings(applied)
+                            await agent.apply_live_settings(settings)
                             delivered = False
                             if has_content:
                                 provider_admission = True
@@ -789,13 +774,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                         # During assistant_turn: apply live (permission) immediately,
                         # send text if any. Idle/startup changes are saved to DB by
                         # the caller and will be checked on next USER_TURN transition.
-                        # Hybrid agents have no set_permission_mode (the mode is
-                        # STARTUP there) — the change is picked up by
-                        # _apply_pending_settings on the next USER_TURN.
-                        if (
-                            not getattr(agent, "is_hybrid", False)
-                            and settings.permission_mode != agent.agent_settings.permission_mode
-                        ):
+                        if settings.permission_mode != agent.agent_settings.permission_mode:
                             await agent.set_permission_mode(settings.permission_mode)
                         delivered = False
                         if has_content:
@@ -931,14 +910,13 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         Reads the NEW agent from ``_agents`` (a local variable may still hold
         the killed one). Absent or DEAD: the start failed (a start error
         removes the agent before ``_start_agent`` returns), the entries stay
-        for the browser's Retry. Hybrid: its first paste calls the callback
-        itself, after the message is really pasted (spec §6.1.4).
+        for the browser's Retry.
         """
         on_delivered = pending.get("on_delivered")
         if on_delivered is None:
             return None
         agent = self._agents.get(session_id)
-        if agent is None or agent.state == AgentState.DEAD or getattr(agent, "is_hybrid", False):
+        if agent is None or agent.state == AgentState.DEAD:
             return None
         return on_delivered
 
@@ -998,198 +976,6 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             return False
 
     # ------------------------------------------------------------------
-    # Hybrid boot adoption
-    # ------------------------------------------------------------------
-
-    async def adopt_running_hybrid_sessions(self) -> None:
-        """Adopt hybrid tmux sessions that survived a TwiCC restart.
-
-        A clean shutdown now kills each hybrid tmux (best-effort, see
-        ``HybridClaudeAgent.kill``), so a survivor here means the kill didn't
-        land or TwiCC was hard-killed (SIGKILL/OOM) before reaching it. The
-        dedicated hybrid socket (``HYBRID_TMUX_SOCKET_NAME``, per data dir —
-        so this scan never sees, nor kills, another instance's hybrid CLIs)
-        keeps such a claude running across the restart; we re-bind to it
-        instead of losing the session. Called
-        once at boot, after the stale-ProcessRun cleanup and BEFORE the
-        hybrid-hooks watcher's boot scan, so a leftover PermissionRequest event
-        of a still-pending prompt reaches its adopted agent.
-
-        For each surviving tmux session: live pane + a ``hybrid=True``
-        Session row with a session directory (its session folder when
-        projectless, else its project directory) → adopt (register + attach,
-        no relaunch, no paste). A dead pane or a row that is missing /
-        not hybrid → the orphan tmux session is killed. A live claude
-        whose session lost its directory is left untouched (never kill a
-        live claude we merely cannot adopt).
-        """
-        from twicc.core.models import Session
-        from twicc.core.services.projectless_folders import session_directory
-        from twicc.providers.claude_code.agent.hybrid import tmux as hybrid_tmux
-        from twicc.providers.claude_code.agent.hybrid.agent import HybridClaudeAgent
-        from twicc.providers.helpers import AgentSettings, get_provider_helpers
-
-        try:
-            names = await asyncio.to_thread(hybrid_tmux.list_hybrid_sessions)
-        except Exception:
-            logger.exception("Hybrid boot adoption: tmux scan failed")
-            return
-        if not names:
-            return
-
-        provider_helpers = get_provider_helpers(Provider.CLAUDE_CODE)
-        for name in names:
-            # Session ids are UUIDs (no '.'/':' to sanitize), so the raw
-            # suffix is the id itself.
-            session_id = name[len(hybrid_tmux.HYBRID_SESSION_PREFIX):]
-            # Reset per iteration: a step can fail before this iteration's
-            # agent exists, and the previous iteration's agent is live.
-            agent = None
-            try:
-                pid, dead = await asyncio.to_thread(hybrid_tmux.pane_status, session_id)
-
-                def _load(sid: str = session_id):
-                    session = (
-                        Session.objects.select_related("project")
-                        .filter(id=sid)
-                        .first()
-                    )
-                    if session is None or not session.hybrid:
-                        return None
-                    return (
-                        session.project_id,
-                        session_directory(session),
-                        AgentSettings.from_session(session),
-                    )
-
-                row = await asyncio.to_thread(_load)
-                if dead or pid is None or row is None:
-                    logger.info(
-                        "Killing orphan hybrid tmux session %s (pane_dead=%s, "
-                        "known_hybrid_session=%s)", name, dead, row is not None,
-                    )
-                    await asyncio.to_thread(hybrid_tmux.kill_session, session_id)
-                    continue
-                project_id, directory, raw_settings = row
-                if not directory:
-                    logger.warning(
-                        "Hybrid session %s survived but its project %s has no "
-                        "directory — leaving the tmux session unadopted",
-                        session_id, project_id,
-                    )
-                    continue
-                settings = provider_helpers.enforce_agent_settings_consistency(
-                    provider_helpers.resolve_agent_settings(raw_settings)
-                )
-                async with self._lock:
-                    if session_id in self._agents:
-                        continue
-                    agent = HybridClaudeAgent(
-                        session_id=session_id,
-                        project_id=project_id,
-                        cwd=directory,
-                        agent_settings=settings,
-                    )
-                    # Boot adoption has no request at all: an automatic start (design 2026-10-14, section 5).
-                    with system_marker():
-                        await self._register_and_start(agent, "", resume=True, adopt=True)
-                logger.info("Adopted surviving hybrid session %s", session_id)
-            except Exception:
-                logger.exception("Failed to adopt hybrid tmux session %s", name)
-                if agent is not None:
-                    # The adoption failed: this agent never runs, close its lane.
-                    agent._request_lane_close()
-            except BaseException:
-                # Cancelled (shutdown during the boot adoption): same close, then propagate.
-                if agent is not None:
-                    agent._request_lane_close()
-                raise
-
-    # ------------------------------------------------------------------
-    # Hybrid title application
-    # ------------------------------------------------------------------
-
-    async def handle_hybrid_hook(
-        self, session_id: str, event: str, payload: dict, nonce: str,
-    ) -> HybridHookOutcome:
-        """Route a hybrid hook event file to its live hybrid agent.
-
-        Returns the file-ownership verdict for the hooks watcher:
-        ``UNHANDLED`` for stale events (no live hybrid agent) and event
-        names V1 does not inject (deleted, never retried); ``OWNED`` when
-        the agent registered a pending request keyed on ``nonce`` (the drop
-        file stays on disk until the pending resolves); ``HANDLED`` when
-        the agent declined the registration (e.g. a stale drop re-fed after
-        a restart, already answered in the TUI — deleted).
-        """
-        from twicc.providers.claude_code.agent.hybrid.signals import HybridHookOutcome
-
-        agent = self._agents.get(session_id)
-        if agent is None or not getattr(agent, "is_hybrid", False):
-            return HybridHookOutcome.UNHANDLED
-        if event == "PermissionRequest":
-            registered = await agent.on_permission_request(payload, nonce)
-            return HybridHookOutcome.OWNED if registered else HybridHookOutcome.HANDLED
-        return HybridHookOutcome.UNHANDLED
-
-    async def handle_hybrid_jsonl_signals(
-        self, session_id: str, signals: HybridJsonlSignals,
-    ) -> None:
-        """Apply JSONL-derived state signals to a live hybrid agent.
-
-        Nonempty observations preserve native order and replace boolean replay.
-        Legacy boolean callers retain their previous routing order.
-        """
-        agent = self._agents.get(session_id)
-        if agent is None or not getattr(agent, "is_hybrid", False):
-            return
-        if signals.observations:
-            terminal = agent.observe_jsonl_observations(signals.observations)
-            guard = self._completion_lifecycle_guard(agent)
-            await self._publish_hybrid_observations(agent, guard, terminal)
-            return
-        if signals.user_message:
-            await agent.on_jsonl_user_message()
-        if signals.command_message:
-            await agent.on_jsonl_command_message()
-        if signals.tool_results:
-            await agent.on_jsonl_progress()
-        if signals.local_command_ack:
-            await agent.on_jsonl_local_command_ack()
-        if signals.turn_end:
-            await agent.on_jsonl_turn_end()
-
-    def observe_hybrid_jsonl_signals(self, session_id: str, signals: HybridJsonlSignals) -> None:
-        """Accept committed facts synchronously; only publication may wait."""
-        agent = self._agents.get(session_id)
-        if agent is None or not getattr(agent, "is_hybrid", False) or not signals.observations:
-            return
-        terminal = agent.observe_jsonl_observations(signals.observations)
-        guard = self._completion_lifecycle_guard(agent)
-        # Lifecycle callbacks can await nested death. DEAD drains journal tasks,
-        # so this publication task must remain outside that journal task set.
-        task = agent._spawn(
-            self._publish_hybrid_observations(agent, guard, terminal),
-            name=f"hybrid-observations-{session_id}",
-        )
-        self._hybrid_signal_tasks.add(task)
-        task.add_done_callback(self._hybrid_signal_finished)
-
-    def _hybrid_signal_finished(self, task: asyncio.Task) -> None:
-        self._hybrid_signal_tasks.discard(task)
-        if not task.cancelled() and task.exception() is not None:
-            logger.error("Hybrid observation publication failed", exc_info=task.exception())
-
-    async def _publish_hybrid_observations(
-        self, agent: BaseAgent, guard: tuple[int, CompletionSnapshot],
-        terminal: tuple[CompletionSnapshot, ...],
-    ) -> None:
-        for snapshot in terminal:
-            await agent._completion_end_callback(agent, snapshot)
-        if self._completion_lifecycle_is_current(agent, guard):
-            await agent._notify_state_change()
-
-    # ------------------------------------------------------------------
     # Factory hook (Claude Code agent construction)
     # ------------------------------------------------------------------
 
@@ -1202,39 +988,6 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                 return settings._replace(permission_mode=agent.agent_settings.permission_mode)
             agent._move_suppressed_mode = None
         return settings
-
-    @staticmethod
-    async def _hybrid_trust_clamped(agent: BaseAgent, settings: AgentSettings) -> AgentSettings:
-        """``settings`` with the permission mode a hybrid start would really use.
-
-        The hybrid agent clamps the permission mode of an untrusted project at
-        start, in memory only (trust is never a session field), and the mode is
-        a startup setting there: compared unclamped, every send would restart
-        the CLI to "apply" a mode it clamps again. Trust is read live (it can
-        change mid-run, both ways), and only when the modes differ: the only
-        case where the clamp can change the decision.
-        """
-        if not getattr(agent, "is_hybrid", False) or settings.permission_mode == agent.agent_settings.permission_mode:
-            return settings
-
-        def _clamp() -> str | None:
-            from twicc.core.services.trust import clamp_permission_mode_for_untrusted, project_is_untrusted
-
-            if not project_is_untrusted(agent.project_id, directory=agent.cwd):
-                return settings.permission_mode
-            return clamp_permission_mode_for_untrusted(Provider.CLAUDE_CODE, settings.permission_mode)
-
-        # Off the shared asgiref thread: the trust lookup reads every project row.
-        mode = await asyncio.to_thread(_clamp)
-        return settings if mode == settings.permission_mode else settings._replace(permission_mode=mode)
-
-    @staticmethod
-    def _settings_categories_for(agent: BaseAgent) -> dict | None:
-        """Classification table override for hybrid agents (None = SDK default)."""
-        if getattr(agent, "is_hybrid", False):
-            from twicc.providers.claude_code.constants import HYBRID_AGENT_SETTINGS_CATEGORIES
-            return HYBRID_AGENT_SETTINGS_CATEGORIES
-        return None
 
     @staticmethod
     async def _session_is_hybrid(session_id: str) -> bool:
@@ -1551,12 +1304,11 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             return
         if state == AgentState.DEAD and getattr(agent, '_title_process_token', None):
             agent._title_ready = False
-            if not getattr(agent, 'is_hybrid', False):
-                # Some SDK error paths report DEAD before transport cleanup.
-                # Confirm process shutdown before taking the final boundary.
-                await agent._shutdown_sdk_client()
-                if not self._completion_lifecycle_is_current(agent, guard):
-                    return
+            # Some SDK error paths report DEAD before transport cleanup.
+            # Confirm process shutdown before taking the final boundary.
+            await agent._shutdown_sdk_client()
+            if not self._completion_lifecycle_is_current(agent, guard):
+                return
             from twicc.providers.claude_code.title_publication import get_publications
             worker = get_publications()
             try:
@@ -2007,11 +1759,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         )
 
         requested_settings = self._settings_after_move(agent, requested_settings)
-        applied = await self._hybrid_trust_clamped(agent, requested_settings)
-        changes = provider_helpers.classify_agent_settings_changes(
-            agent.agent_settings, applied,
-            categories=self._settings_categories_for(agent),
-        )
+        changes = provider_helpers.classify_agent_settings_changes(agent.agent_settings, requested_settings)
         if not any(changes.values()):
             return
 
@@ -2032,7 +1780,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                 agent.background_shell_count(),
             )
             if changes[AgentSettingCategory.LIVE] or changes[AgentSettingCategory.IDLE]:
-                await agent.apply_live_settings(applied)
+                await agent.apply_live_settings(requested_settings)
             return
 
         if changes[AgentSettingCategory.STARTUP]:
@@ -2098,7 +1846,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                 changes[AgentSettingCategory.LIVE],
                 changes[AgentSettingCategory.IDLE],
             )
-            await agent.apply_live_settings(applied)
+            await agent.apply_live_settings(requested_settings)
 
 
 def get_claude_code_agent_manager() -> ClaudeCodeAgentManager:

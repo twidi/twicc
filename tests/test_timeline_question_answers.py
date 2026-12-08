@@ -14,10 +14,9 @@ import asyncio
 import contextlib
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
-from claude_agent_sdk import PermissionResultAllow
 
 from twicc.agent.base_agent import BaseAgent
 from twicc.agent.states import PendingRequest
@@ -25,7 +24,6 @@ from twicc.agent.timeline_hooks import ProcessSnapshot, record_process_changes, 
 from twicc.core.enums import Provider
 from twicc.core.models import Project, TimelineEvent, TimelineKind
 from twicc.core.timeline import SCHEMA_VERSION, validate_data
-from twicc.providers.claude_code.agent.hybrid.agent import HybridClaudeAgent
 from twicc.providers.helpers import AgentSettings
 
 
@@ -191,25 +189,6 @@ def test_a_still_pending_question_is_not_drained():
     asyncio.run(run())
     # The final drain consumed the open question: the cancellation adds nothing.
     assert agent.drain_question_answer_records(at=AT) is None
-
-
-def test_a_hybrid_gui_answer_is_recorded_and_a_terminal_reap_is_not():
-    agent = HybridClaudeAgent("s-hybrid", "project", "/tmp", AgentSettings())
-    agent._finalize_gui_answer = AsyncMock()
-    agent._janitor_files = AsyncMock()
-    record = {"request_id": "n-1", "outcome": "answered"}
-
-    async def run():
-        agent._pending_requests["n-1"] = _question("n-1")
-        assert agent.resolve_pending_request("n-1", PermissionResultAllow(), answer_record=record)
-        assert "n-1" not in agent._pending_requests
-        assert agent.drain_question_answer_records(at=AT) == [record]
-        agent._pending_requests["n-2"] = _question("n-2")
-        agent._clear_all_pendings("reap")
-        assert agent.drain_question_answer_records(at=AT) is None
-        await asyncio.sleep(0)
-
-    asyncio.run(run())
 
 
 # ---------------------------------------------------------------------------

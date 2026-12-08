@@ -31,9 +31,8 @@ import os
 import unicodedata
 from pathlib import Path
 from typing import NamedTuple
-from collections.abc import Mapping
 
-from twicc.paths import PROVIDER_HOME_KEYS, ensure_env_loaded
+from twicc.paths import ensure_env_loaded
 
 # Base of the macOS keychain service name; the CLI appends ``-<sha8>`` when the
 # credentials dir is relocated (see :func:`claude_keychain_service`). Production
@@ -251,8 +250,8 @@ def ensure_codex_home() -> None:
 def provider_env_overlay() -> dict[str, str]:
     """The configured raw values, keyed by variable name — nothing else.
 
-    Applied explicitly at every launch point (SDK agents, subprocesses, the
-    hybrid CLI, terminals, tmux, CLI passthroughs) and re-applied after every
+    Applied explicitly at every launch point (SDK agents, subprocesses,
+    terminals, tmux, CLI passthroughs) and re-applied after every
     environment purge: explicit beats implicit for a security invariant.
     Never contains a default value (section 3.4 of the design): passing
     ``CLAUDE_CONFIG_DIR=~/.claude`` explicitly would change the keychain
@@ -267,17 +266,6 @@ def provider_env_overlay() -> dict[str, str]:
     if resolved.codex.raw is not None:
         overlay["CODEX_HOME"] = resolved.codex.raw
     return overlay
-
-
-def provider_home_mismatches(env: Mapping[str, str]) -> list[str]:
-    """Provider home keys whose value in ``env`` differs from this instance's.
-
-    For a process TwiCC did not launch under the current configuration (a
-    hybrid CLI adopted at boot): a key configured here must carry the same
-    value there; a key not configured here must be absent there.
-    """
-    overlay = provider_env_overlay()
-    return [key for key in PROVIDER_HOME_KEYS if env.get(key) != overlay.get(key)]
 
 
 def describe_provider_homes() -> list[str]:

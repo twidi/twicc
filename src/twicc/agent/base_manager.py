@@ -268,7 +268,7 @@ class BaseAgentManager:
         agent = self.get_live_agent(session_id)
         if agent is None:
             return None
-        if agent is not mover and agent.state == AgentState.USER_TURN and not getattr(agent, "is_hybrid", False):
+        if agent is not mover and agent.state == AgentState.USER_TURN:
             self._idle_rehome_stops.setdefault(session_id, asyncio.Event())
             return "idle"
         agent.set_project(project_id, cwd)
@@ -410,7 +410,7 @@ class BaseAgentManager:
         meaningful while the agent is actually working (``ASSISTANT_TURN``) —
         a no-op in any other state. Generic across providers: agent runtimes
         that can't interrupt a turn in place inherit ``BaseAgent``'s ``False``
-        no-op (Codex, hybrid Claude), so the request is silently dropped.
+        no-op (Codex), so the request is silently dropped.
 
         Unlike :meth:`kill_agent` this deliberately does NOT take ``self._lock``:
         the soft interrupt is a fast, non-mutating control request, while a
@@ -809,7 +809,7 @@ class BaseAgentManager:
                         rekey_pending_title(session_id, agent.session_id)
 
                         # Same rationale for pending_session_attributes (hidden, mute-on-user-turn,
-                        # spawned links, system-prompt addendum, hybrid, dockable layout, creating
+                        # spawned links, system-prompt addendum, dockable layout, creating
                         # origin): stashed under the draft id, popped by the watcher under the
                         # canonical id Codex writes into the JSONL. The whole entry moves, so a
                         # field added later cannot silently revert to its default here.

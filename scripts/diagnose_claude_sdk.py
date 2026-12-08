@@ -144,12 +144,10 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "twicc.settings_test")
 import django
 django.setup()
 from twicc.providers.claude_code.agent.agent import build_sdk_flag_settings
-from twicc.providers.claude_code.agent.hybrid.launch import build_hooks_settings
 from twicc.providers.claude_code.constants import FORCED_CLI_SETTINGS
 print(json.dumps({
     "forced": FORCED_CLI_SETTINGS,
     "sdk": json.loads(build_sdk_flag_settings(False)),
-    "hybrid": json.loads(build_hooks_settings("diag", False)),
 }))
 """
 
@@ -163,15 +161,15 @@ def check_o4(report: Report) -> None:
     except (ValueError, IndexError):
         report.add("O4", INCONCLUSIVE, f"the probe printed no JSON (exit {result.returncode}): {result.stderr.strip()[-160:]}")
         return
-    problems = []
-    for label in ("sdk", "hybrid"):
-        for key, value in data["forced"].items():
-            if data[label].get(key) is not value:
-                problems.append(f"{label}: {key}={data[label].get(key)!r}, expected {value!r}")
+    problems = [
+        f"sdk: {key}={data['sdk'].get(key)!r}, expected {value!r}"
+        for key, value in data["forced"].items()
+        if data["sdk"].get(key) is not value
+    ]
     if problems:
         report.add("O4", FAIL, "; ".join(problems))
     else:
-        report.add("O4", PASS, f"{sorted(data['forced'])} reach the SDK and hybrid launch settings")
+        report.add("O4", PASS, f"{sorted(data['forced'])} reach the SDK launch settings")
 
 
 def check_o5(report: Report) -> None:

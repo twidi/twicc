@@ -1,7 +1,6 @@
 """Process events: the stop origin is paired with the stop reason (design section 7; verification 8, 8a, 8d, 8e, 8f, 10)."""
 
 import asyncio
-import inspect
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -114,8 +113,7 @@ def test_agents_built_without_init_still_read_a_reason():
 
 def test_a_deliberate_reason_assigned_from_a_stale_context_captures_that_stale_context():
     # Why no agent task may re-assign a deliberate reason it merely read back: the setter captures the
-    # context it runs in, here the one of the request that STARTED the agent. The hybrid liveness
-    # fallback used to do exactly that.
+    # context it runs in, here the one of the request that STARTED the agent.
     agent = new_agent()
 
     async def scenario():
@@ -131,14 +129,6 @@ def test_a_deliberate_reason_assigned_from_a_stale_context_captures_that_stale_c
 
     asyncio.run(scenario())
     assert agent.stop_origin == A
-
-
-def test_hybrid_liveness_never_reassigns_the_stop_reason():
-    from twicc.providers.claude_code.agent.hybrid.agent import HybridClaudeAgent
-
-    source = inspect.getsource(HybridClaudeAgent)
-    assert "self.kill_reason = self.kill_reason" not in source
-    assert 'if self.kill_reason is None:' in source
 
 
 # --- The hooks (database) -----------------------------------------------------------------------------------
@@ -161,7 +151,6 @@ class FakeAgent(StopOriginMixin):
         self.project_id = project.id
         self.pending_requests = ()
         self.error = None
-        self.is_hybrid = False
         self.process_run = (
             ProcessRun.objects.create(provider="codex", session_id="s1", started_at=now, last_state_change_at=now)
             if with_run else None
@@ -330,34 +319,13 @@ def test_standalone_process_rows_keep_actor_agent_with_null_fields(project):
 
 
 @pytestmark_db
-def test_a_hybrid_switch_kill_is_system_and_the_next_start_takes_the_send_origin(project):
-    first = FakeAgent(project)
-    with origin_scope(UI_ORIGIN):  # the composer's switch request
-        first.kill_reason = "switch-hybrid"
-    die(first)
-    assert columns(rows("process.ended")[0]) == SYSTEM_COLUMNS
-    second = FakeAgent(project, with_run=False)  # a new agent for the same session
-    with origin_scope(B):  # the send of an agent through the CLI
-        record_process_started(second, resume=True)
-    assert columns(rows("process.started")[0]) == ("agent", "cli", "sess-B", None)
-
-
-@pytestmark_db
-def test_an_idle_hybrid_switch_has_no_kill_and_the_start_takes_its_send_origin(project):
-    with origin_scope(A):
-        record_process_started(FakeAgent(project, with_run=False), resume=True)
-    assert [r.kind for r in rows()] == ["process.started"]
-    assert columns(rows()[0]) == ("agent", "mcp_internal", "sess-A", None)
-
-
-@pytestmark_db
 def test_hook_fakes_without_a_stop_origin_still_work(project):
     # SimpleNamespace agents (older tests) have a kill_reason but no stop_origin attribute.
     now = timezone.now()
     run = ProcessRun.objects.create(provider="codex", session_id="s1", started_at=now, last_state_change_at=now)
     agent = SimpleNamespace(
         session_id="s1", project_id=project.id, provider=Provider.CODEX, process_run=run,
-        pending_requests=(), kill_reason="manual", error=None, is_hybrid=False, get_pid=lambda: 1,
+        pending_requests=(), kill_reason="manual", error=None, get_pid=lambda: 1,
         background_work_snapshot=lambda: None, start=AsyncMock(),
         _completion_pending_publications={},
     )

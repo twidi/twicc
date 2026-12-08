@@ -100,7 +100,7 @@ def test_the_pending_settings_restart_uses_the_row(monkeypatch, directory):
     )
     agent = SimpleNamespace(
         session_id="s", project_id="a", cwd="/srv/a",
-        state=AgentState.USER_TURN, is_hybrid=False, agent_settings=AgentSettings(),
+        state=AgentState.USER_TURN, agent_settings=AgentSettings(),
         background_shell_count=lambda: 0,
         note_interrupt_requested=AsyncMock(), interrupt_or_kill=AsyncMock(),
     )

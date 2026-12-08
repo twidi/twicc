@@ -262,7 +262,6 @@ async def test_real_watcher_first_releases_writer_while_control_is_pending(reply
     agent.provider = Provider.CLAUDE_CODE
     agent.state = AgentState.USER_TURN
     agent.project_id = source.pk
-    agent.is_hybrid = False
     stop = AsyncMock()
     monkeypatch.setattr(agent, "interrupt_or_kill", stop)
     monkeypatch.setattr(agent, "note_interrupt_requested", AsyncMock())

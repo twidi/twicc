@@ -33,7 +33,6 @@ from twicc import thread_lanes
 from twicc.agent import base_agent, base_manager
 from twicc.agent.base_manager import BaseAgentManager
 from twicc.agent.states import AgentState
-from twicc.core.enums import Provider
 from twicc.providers import db_writer
 from twicc.providers.helpers import AgentSettings
 from twicc.thread_lanes import (
@@ -273,103 +272,6 @@ async def test_failed_start_cleanup_spawns_no_closed_lane_warning(lane_db, monke
     assert agent.cleanup_lane is lane
     assert agent.cleanup_thread.startswith(AGENT_LANE_PREFIX)
     assert lane.closed
-
-
-# --- Hybrid boot adoption ------------------------------------------------------------------------------------
-
-
-class AdoptedAgent(LaneAgent):
-    """Stands for ``HybridClaudeAgent`` in the boot adoption."""
-
-    provider = Provider.CLAUDE_CODE
-    built: list["AdoptedAgent"] = []
-
-    def __init__(self, *, session_id, project_id, cwd, agent_settings):
-        super().__init__(session_id)
-        AdoptedAgent.built.append(self)
-
-
-@pytest.fixture
-def hybrid_rows(transactional_db):
-    """Two hybrid sessions with a project directory (read by the adoption on an ``asyncio.to_thread`` worker)."""
-    from twicc.core.models import Project, Session
-
-    project = Project.objects.create(id="-lane-adopt", directory="/tmp/lane-adopt")
-    ids = ["adopt-1-aaaa", "adopt-2-bbbb"]
-    for session_id in ids:
-        Session.objects.create(
-            id=session_id, file_path=f"{session_id}.jsonl", project=project,
-            provider=Provider.CLAUDE_CODE.value, hybrid=True,
-        )
-    AdoptedAgent.built = []
-    yield ids
-    AdoptedAgent.built = []
-
-
-def _adoption_manager(monkeypatch, session_ids, *, pane_status, register):
-    from twicc.providers.claude_code.agent.hybrid import tmux as hybrid_tmux
-    from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
-
-    monkeypatch.setattr(
-        hybrid_tmux, "list_hybrid_sessions",
-        lambda: [hybrid_tmux.HYBRID_SESSION_PREFIX + session_id for session_id in session_ids],
-    )
-    monkeypatch.setattr(hybrid_tmux, "pane_status", pane_status)
-    monkeypatch.setattr("twicc.providers.claude_code.agent.hybrid.agent.HybridClaudeAgent", AdoptedAgent)
-    manager = ClaudeCodeAgentManager()
-    manager._register_and_start = register
-    return manager
-
-
-async def test_failed_adoption_closes_the_lane(lane_db, hybrid_rows, monkeypatch):
-    async def register(agent, text, *, resume, adopt):
-        raise RuntimeError("attach failed")
-
-    manager = _adoption_manager(
-        monkeypatch, hybrid_rows[:1], pane_status=lambda session_id: (123, False), register=register,
-    )
-    await manager.adopt_running_hybrid_sessions()
-
-    [agent] = AdoptedAgent.built
-    assert agent._thread_lane.closed
-
-
-async def test_cancelled_adoption_closes_the_lane_and_propagates(lane_db, hybrid_rows, monkeypatch):
-    async def register(agent, text, *, resume, adopt):
-        raise asyncio.CancelledError
-
-    manager = _adoption_manager(
-        monkeypatch, hybrid_rows[:1], pane_status=lambda session_id: (123, False), register=register,
-    )
-    with pytest.raises(asyncio.CancelledError):
-        await manager.adopt_running_hybrid_sessions()
-
-    [agent] = AdoptedAgent.built
-    assert agent._thread_lane.closed
-
-
-async def test_failed_adoption_step_before_the_agent_exists_leaves_the_previous_agent_lane_open(
-    lane_db, hybrid_rows, monkeypatch,
-):
-    first, second = hybrid_rows
-
-    def pane_status(session_id):
-        if session_id == second:
-            raise RuntimeError("tmux status failed")
-        return 123, False
-
-    async def register(agent, text, *, resume, adopt):
-        manager._agents[agent.session_id] = agent
-
-    manager = _adoption_manager(monkeypatch, hybrid_rows, pane_status=pane_status, register=register)
-    await manager.adopt_running_hybrid_sessions()
-
-    # The second iteration failed before its agent existed: the first agent is live.
-    [agent] = AdoptedAgent.built
-    assert agent.session_id == first
-    assert not agent._thread_lane.closed
-    agent._request_lane_close()
-    assert agent._thread_lane.closed
 
 
 # --- Codex construction failure ------------------------------------------------------------------------------
@@ -781,8 +683,8 @@ async def test_claude_kill_and_error_deaths_spawn_nothing_on_the_closed_lane(lan
 
 # Every module of the agent code: ``agent/`` and each provider's ``agent/``, recursively.
 _SCANNED_PATTERNS = ("agent/**/*.py", "providers/*/agent/**/*.py")
-# Process-wide (c) sites, not agent tasks: the hooks watcher's tasks inherit its root's lane.
-_EXEMPT_FILES = frozenset({"providers/claude_code/agent/hybrid/hooks_watcher.py"})
+# Process-wide (c) sites, not agent tasks: none today.
+_EXEMPT_FILES: frozenset[str] = frozenset()
 _TASK_CALLS = frozenset({"create_task", "ensure_future", "run_coroutine_threadsafe", "Task"})
 _LANE_CALLS = frozenset({"thread_lane_task", "run_in_thread_lane"})
 # The (b) sites of wiring A: a race or helper task awaited inside one call. It
@@ -841,8 +743,6 @@ async def test_every_agent_task_goes_through_spawn():
     root = Path(twicc.__file__).parent
     modules = _scanned_modules(root)
     assert "providers/codex/agent/agent.py" in modules
-    assert "providers/claude_code/agent/hybrid/agent.py" in modules
-    assert _EXEMPT_FILES <= set(modules)
     offenders = []
     counts: dict[tuple[str, str], int] = {}
     lane_routed = []

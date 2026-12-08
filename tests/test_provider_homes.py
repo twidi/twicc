@@ -202,16 +202,6 @@ class TestEnsureCodexHome:
         assert not (homes / ".codex").exists()
 
 
-class TestMismatches:
-    def test_mismatches(self, homes, monkeypatch):
-        monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/x")
-        assert provider_homes.provider_home_mismatches({"CLAUDE_CONFIG_DIR": "/x"}) == []
-        assert provider_homes.provider_home_mismatches({}) == ["CLAUDE_CONFIG_DIR"]
-        assert provider_homes.provider_home_mismatches(
-            {"CLAUDE_CONFIG_DIR": "/x", "CODEX_HOME": "/other"}
-        ) == ["CODEX_HOME"]
-
-
 class TestSettingsTestIsolation:
     """``settings_test`` must keep every read away from the developer's real homes."""
 

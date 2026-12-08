@@ -444,63 +444,6 @@ def test_token_default_wait_returns_A_after_later_user_input(answer_fixture, mon
         assert payload["reply"]["text"] == expected
 
 
-def test_hybrid_initial_paste_waits_for_native_ingress_and_durable_receipt(bridge, monkeypatch, tmp_path):
-    from unittest.mock import AsyncMock, Mock
-    from twicc.core.models import Session
-    from twicc.core.services import trust
-    from twicc.providers.claude_code.agent.hybrid import agent as module
-    from twicc.providers.claude_code import sessions_watcher
-    from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
-    from twicc.providers.live_sync import CompletionObservation
-    _manager_unused, original = bridge
-    manager = ClaudeCodeAgentManager()
-    agent = module.HybridClaudeAgent(original.session_id, original.project_id, "/tmp", original.agent_settings)
-    agent.process_run = original.process_run
-    Session.objects.filter(pk=agent.session_id).update(provider="claude_code")
-    agent._notify_state_change = AsyncMock()
-    agent._materialize_attachments = AsyncMock(return_value="prompt")
-    agent._read_system_prompt_addendum = Mock(return_value=None)
-    agent._resolve_temp_title = AsyncMock(return_value="test")
-    agent._resolve_and_create_work_dirs = AsyncMock(return_value=[])
-    agent._start_liveness_monitor = lambda: None
-    monkeypatch.setattr(sessions_watcher, "get_watcher", lambda: Mock())
-    monkeypatch.setattr(trust, "project_is_untrusted", lambda _, directory=None: False)
-    monkeypatch.setattr(module, "write_addendum_file", lambda *args: tmp_path / "addendum")
-    monkeypatch.setattr(module, "get_session_hybrid_dir", lambda _: tmp_path)
-    monkeypatch.setattr(module.hybrid_tmux, "session_exists", lambda _: False)
-    monkeypatch.setattr(module.hybrid_tmux, "create_session", lambda *args: None)
-    monkeypatch.setattr(module.hybrid_tmux, "pane_status", lambda _: (123, False))
-    monkeypatch.setattr(module.hybrid_tmux, "paste_text", lambda *args: None)
-    async def scenario():
-        ready, paste = asyncio.Event(), asyncio.Event()
-        async def composer():
-            ready.set()
-            await paste.wait()
-            return True
-        agent._wait_until_composer_ready = composer
-        manager._agents[agent.session_id] = agent
-        manager._bind_completion_callbacks(agent)
-        token = str(uuid4())
-        await agent.start("prompt", AsyncMock(), completion_token=token, completion_cursor=23)
-        await asyncio.wait_for(ready.wait(), 2)
-        receipt = asyncio.create_task(manager.wait_for_completion_input(token))
-        await asyncio.sleep(0)
-        assert not receipt.done()
-        assert not await asyncio.to_thread(LogicalTurnInput.objects.filter(pk=token).exists)
-        paste.set()
-        await agent._first_paste_task
-        assert not receipt.done()
-        agent.observe_jsonl_observations((CompletionObservation("user_message", "claude_uuid", "native-user"),))
-        committed = await asyncio.wait_for(receipt, 2)
-        assert committed.admission_cursor == 23
-        while agent._completion_persist_task is not None:
-            await asyncio.sleep(0)
-        row = await asyncio.to_thread(LogicalTurnInput.objects.get, pk=token)
-        assert row.status == "accepted" and row.admission_cursor == 23
-        agent._cancel_completion_timer()
-    asyncio.run(scenario())
-
-
 @pytest.mark.django_db
 def test_create_command_automatically_waits_on_accepted_input_token(monkeypatch, tmp_path):
     from typer.testing import CliRunner

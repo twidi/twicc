@@ -42,7 +42,7 @@ FINAL_STOP_REASONS = frozenset({"end_turn", "max_tokens", "stop_sequence", "refu
 CONTINUING_STOP_REASONS = frozenset({"tool_use", "pause_turn"})
 
 # Settings every TwiCC-launched Claude Code process gets through its flag-settings layer, whatever the
-# user's own settings.json says (the SDK agent and the hybrid CLI share this table).
+# user's own settings.json says.
 #
 # ``idleCompaction`` — the CLI compacts a conversation of 200K+ tokens left idle for about 54 minutes
 # (announced in 2.1.299), ahead of its one-hour prompt-cache expiry. A compaction nobody asked for must
@@ -52,8 +52,7 @@ FORCED_CLI_SETTINGS: dict[str, bool] = {
     "idleCompaction": False,
 }
 
-# Environment every TwiCC-launched Claude Code process gets, SDK agent and hybrid CLI alike: what a
-# TwiCC feature depends on, whatever the launch path.
+# Environment every TwiCC-launched Claude Code process gets: what a TwiCC feature depends on.
 #
 # ``CLAUDE_CODE_ENABLE_TODO_TOOLS`` — Claude Code 2.1.233 retired the todo/task tools (TodoWrite,
 # Task*) on Opus 4.8, Sonnet 5, Fable 5 and every newer model. They are the only source feeding
@@ -150,26 +149,6 @@ AGENT_SETTINGS_CATEGORIES: dict[AgentSettingCategory, list[str]] = {
         "thinking_enabled",
         "claude_in_chrome",
         "fast_mode",
-        "question_widget",
-    ],
-}
-
-
-# Hybrid CLI mode classification. Differs from the SDK's: the TUI has no
-# reliable way to set permission_mode externally (Shift+Tab cycling is
-# stateful), so it becomes STARTUP. Model, effort and fast mode are IDLE
-# via pasted commands — /model <name>, /effort <level> and /fast on|off
-# all apply instantly in their ARGUMENT form (verified on 2.1.172,
-# 2026-06-11). The bare forms open interactive dialogs and must never be
-# pasted. thinking COULD become live later via the Tab toggle — kept
-# STARTUP in V1 (design doc §2.5/§5.3).
-HYBRID_AGENT_SETTINGS_CATEGORIES: dict[AgentSettingCategory, list[str]] = {
-    AgentSettingCategory.LIVE: [],
-    AgentSettingCategory.IDLE: ["selected_model", "context_max", "effort", "fast_mode"],
-    AgentSettingCategory.STARTUP: [
-        "permission_mode",
-        "thinking_enabled",
-        "claude_in_chrome",
         "question_widget",
     ],
 }

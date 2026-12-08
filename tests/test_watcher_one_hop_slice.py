@@ -256,7 +256,14 @@ def test_a_new_session_keeps_its_creation_path(provider_home, monkeypatch):
 def test_the_committed_hook_costs_a_loop_callback_only_when_a_provider_has_one(known_session, hooked):
     from twicc.providers.sessions_watcher import BaseSessionsWatcher
 
-    if not hooked:
+    if hooked:
+        # No provider overrides the hook any more: a subclass stands for one.
+        class HookedWatcher(ClaudeCodeSessionsWatcher):
+            def _after_live_slice_committed(self, session, result):
+                return None
+
+        known_session.watcher = HookedWatcher()
+    else:
         class PlainWatcher(ClaudeCodeSessionsWatcher):
             _after_live_slice_committed = BaseSessionsWatcher._after_live_slice_committed
 

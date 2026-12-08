@@ -166,7 +166,6 @@ def _claude_agent_for_settings(settings):
     agent.agent_settings = settings
     agent.background_shell_count = lambda: 0
     agent.process_run = None
-    agent.is_hybrid = False
     agent.project_id = "-p"
     agent.cwd = "/tmp"
     return agent, parent

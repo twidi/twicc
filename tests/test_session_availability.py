@@ -340,7 +340,7 @@ def _idle_claude_manager(session_id, agent_settings):
     manager = ClaudeCodeAgentManager()
     agent = SimpleNamespace(
         session_id=session_id, project_id=PROJECT_ID, cwd="/tmp", state=AgentState.USER_TURN,
-        agent_settings=agent_settings, background_shell_count=lambda: 0, is_hybrid=False,
+        agent_settings=agent_settings, background_shell_count=lambda: 0,
         note_interrupt_requested=AsyncMock(), interrupt_or_kill=AsyncMock(), apply_live_settings=AsyncMock(),
         send=AsyncMock(),
     )
@@ -553,27 +553,6 @@ def test_a_creation_reports_its_start_failure(sessions):
     assert "report_start_failure" not in manager._start_agent.await_args.kwargs
     default = inspect.signature(BaseAgentManager._start_agent).parameters["report_start_failure"].default
     assert default is True
-
-
-def test_the_hybrid_terminal_is_refused(sessions, settings, monkeypatch):
-    from twicc.terminal import terminal_application
-
-    settings.TWICC_PASSWORD_HASH = ""
-    monkeypatch.setattr("twicc.terminal.scope_remote_access_blocked", lambda scope: False)
-    scope = {"type": "websocket", "url_route": {"kwargs": {}}, "query_string": b"name=h:blocked"}
-    sent = []
-
-    async def receive():
-        return {"type": "websocket.connect"}
-
-    async def send(message):
-        sent.append(message)
-
-    asyncio.run(terminal_application(scope, receive, send))
-
-    assert [m["type"] for m in sent] == ["websocket.accept", "websocket.send", "websocket.send", "websocket.close"]
-    assert REASON in sent[1]["text"]
-    assert orjson.loads(sent[2]["text"]) == {"type": "pty_exited"}
 
 
 def test_a_cron_restart_does_not_resume_the_session(sessions, monkeypatch):

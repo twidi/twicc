@@ -568,9 +568,9 @@ async def _execute(op, edit, reapply, after_turn, reconciliation_only):
     actual = await require_move_target(target.session_id, target.source_id, target.destination_id)
     if actual != target:
         raise MoveError("move_changed")
-    if agent is not gate._live_agent(target.session_id) or (agent and (
-        getattr(agent, "is_hybrid", False) or getattr(agent, "provider", target.provider) != target.provider
-    )):
+    if agent is not gate._live_agent(target.session_id) or (
+        agent and getattr(agent, "provider", target.provider) != target.provider
+    ):
         raise MoveError("move_changed")
 
     _check_runtime(target.provider)

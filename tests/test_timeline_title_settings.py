@@ -155,14 +155,6 @@ def test_set_mode_suggestion_records_a_user_settings_change_once(project):
     assert row.actor == "user" and row.reason == "set_mode"
 
 
-def test_hybrid_switch_resets_claude_in_chrome_as_system(project):
-    make(project, claude_in_chrome=True)
-    persist_session_settings("s1", {"claude_in_chrome": False}, actor="system", reason="switch-hybrid")
-    row = TimelineEvent.objects.get(session_id="s1")
-    assert row.data == {"changes": {"claude_in_chrome": [True, False]}}
-    assert row.actor == "system" and row.reason == "switch-hybrid"
-
-
 def test_automatic_title_check_records_source_auto(env, session):  # noqa: F811
     """Uses the ``env`` / ``session`` fixtures of ``tests/test_title_automation.py``."""
     from asgiref.sync import async_to_sync
@@ -240,24 +232,6 @@ def test_settings_write_survives_a_failing_timeline_lookup(project, monkeypatch)
     persist_session_settings("s1", {"permission_mode": "acceptEdits"})
     assert Session.objects.get(id="s1").permission_mode == "acceptEdits"
     assert kinds("s1") == []
-
-
-def test_the_hybrid_agent_records_its_chrome_withholding_as_system(project):
-    from types import SimpleNamespace
-    from typing import NamedTuple
-
-    from twicc.providers.claude_code.agent.hybrid.agent import HybridClaudeAgent
-
-    class Settings(NamedTuple):
-        claude_in_chrome: bool
-
-    make(project, claude_in_chrome=True, hidden=True)  # hidden: no broadcast
-    agent = SimpleNamespace(session_id="s1", agent_settings=Settings(True))
-    run_with_direct_writes(lambda: HybridClaudeAgent._withhold_chrome(agent))
-    row = TimelineEvent.objects.get(session_id="s1", kind="settings.changed")
-    assert row.data == {"changes": {"claude_in_chrome": [True, False]}}
-    assert row.actor == "system" and row.reason == "switch-hybrid" and row.project_id == project.id
-    assert agent.agent_settings.claude_in_chrome is False
 
 
 def test_an_automatic_or_agent_title_of_an_unknown_session_is_not_recorded(project):

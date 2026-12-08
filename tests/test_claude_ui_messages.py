@@ -1,21 +1,17 @@
 """Claude UI metadata preserves source text and explicit message provenance."""
 
 import asyncio
-import subprocess
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from twicc.agent.exceptions import SendDeliveryError
 from twicc.agent.states import AgentState
 from twicc.core.enums import Provider
 from twicc.core.ui_messages import ui_message, ui_message_text
 from twicc.providers.claude_code import bin as claude_bin
 from twicc.providers.claude_code import commands
 from twicc.providers.claude_code.agent.agent import ClaudeCodeAgent
-from twicc.providers.claude_code.agent.hybrid import tmux
-from twicc.providers.claude_code.agent.hybrid.agent import HybridClaudeAgent
 from twicc.providers.claude_code.compute import get_compute
 from twicc.providers.claude_code.helpers import ClaudeCodeHelpers
 from twicc.providers.claude_code.title_control import canonicalize_claude_title
@@ -156,45 +152,7 @@ def test_command_description_defaults_remain_english(tmp_path, kind, fallback):
     assert generated.description == external.description == fallback
 
 
-def test_hybrid_attachment_errors_keep_codes_and_context(monkeypatch, tmp_path):
-    content = SimpleNamespace(user_text="/help", manifest=SimpleNamespace(entries=[SimpleNamespace(mode="inline")]))
-    with pytest.raises(SendDeliveryError) as caught:
-        HybridClaudeAgent._refuse_command_with_content(content)
-    assert str(caught.value) == "Attachments cannot be sent with a command"
-    assert caught.value.code == "attachments_with_command"
-    assert caught.value.ui_message == ui_message("backend.claude.attachments_with_command")
-
-    directory = tmp_path / "has whitespace"
-    monkeypatch.setattr("twicc.providers.claude_code.agent.hybrid.agent.get_session_hybrid_dir", lambda session_id: directory)
-    with pytest.raises(SendDeliveryError) as caught:
-        asyncio.run(HybridClaudeAgent._check_reference_dir(SimpleNamespace(session_id="s"), content))
-    assert str(directory) in str(caught.value)
-    assert caught.value.ui_message == ui_message("backend.claude.attachment_path_whitespace", {"path": str(directory)})
-
-
-@pytest.mark.parametrize("failure", ["load", "paste"])
-def test_tmux_errors_keep_raw_diagnostic_and_existing_exception(monkeypatch, failure):
-    calls = []
-    def run(args, **kwargs):
-        calls.append(args[0])
-        failed = args[0] == f"{failure}-buffer"
-        return subprocess.CompletedProcess(args, int(failed), b"", b"raw tmux detail\n")
-    monkeypatch.setattr(tmux, "_run", run)
-    with pytest.raises(RuntimeError) as caught:
-        tmux.paste_text("s", "user content")
-    assert str(caught.value) == f"tmux {failure}-buffer failed: raw tmux detail\n"
-    assert caught.value.args[0].ui_message == ui_message(
-        f"backend.claude.tmux_{failure}_failed", {"diagnostic": "raw tmux detail\n"},
-    )
-    assert "send-keys" not in calls
-
-
-def test_missing_tmux_and_binary_keep_context(monkeypatch, tmp_path):
-    monkeypatch.setattr(tmux, "get_tmux_path", lambda: None)
-    with pytest.raises(RuntimeError) as caught:
-        tmux._tmux_base()
-    assert caught.value.args[0].ui_message == ui_message("backend.claude.hybrid_tmux_required")
-
+def test_missing_binary_keeps_context(monkeypatch, tmp_path):
     monkeypatch.setattr(claude_bin, "_BIN_PATH", None)
     monkeypatch.setattr(claude_bin, "files", lambda name: tmp_path)
     with pytest.raises(FileNotFoundError) as caught:
@@ -343,14 +301,10 @@ def mismatched_native_content():
     return AttachmentContent((), AttachmentManifest("session", None, (entry,)), "Hello")
 
 
-@pytest.mark.parametrize("transport", ["sdk", "hybrid"])
-def test_native_manifest_mismatch_keeps_value_error_and_source_metadata(agent, mismatched_native_content, transport):
+def test_native_manifest_mismatch_keeps_value_error_and_source_metadata(agent, mismatched_native_content):
     async def scenario():
         with pytest.raises(ValueError) as caught:
-            if transport == "sdk":
-                await agent._build_query_prompt("Hello", None, None, content=mismatched_native_content)
-            else:
-                await HybridClaudeAgent._materialize_content(SimpleNamespace(), mismatched_native_content)
+            await agent._build_query_prompt("Hello", None, None, content=mismatched_native_content)
         assert type(caught.value) is ValueError
         assert str(caught.value) == "The native parts do not match the inline manifest entries"
         assert caught.value.args[0].ui_message == {
@@ -370,18 +324,6 @@ def test_native_manifest_mismatch_reaches_sdk_process_error(agent, mismatched_na
 
     assert asyncio.run(agent.send("Hello", content=mismatched_native_content)) is False
     assert agent.get_info().error == "Failed to send message: The native parts do not match the inline manifest entries"
-    assert agent.get_info().error_ui_message == {
-        "key": "backend.claude.native_manifest_mismatch", "params": {},
-    }
-
-
-def test_native_manifest_mismatch_reaches_hybrid_first_paste_error(monkeypatch, mismatched_native_content):
-    agent = HybridClaudeAgent("session", "project", "/tmp", AgentSettings())
-    agent._transition_to_dead = AsyncMock()
-    monkeypatch.setattr(tmux, "kill_session", lambda session_id: None)
-
-    asyncio.run(agent._first_paste("Hello", None, None, mismatched_native_content))
-    assert agent.get_info().error == "First paste failed: The native parts do not match the inline manifest entries"
     assert agent.get_info().error_ui_message == {
         "key": "backend.claude.native_manifest_mismatch", "params": {},
     }

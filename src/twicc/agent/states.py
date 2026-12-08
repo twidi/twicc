@@ -132,16 +132,11 @@ class AgentInfo(NamedTuple):
     pending_requests: tuple[PendingRequest, ...] = ()
     active_tools: tuple[dict, ...] = ()
     last_started_tool_id: str | None = None
-    # Provider/mode-specific live process state, broadcast verbatim to the
-    # front (both live and in the initial active_processes snapshot). Absent
-    # for normal sessions; hybrid Claude sessions carry
-    # ``{"mode": "hybrid", "terminal_blocked": bool}``.
-    extra: dict | None = None
     # True while a stop (``kill_agent``) is in flight but the process hasn't
     # died yet. Carried verbatim to the front (live ``process_state`` + the
     # initial ``active_processes`` snapshot) so the "stopping" spinner survives
     # a WS reconnect or page refresh. In-memory only — a backend restart kills
-    # or re-adopts the agent, so there is nothing to persist.
+    # the agent, so there is nothing to persist.
     stopping: bool = False
     # Status-line override the front must show *instead of* a bare "thinking",
     # or None when the agent's own live activity speaks for itself. Set only
@@ -219,8 +214,6 @@ def serialize_agent_info(info: AgentInfo) -> dict:
         data["active_tools"] = list(info.active_tools)
     if info.last_started_tool_id is not None:
         data["last_started_tool_id"] = info.last_started_tool_id
-    if info.extra:
-        data["extra"] = info.extra
     if info.stopping:
         data["stopping"] = True
     if info.label:

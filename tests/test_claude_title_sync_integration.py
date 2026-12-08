@@ -459,45 +459,6 @@ def test_launch_before_inactive_reservation_uses_active_control_route(setup, mon
     run_with_writer(scenario)
 
 
-def test_hybrid_batch_manual_old_title_survives_death_and_full_recompute(setup, monkeypatch):
-    import queue
-    from twicc.providers.compute_base import BaseSessionCompute
-    from twicc.providers.compute_executor import run_compute_sync
-    row, path, watcher = setup
-    append(path, title('B'))
-    monkeypatch.setattr(titles, 'rename_session_in_jsonl', lambda *args: pytest.fail('hybrid file fallback'))
-    async def scenario():
-        manager = ClaudeCodeAgentManager()
-        worker = manager._ensure_title_publications()
-        current = agent()
-        current.is_hybrid = True
-        current.on_title_evidence = lambda records: None
-        pasted = []
-        async def paste(value, *, token, before_paste):
-            assert await before_paste()
-            pasted.append('/rename ' + value)
-            append(path, *rename(value, 'own'), *rename('B', 'manual'))
-        current.rename = paste
-        try:
-            await manager._attach_title_process(current)
-            await accept_explicit_title(row.id, 'D')
-            await manager._title_process_ready(current)
-            assert await worker.flush_publications(row.id, timeout=3)
-            assert (await stored_session(row.id)).title == 'B'
-            assert worker.coordinator.current_decision(row.id) is None
-            await worker.finish_process(row.id, 'p')
-            results = queue.Queue()
-            await run_compute_sync(get_compute().compute_session_metadata, row.id, results, run_id=0)
-            message = next(orjson.loads(raw) for raw in list(results.queue)
-                if orjson.loads(raw)['type'] == 'session_complete')
-            await manager._title_lane(lambda: BaseSessionCompute.apply_session_complete(message))
-            assert (await stored_session(row.id)).title == 'B'
-            assert pasted == ['/rename D']
-        finally:
-            await close(worker, watcher)
-    run_with_writer(scenario)
-
-
 def test_restart_does_not_reconstruct_old_protection_or_publish_old_database_title(setup, monkeypatch):
     row, path, watcher = setup
     append(path, title('B'))
@@ -619,36 +580,6 @@ def test_sdk_total_budget_and_request_limit_use_controlled_clock(setup, monkeypa
         finally:
             await close(worker, watcher)
     run_with_writer(scenario)
-
-
-@pytest.mark.parametrize('composer_ready', [False, True])
-def test_hybrid_composer_and_confirmation_budgets_never_repaste(monkeypatch, composer_ready):
-    from twicc.providers.claude_code.agent.hybrid import agent as hybrid
-    from twicc.providers.claude_code.title_control import TitleControlError
-    from twicc.providers.helpers import AgentSettings
-    current = hybrid.HybridClaudeAgent('s', 'integration', '/tmp', AgentSettings())
-    current.state = AgentState.USER_TURN
-    clock, checked, waits = [0.0], [], []
-    monkeypatch.setattr(hybrid, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
-    async def paste(command, **kwargs):
-        checked.append(command)
-        clock[0] += 300
-        return composer_ready
-    async def confirmation(future, *, timeout):
-        waits.append(timeout)
-        raise TimeoutError('controlled confirmation deadline')
-    monkeypatch.setattr(current, '_checked_paste', paste)
-    original_asyncio = hybrid.asyncio
-    class AsyncioProxy:
-        wait_for = staticmethod(confirmation)
-        def __getattr__(self, name):
-            return getattr(original_asyncio, name)
-    monkeypatch.setattr(hybrid, 'asyncio', AsyncioProxy())
-    with pytest.raises(TimeoutError if composer_ready else TitleControlError):
-        asyncio.run(current.rename('D', token='decision'))
-    assert current.AUTO_PASTE_RETRY_TIMEOUT == 300.0
-    assert checked == ['/rename D']
-    assert waits == ([10.0] if composer_ready else [])
 
 
 @pytest.mark.parametrize('replacement', ['epoch', 'incarnation'])

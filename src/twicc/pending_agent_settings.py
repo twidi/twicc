@@ -37,16 +37,3 @@ def pop_pending_agent_settings(session_id: str) -> AgentSettings | None:
     """Get and remove the pending agent settings for a session, or ``None`` if none pending."""
     return _pending.pop(session_id, None)
 
-
-def replace_pending_agent_settings(session_id: str, **fields) -> bool:
-    """Change fields of the pending bundle of a session not created yet; ``False`` when none is pending.
-
-    A launch that has to change a setting before the row exists (the hybrid
-    agent dropping Chrome) must change it here too: the watcher creates the
-    row from this bundle, not from the agent.
-    """
-    current = _pending.get(session_id)
-    if current is None:
-        return False
-    _pending[session_id] = current._replace(**fields)
-    return True

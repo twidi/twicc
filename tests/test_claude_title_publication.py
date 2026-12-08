@@ -154,42 +154,6 @@ async def test_shutdown_is_bounded_during_provider_io():
 
 
 @pytest.mark.asyncio
-async def test_hybrid_outcome_keeps_successor_blocked_until_confirmed_process_death(monkeypatch):
-    from tests.test_hybrid_title_confirmation import evidence, make_agent
-
-    h = Harness(hybrid=True)
-    agent, pasted, sent = make_agent(monkeypatch)
-    h.process = h.process._replace(agent=agent)
-    first = h.decision("title")
-    h.worker.request_publication(first)
-    await pasted.wait()
-    records = (evidence("rename_command", "title", message="command", line=2),
-               evidence("command_success", "title", line=3),
-               evidence("rename_command", "old", message="manual", line=4),
-               evidence("command_success", "old", parent="manual", line=5))
-    with h.coordinator.staged_state() as stage:
-        result = h.coordinator.observe(records)
-        stage.commit()
-    assert [record.title for record in result.apply] == ["title", "old"]
-    agent.on_title_evidence(records)
-    assert await h.worker.flush_publications("session", timeout=1)
-    successor = h.decision("successor")
-    h.worker.request_publication(successor)
-    assert await h.worker.flush_publications("session", timeout=1)
-    assert sent == ["/rename title"]
-    assert h.coordinator.current_decision("session") == successor
-    with h.coordinator.staged_state() as stage:
-        result = h.coordinator.observe((evidence("title", "title", line=6),))
-        stage.commit()
-    assert result.apply == ()
-    h.process = None
-    await h.worker.finish_process("session", "process")
-    assert await h.worker.flush_publications("session", timeout=1)
-    assert h.finished == ["process"]
-    await h.worker.close_publications()
-
-
-@pytest.mark.asyncio
 async def test_rechecks_current_manager_process_after_dispatch_preparation():
     h = Harness()
     original = h.worker.hooks.prepare_dispatch
@@ -339,30 +303,6 @@ async def test_module_wrappers_use_one_configured_worker(monkeypatch):
     await title_publication.finish_process("session", "process")
     await title_publication.close_publications()
     assert h.finished == ["process"]
-
-
-@pytest.mark.asyncio
-async def test_hybrid_successor_after_committed_preparation_does_not_inherit_unsent_hazard(monkeypatch):
-    from tests.test_hybrid_title_confirmation import make_agent
-
-    h = Harness(hybrid=True)
-    agent, pasted, sent = make_agent(monkeypatch)
-    agent.TITLE_CONFIRMATION_TIMEOUT = 0
-    h.process = h.process._replace(agent=agent)
-    original = h.worker.hooks.prepare_dispatch
-
-    async def prepare(decision, process):
-        accepted = await original(decision, process)
-        if decision.title == "obsolete":
-            h.worker.request_publication(h.decision("successor"))
-        return accepted
-
-    h.worker.hooks = h.worker.hooks._replace(prepare_dispatch=prepare)
-    h.worker.request_publication(h.decision("obsolete"))
-    assert await h.worker.flush_publications("session", timeout=1)
-    assert sent == ["/rename successor"]
-    assert h.coordinator.current_decision("session").title == "successor"
-    await h.worker.close_publications()
 
 
 @pytest.mark.asyncio

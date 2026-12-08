@@ -819,10 +819,9 @@ class Lock:
 
 
 class FakeAgent:
-    def __init__(self, events, *, state=AgentState.USER_TURN, hybrid=False, send_error=None):
+    def __init__(self, events, *, state=AgentState.USER_TURN, send_error=None):
         self.events = events
         self.state = state
-        self.is_hybrid = hybrid
         self.send_error = send_error
         self.agent_settings = AgentSettings()
         self.process_run = None
@@ -879,7 +878,7 @@ def _startup_change(manager, refs=REFS):
 
 def _start_replacing_with(manager, new_agent, events):
     async def start(session_id, *args, **kwargs):
-        events.append(("start", kwargs.get("on_delivered") is not None))
+        events.append("start")
         manager._start_kwargs = kwargs
         if new_agent is None:
             manager._agents.pop(session_id, None)
@@ -914,25 +913,6 @@ def test_startup_change_releases_only_once_a_live_sdk_agent_took_the_parked_send
     assert manager._start_kwargs["content"] == _content()
     if expected:
         assert events.index("manager_unlock") < events.index("release")
-
-
-def test_startup_change_to_a_hybrid_agent_defers_the_release_to_the_first_paste(parked, monkeypatch):
-    manager, events = parked.manager, parked.events
-    manager._agents[SESSION_ID] = FakeAgent(events)
-    monkeypatch.setattr(manager, "_session_has_crons", AsyncMock(return_value=False))
-    monkeypatch.setattr(manager, "_broadcast_agent_state", AsyncMock())
-    hybrid_agent = FakeAgent(events, state=AgentState.STARTING, hybrid=True)
-    monkeypatch.setattr(manager, "_start_agent", _start_replacing_with(manager, hybrid_agent, events))
-
-    async def scenario():
-        await _startup_change(manager)
-        await _drain()
-        assert parked.released == []
-        manager._start_kwargs["on_delivered"]()  # the successful first paste
-        await _drain()
-
-    asyncio.run(scenario())
-    assert parked.released == [REFS]
 
 
 def _park_for_crons(parked, monkeypatch, refs=REFS):
@@ -1014,10 +994,10 @@ def _pending_settings(monkeypatch, manager):
 
 
 @pytest.mark.parametrize(
-    "new_state,hybrid,expected",
-    [("live", False, [REFS]), ("absent", False, []), ("dead", False, []), ("live", True, [])],
+    "new_state,expected",
+    [("live", [REFS]), ("absent", []), ("dead", [])],
 )
-def test_pending_settings_restart_releases_after_a_live_sdk_start(parked, monkeypatch, new_state, hybrid, expected):
+def test_pending_settings_restart_releases_after_a_live_sdk_start(parked, monkeypatch, new_state, expected):
     manager, events = parked.manager, parked.events
     old = FakeAgent(events)
     manager._agents[SESSION_ID] = old
@@ -1027,7 +1007,7 @@ def test_pending_settings_restart_releases_after_a_live_sdk_start(parked, monkey
     }
     _pending_settings(monkeypatch, manager)
     new_agent = None if new_state == "absent" else FakeAgent(
-        events, state=AgentState.DEAD if new_state == "dead" else AgentState.STARTING, hybrid=hybrid,
+        events, state=AgentState.DEAD if new_state == "dead" else AgentState.STARTING,
     )
     monkeypatch.setattr(manager, "_start_agent", _start_replacing_with(manager, new_agent, events))
 
@@ -1038,7 +1018,7 @@ def test_pending_settings_restart_releases_after_a_live_sdk_start(parked, monkey
     asyncio.run(scenario())
     assert parked.released == expected
     assert manager._start_kwargs["content"] == _content()
-    assert manager._start_kwargs["on_delivered"] is not None
+    assert "on_delivered" not in manager._start_kwargs
 
 
 def test_legacy_parked_send_has_no_release(parked, monkeypatch):

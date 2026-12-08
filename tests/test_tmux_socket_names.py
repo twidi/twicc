@@ -73,4 +73,11 @@ def test_terminal_constants_derive_from_the_suffix():
 
     suffix = paths.tmux_socket_suffix()
     assert terminal.TMUX_SOCKET_NAME == "twicc" + suffix
-    assert terminal.HYBRID_TMUX_SOCKET_NAME == "twicc-hybrid" + suffix
+
+
+def test_an_h_context_follows_the_generic_branch():
+    """``h:`` is no longer a special context: it gets the generic sanitized name."""
+    from twicc import terminal
+
+    assert terminal.tmux_session_name("h:abc") == "twicc-h_abc"
+    assert terminal.tmux_session_name("h:abc", 2) == "twicc-h_abc__2"

@@ -20,7 +20,6 @@ from twicc.agent.turn_triggers import TriggerSource, TurnTriggerTracker
 from twicc.core.services.timeline_triggers import LINE_EXPECTATIONS
 from twicc.providers.claude_code.agent import sdk_logger
 from twicc.providers.claude_code.agent.agent import ClaudeCodeAgent
-from twicc.providers.claude_code.agent.hybrid.agent import HybridClaudeAgent
 from twicc.providers.claude_code.agent.raw_stream import CommandLifecycle, parse_stream_message
 from twicc.providers.helpers import AgentSettings
 
@@ -124,10 +123,8 @@ def test_patch_client_refuses_when_not_connected(monkeypatch, tmp_path):
         asyncio.run(consume())
 
 
-def test_sdk_agent_tracks_lifecycles_and_hybrid_does_not():
+def test_sdk_agent_tracks_lifecycles():
     assert make_agent()._turn_triggers._track_lifecycle is True
-    hybrid = HybridClaudeAgent("h-1", "project", "/tmp", AgentSettings())
-    assert hybrid._turn_triggers._track_lifecycle is False
 
 
 # ----------------------------------------------------------------------
@@ -272,19 +269,6 @@ def test_deferred_restart_delivery_is_noted_inside_agent_start(monkeypatch):
     assert (cause.source, cause.key) == (TriggerSource.CRON_RESTORE, "parked-1")
 
 
-def test_hybrid_deliveries_are_noted_without_source_ref(monkeypatch):
-    hybrid = HybridClaudeAgent("h-1", "project", "/tmp", AgentSettings())
-    hybrid._materialize_attachments = AsyncMock(return_value="text")
-    hybrid._checked_paste = AsyncMock(return_value=True)
-    asyncio.run(hybrid.send("<twicc-resume>Retry", completion_token="h-send"))
-    first_step(hybrid.start("<twicc-cron-restart>restore", AsyncMock(), completion_token="h-start"))
-    assert [(cause.key, cause.source, cause.source_ref) for cause in pending(hybrid)] == [
-        ("h-send", TriggerSource.ERROR_RESUME, None),
-        ("h-start", TriggerSource.CRON_RESTORE, None),
-    ]
-    assert hybrid._turn_triggers._in_flight == {}
-
-
 # ----------------------------------------------------------------------
 # Task owners
 # ----------------------------------------------------------------------
@@ -425,68 +409,3 @@ def test_rejected_delivery_is_forgotten():
     asyncio.run(scenario())
     assert pending(agent) == []
     assert agent._turn_triggers._in_flight == {}
-
-
-def _hybrid():
-    hybrid = HybridClaudeAgent("h-1", "project", "/tmp", AgentSettings())
-    hybrid._materialize_attachments = AsyncMock(return_value="text")
-    return hybrid
-
-
-def test_refused_hybrid_paste_then_opening_gives_no_trigger():
-    from twicc.agent.exceptions import SendDeliveryError
-
-    hybrid = _hybrid()
-    hybrid._checked_paste = AsyncMock(return_value=False)
-
-    async def scenario():
-        with pytest.raises(SendDeliveryError):
-            await hybrid.send("<twicc-resume>Retry", completion_token="h-refused")
-        assert pending(hybrid) == []
-        # The user types in the TUI: a root activity opens a turn.
-        before = hybrid.completion_controller.snapshot().turn_id
-        hybrid._completion_activity()
-        hybrid._cancel_completion_timer()
-        assert hybrid.completion_controller.snapshot().turn_id != before
-
-    asyncio.run(scenario())
-    assert hybrid._turn_trigger_chosen == {}
-
-
-def test_refused_hybrid_start_content_is_forgotten():
-    from twicc.agent.exceptions import SendDeliveryError
-
-    hybrid = _hybrid()
-    hybrid._refuse_command_with_content = lambda content: (_ for _ in ()).throw(SendDeliveryError("refused"))
-    content = SimpleNamespace(user_text="", manifest=SimpleNamespace(entries=("file",)))
-    with pytest.raises(SendDeliveryError):
-        asyncio.run(hybrid.start("", AsyncMock(), content=content, completion_token="h-start"))
-    assert pending(hybrid) == []
-
-
-def test_failed_hybrid_first_paste_is_forgotten(monkeypatch):
-    from twicc.providers.claude_code.agent.hybrid import agent as hybrid_module
-
-    hybrid = _hybrid()
-    hybrid._materialize_attachments = AsyncMock(side_effect=RuntimeError("disk full"))
-    hybrid._transition_to_dead = AsyncMock()
-    monkeypatch.setattr(hybrid_module.hybrid_tmux, "kill_session", lambda session_id: None)
-    hybrid._completion_start_token = "h-first"
-    hybrid._turn_trigger_note_delivery("h-first", "<twicc-cron-restart>restore")
-    asyncio.run(hybrid._first_paste("<twicc-cron-restart>restore", None, None))
-    assert pending(hybrid) == []
-
-
-def test_landed_hybrid_first_paste_stays_pending(monkeypatch):
-    from twicc.providers.claude_code.agent.hybrid import agent as hybrid_module
-
-    hybrid = _hybrid()
-    hybrid._wait_until_composer_ready = AsyncMock(return_value=True)
-    hybrid._notify_delivered = AsyncMock(side_effect=RuntimeError("callback failed"))
-    hybrid._transition_to_dead = AsyncMock()
-    monkeypatch.setattr(hybrid_module.hybrid_tmux, "paste_text", lambda session_id, text: None)
-    monkeypatch.setattr(hybrid_module.hybrid_tmux, "kill_session", lambda session_id: None)
-    hybrid._completion_start_token = "h-first"
-    hybrid._turn_trigger_note_delivery("h-first", "<twicc-cron-restart>restore")
-    asyncio.run(hybrid._first_paste("<twicc-cron-restart>restore", None, None))
-    assert [cause.key for cause in pending(hybrid)] == ["h-first"]

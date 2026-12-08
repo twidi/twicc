@@ -24,17 +24,15 @@ def live():
     return manager, agent
 
 
-@pytest.mark.parametrize(("state", "hybrid", "result"), [
-    (AgentState.USER_TURN, True, "updated"),
-    (AgentState.USER_TURN, False, "idle"),
-    (AgentState.ASSISTANT_TURN, False, "updated"),
-    (AgentState.STARTING, False, "updated"),
-    (AgentState.DEAD, False, None),
+@pytest.mark.parametrize(("state", "result"), [
+    (AgentState.USER_TURN, "idle"),
+    (AgentState.ASSISTANT_TURN, "updated"),
+    (AgentState.STARTING, "updated"),
+    (AgentState.DEAD, None),
 ])
-def test_rehome_reaction(live, state, hybrid, result):
+def test_rehome_reaction(live, state, result):
     manager, agent = live
     agent.state = state
-    agent.is_hybrid = hybrid
     assert manager.update_rehomed_agent("s", "b", "/srv/b") == result
     expected = ("b", "/srv/b") if result == "updated" else ("a", "/srv/a")
     assert (agent.project_id, agent.cwd) == expected
@@ -90,7 +88,6 @@ def test_send_after_idle_move_waits_for_stop(provider, monkeypatch):
     manager = (ClaudeCodeAgentManager if provider == Provider.CLAUDE_CODE else CodexAgentManager)()
     agent = _make_agent("s")
     agent.state = AgentState.USER_TURN
-    agent.is_hybrid = False
     manager._agents["s"] = agent
 
     async def scenario():
@@ -127,7 +124,6 @@ def test_idle_process_exit_before_stop_releases_senders():
     manager = registry.get(Provider.CLAUDE_CODE)
     agent = _make_agent("s")
     agent.state = AgentState.USER_TURN
-    agent.is_hybrid = False
     manager._agents["s"] = agent
 
     async def scenario():
@@ -145,11 +141,9 @@ def test_idle_process_exit_before_stop_releases_senders():
 def test_only_exact_idle_mover_survives(live):
     manager, agent = live
     agent.state = AgentState.USER_TURN
-    agent.is_hybrid = False
     assert manager.update_rehomed_agent("s", "b", "/srv/b", mover=agent) == "updated"
     assert agent.cwd == "/srv/b"
     replacement = _make_agent("s")
     replacement.state = AgentState.USER_TURN
-    replacement.is_hybrid = False
     manager._agents["s"] = replacement
     assert manager.update_rehomed_agent("s", "b", "/srv/b", mover=agent) == "idle"

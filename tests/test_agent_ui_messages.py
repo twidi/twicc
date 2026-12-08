@@ -61,6 +61,20 @@ def test_legacy_positional_snapshot_and_base_label_hook_remain_compatible():
     assert BaseAgent.current_status_label_ui_message(make_agent()) is None
 
 
+def test_snapshot_has_no_extra_field_and_its_payload_no_extra_key():
+    """The process-state payload carries no ``extra`` key (spec D5)."""
+    assert "extra" not in AgentInfo._fields
+    info = AgentInfo(
+        session_id="s", project_id="p", provider=Provider.CLAUDE_CODE,
+        state=AgentState.USER_TURN, previous_state=AgentState.ASSISTANT_TURN,
+        started_at=1.0, state_changed_at=2.0, last_activity=3.0,
+        error="boom", memory_rss=10, kill_reason="manual", active_tools=({"id": "t"},),
+        last_started_tool_id="t", stopping=True, label="waiting",
+        background_work_in_progress={"shells": 1},
+    )
+    assert "extra" not in serialize_agent_info(info)
+
+
 def test_process_label_broadcast_adds_metadata_only_when_provided():
     agent = make_agent()
     agent.set_hidden(False)

@@ -1,5 +1,4 @@
 """Atomic Claude decisions and real publication integration."""
-import asyncio
 from unittest.mock import Mock
 
 import pytest
@@ -90,18 +89,6 @@ def test_sdk_ready_dispatches_before_initial_transcript(row, monkeypatch):
         assert worker.coordinator.current_decision(row.id).title == 'Chosen'
         await worker.close_publications()
     run_with_direct_writes(scenario)
-
-
-@pytest.mark.parametrize('length', [150, 200])
-def test_hybrid_launch_keeps_full_title(row, length):
-    from twicc.providers.claude_code.agent.hybrid.agent import HybridClaudeAgent
-    from twicc.pending_titles import set_pending_title, pop_pending_title
-    set_pending_title(row.id, 'T' * length)
-    try:
-        from types import SimpleNamespace
-        assert asyncio.run(HybridClaudeAgent._resolve_temp_title(SimpleNamespace(session_id=row.id), 'prompt')) == 'T' * length
-    finally:
-        pop_pending_title(row.id)
 
 
 @pytest.mark.parametrize('writer', ['rest', 'cli', 'pending', 'automatic'])
