@@ -2000,7 +2000,7 @@ function registerSessionCommands() {
             icon: 'keyboard',
             category: 'session',
             // Direct access to the message input specifically — opens it in the
-            // footer accordion (reducing the terminal / pending request) and
+            // footer accordion (reducing the pending request) and
             // focuses the textarea. Distinct from Alt+Shift+M, which lands on the
             // pending request form instead when one is open. Mirrors Alt+Shift+PageDown.
             action: () => gotoChatFooterPanel(route, router, 'twicc:goto-message-input'),
