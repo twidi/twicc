@@ -32,7 +32,7 @@ function fixture({ working = false, items = [message(1)], sessions = {}, extraIt
     const deps = { placeSessionEvents, projectEventSegments, mergeSessionEventRows, insertEventDaySeparators, jsonValuesEqual, useSettingsStore: () => settings, DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM,
         computeVisualItems, visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor, markMessageBlocks, sameTextBlockRole, visualTurnIndex, orderCompactItems,
         getParsedContent, setParsedContent, buildBackgroundWorkStatusLines, isBufferActive,
-        isLaunchedEphemeral: () => false, toRaw, normalizeChatTimestamp, debugAppendSafeSessions: new Set(),
+        toRaw, normalizeChatTimestamp, debugAppendSafeSessions: new Set(),
         visualItemsViews: createVisualItemsViews({ document: null }) }
     const actions = new Function(...Object.keys(deps), `${helperSource}\nreturn { ${actionSource}\n${toggleSource} }`)(...Object.values(deps))
     const store = defineStore(`visual-stability-${++id}`, {

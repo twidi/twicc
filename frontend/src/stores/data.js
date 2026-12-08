@@ -26,11 +26,9 @@ import { getProjectLists } from '../utils/projectLists.js'
 import { agentLinkState, setAgentLink as cacheAgentLink, clearAgentLinks as clearAgentLinkCache, markAgentStopped as cacheAgentStop, markAgentIdle, beginAgentFetch, applyAgentSnapshot, rootAgentToolLine, staleSyntheticAgentIds, buildAgentTree, hasTreeAgents, runStateFromPayload, interactionFromPayload, setAgentRunState as cacheAgentRunState, setAgentInteraction as cacheAgentInteraction, dropRootAgentState, effectiveAgentRun, patchAgentCosts } from '../utils/agentLinkIndex'
 // frontend/src/stores/data.js
 
-import { createEphemeralActions, isLaunchedEphemeral } from '../utils/ephemeralSessions'
-import { ephemeralFields, serializeDraftSession } from '../utils/draftSessions'
+import { serializeDraftSession } from '../utils/draftSessions'
 import { createSendFailureActions } from '../utils/sendFailureActions'
 import { addPeerMessageLink, removePeerMessageLink, restorePeerMessageIds } from '../utils/peerDraftLinks'
-import { saveEphemeralControl, deleteEphemeralControl, loadEphemeralControls } from '../utils/ephemeralStorage'
 import { defineStore, acceptHMRUpdate } from 'pinia'
 import { toRaw, watch } from 'vue'
 import { jsonValuesEqual } from '../utils/jsonValuesEqual.js'
@@ -63,7 +61,6 @@ import {
     deleteDraftMessage,
     getAllDraftMessages,
     saveDraftSession,
-    rekeyDraftSession,
     getDraftSession,
     deleteDraftSession as deleteDraftSessionFromDb,
     getAllDraftSessions,
@@ -76,9 +73,7 @@ import {
     saveDraftAttachment,
     saveDraftAttachments,
     deleteDraftAttachment,
-    deleteDraftAttachmentsBySession,
     getAllDraftAttachments,
-    getDraftAttachmentsBySession,
     getAllAsyncQuestionDrafts,
     deleteAsyncQuestionRecovery,
     saveAsyncQuestionRecovery,
@@ -99,7 +94,6 @@ import {
     addLegacyFailures,
     clearLegacyFailure,
     composerRecordsFor,
-    createAttachmentRefCollector,
     createComposerAttachments,
     legacyFailedCount,
     optimisticAttachmentFields,
@@ -633,11 +627,10 @@ function createToolVisibilityProbe(items, mode, expandedGroups, isCurrentBlockDe
 // where the working row used to be rebuilt with them. A deferred session (no view shows it, or
 // the page is hidden) keeps its copy until the catch-up rebuild, so a tool that started while
 // hidden still waits its 500 ms on return (WorkingAssistantMessage, TOOL_STATUS_DELAY_MS).
-// A launched ephemeral session never shows tools. Writes only on a real change.
-function writeWorkingTools(localState, sessionId, processState, session) {
-    const ephemeral = isLaunchedEphemeral(session)
-    const tools = ephemeral ? [] : processState?.tools || []
-    const lastStartedToolId = ephemeral ? null : processState?.lastStartedToolId || null
+// Writes only on a real change.
+function writeWorkingTools(localState, sessionId, processState) {
+    const tools = processState?.tools || []
+    const lastStartedToolId = processState?.lastStartedToolId || null
     const copies = (localState.workingTools ??= {})
     const current = copies[sessionId]
     if (current && current.lastStartedToolId === lastStartedToolId && jsonValuesEqual(current.tools, tools)) return
@@ -769,8 +762,6 @@ export const useDataStore = defineStore('data', {
         // Local UI state (separate from server data to avoid being overwritten)
         localState: {
             awaitingSendResume: false,
-            ephemeralControls: {},
-            ephemeralIds: {},
             projectsList: {
                 loading: false,
                 loadingError: false
@@ -909,13 +900,6 @@ export const useDataStore = defineStore('data', {
             // session's lifetime; entries don't go stale because the canonical
             // id is what every consumer now uses.
             draftAliases: {},
-
-            // Ephemeral sessions waiting on a local automatic title. The
-            // module-level watcher applies the matching suggestion through
-            // setDraftTitle. Real sessions use backend title automation.
-            // Keep projectId in the registration API's existing entry shape.
-            // Format: { sessionId: { projectId: string } }
-            pendingTitleAutoApply: {},
 
             // Draft attachments - media files pending send per session
             // { sessionId: Map<mediaId, DraftMedia> }
@@ -1828,75 +1812,6 @@ export const useDataStore = defineStore('data', {
                 debouncedSaves.delete(sessionId)
             },
         }),
-        ...createEphemeralActions({
-            uuid: generateUUID,
-            rekeySession: rekeyDraftSession,
-            saveControl: saveEphemeralControl,
-            deleteControl: deleteEphemeralControl,
-            deleteSession: deleteDraftSessionFromDb,
-            clearContent: id => {
-                debouncedSaves.get(id)?.cancel()
-                debouncedSaves.delete(id)
-                layoutPersistDebouncers.get(id)?.cancel()
-                layoutPersistDebouncers.delete(id)
-                layoutPersistPending.delete(id)
-                destroySessionBuffers(id)
-                // Forget only (the explicit discard releases before this):
-                // the loaded records, then any stored row not hydrated yet.
-                return Promise.all([
-                    deleteDraftMessage(id), deleteAllDraftMediasForSession(id), sweepPendingRequestDrafts(new Set(), Infinity, id),
-                    useDataStore().forgetAttachments(id).then(() => deleteDraftAttachmentsBySession(id)),
-                ])
-            },
-            collectAttachmentRefs: ids => useDataStore()._collectAttachmentRefs(ids),
-            releaseAttachmentRefs: refs => useDataStore().releaseAttachments(refs),
-            stop: async id => {
-                const { killProcess } = await import('../composables/useWebSocket')
-                return killProcess(id)
-            },
-            navigate: async (oldId, newId, projectId) => {
-                const { router } = await import('../router')
-                const route = router.currentRoute.value
-                if (route.params.sessionId !== oldId) return
-                if (newId) {
-                    await router.replace({ name: route.name, params: { ...route.params, sessionId: newId }, query: route.query })
-                    return
-                }
-                // Discarded: leave as an archive does (ProjectView's archive watcher), to the
-                // previous MRU session. With none, the session is gone, so go to the home of the
-                // current filter, as the Discard of a draft does (SessionView): never change the filter.
-                const nextPath = useDataStore().getNextMruPath(oldId)
-                if (nextPath) await router.replace(nextPath)
-                else if (route.name?.startsWith('projects-')) {
-                    await router.replace({ name: 'projects-all', query: route.query.workspace ? { workspace: route.query.workspace } : {} })
-                } else await router.replace({ name: 'project', params: { projectId: route.params.projectId || projectId } })
-            },
-            buildPrompt: (session, prompt) => {
-                const { lineNum, kind: syntheticKind } = SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE
-                const item = { line_num: lineNum, content: null, kind: 'user_message', syntheticKind, timestamp: session.ephemeralStartedAt,
-                    display_level: DISPLAY_LEVEL.ALWAYS, group_head: null, group_tail: null }
-                setParsedContent(item, getProviderHelpers(session.provider).buildEphemeralUserMessageContent(prompt.text, prompt.attachments, session.ephemeralStartedAt))
-                return item
-            },
-        }),
-        _rekeyEphemeralInflight(oldId, newId) {
-            for (const [requestId, entry] of inflightSends) {
-                if (entry.sessionId !== oldId) continue
-                entry.sessionId = newId
-                saveInflightSend(requestId, entry).catch(console.warn)
-            }
-            const failed = this.localState.failedSends[newId]
-            for (const entry of Object.values(failed || {})) {
-                entry.sessionId = newId
-                entry.item = this._materializeFailedSendItem(entry)
-            }
-        },
-        _clearEphemeralInflight(id) {
-            for (const [requestId, entry] of inflightSends) {
-                if (entry.sessionId === id) this._dropInflightSend(requestId)
-            }
-            for (const requestId of Object.keys(this.localState.failedSends[id] || {})) this._dropInflightSend(requestId)
-        },
 
         // Provider lifecycle state — written from bootstrap (snapshot) and
         // from `provider_state_changed` WS pushes (live transitions).
@@ -1996,22 +1911,17 @@ export const useDataStore = defineStore('data', {
          * Set the session folder of a projectless draft, just before its first send,
          * so the promoted row reads the folder decision until the server row arrives.
          * Not persisted: `serializeDraftSession` keeps a fixed field list. No-op for a
-         * session that is not a projectless draft. A draft that joins a folder cannot be
-         * ephemeral (the server refuses it): the persisted ephemeral flag turns off.
+         * session that is not a projectless draft.
          */
         setDraftProjectlessFolder(sessionId, folder) {
             const session = this.sessions[sessionId]
             if (!session?.draft || !isProjectlessSession(session)) return
             session.projectless_folder = folder || null
-            if (session.projectless_folder && session.ephemeral) {
-                session.ephemeral = false
-                this._saveDraftToIndexedDB(sessionId)
-            }
         },
         /**
          * Put the draft's creation settings on the frame that creates its session
          * (`MessageInput.vue`, `FailedSendBanner.vue`): `hybrid`, `layout`, `title`
-         * and `projectless_folder` (plus `ephemeral`, which drops the layout).
+         * and `projectless_folder`.
          * No-op for a session that is not a draft.
          * @param {Object} payload - The `send_message` frame, changed in place.
          * @returns {Object} The same payload.
@@ -2020,9 +1930,7 @@ export const useDataStore = defineStore('data', {
             const session = this.sessions[payload.session_id]
             if (!session?.draft) return payload
             payload.hybrid = session.hybrid === true
-            payload.ephemeral = session.ephemeral === true
-            if (payload.ephemeral) delete payload.layout
-            else payload.layout = session.layout || {}
+            payload.layout = session.layout || {}
             if (session.title) payload.title = session.title
             // A projectless draft that joins an existing folder (plan implementation) keeps it on
             // every creation frame, retries included. Without it the server gives a new folder.
@@ -2295,7 +2203,7 @@ export const useDataStore = defineStore('data', {
          *  source of truth. No-op for non-draft sessions. */
         _saveDraftToIndexedDB(sessionId) {
             const s = this.sessions[sessionId]
-            if (!s?.draft && !isLaunchedEphemeral(s)) return
+            if (!s?.draft) return
             // A virtual draft (the home composer's empty slot) is never stored.
             if (s.virtual) return
             saveDraftSession(sessionId, serializeDraftSession(s)).catch((err) =>
@@ -2399,17 +2307,14 @@ export const useDataStore = defineStore('data', {
          * Move a draft to another project. Its text, title and attachments stay
          * (keyed by the session id; staged uploads do not depend on the project);
          * its provider, agent settings, hybrid flag and layout are resolved again
-         * for the new project, as for a new draft. An ephemeral draft stays out of
-         * hybrid mode: the two modes exclude each other (`setDraftEphemeral`).
+         * for the new project, as for a new draft.
          * @param {string} sessionId
          * @param {string} projectId
          */
         moveDraftToProject(sessionId, projectId) {
             const session = this.sessions[sessionId]
             if (!session?.draft || session.project_id === projectId) return
-            const fields = this._resolveDraftFields(projectId)
-            if (session.ephemeral) fields.hybrid = false
-            Object.assign(session, { project_id: projectId, ...fields })
+            Object.assign(session, { project_id: projectId, ...this._resolveDraftFields(projectId) })
             this._saveDraftToIndexedDB(sessionId)
         },
 
@@ -2486,7 +2391,7 @@ export const useDataStore = defineStore('data', {
          * @param {Object} session - The session that just landed in the store.
          */
         _tryLinkPeerDelivery(session) {
-            if (!session || session.draft || isLaunchedEphemeral(session)) return
+            if (!session || session.draft) return
             const messageIds = this.localState.pendingPeerDeliveries[session.id]
             if (!messageIds?.length) return
             delete this.localState.pendingPeerDeliveries[session.id]
@@ -2513,7 +2418,6 @@ export const useDataStore = defineStore('data', {
             const session = this.sessions[sessionId]
             if (!session?.draft) return
             session.hybrid = !!value
-            if (value) session.ephemeral = false
             this._saveDraftToIndexedDB(sessionId)
         },
 
@@ -2624,13 +2528,7 @@ export const useDataStore = defineStore('data', {
          * @param {string} sessionId - The provider's canonical session id.
          */
         async bindDraftSession(draftId, sessionId) {
-            if (isLaunchedEphemeral(this.sessions[draftId]) || this.localState.ephemeralControls[draftId]) {
-                return this.bindEphemeralSession(draftId, sessionId)
-            }
             delete this.localState.pendingDraftBindings[draftId]
-            // Automatic intent never follows a draft into a real session.
-            // Manual draft titles keep the existing explicit-title bridge.
-            this.clearPendingTitleAutoApply(draftId)
 
             // The peer deliveries waiting on this draft (a list) follow it to
             // the canonical id. When the canonical session is ALREADY in the
@@ -3510,7 +3408,7 @@ export const useDataStore = defineStore('data', {
             const isUnavailable = () => !!getSessionUnavailableReason(id => this.sessions?.[id], sessionId, parentSessionId)
             if (isUnavailable()) return false
             if (existing) sessionHistoryControllers.get(sessionId)?.abort()
-            if (!lastLine || isLaunchedEphemeral(this.sessions[sessionId])) return true
+            if (!lastLine) return true
 
             this.localState.sessions[sessionId] ||= {}
             // Read back through Vue: the assignment above returns the raw
@@ -3626,7 +3524,6 @@ export const useDataStore = defineStore('data', {
          *   callers like the reconciliation need to know the lines are still missing.
          */
         async loadSessionItemsRanges(projectId, sessionId, ranges, parentSessionId = null) {
-            if (isLaunchedEphemeral(this.sessions[sessionId])) return
             if (!ranges?.length) return true
             // The backend refuses the content of an unavailable session.
             if (getSessionUnavailableReason(id => this.sessions?.[id], sessionId, parentSessionId)) return false
@@ -3738,7 +3635,7 @@ export const useDataStore = defineStore('data', {
             // stores its reason: that ending is not a failure either.
             const isUnavailable = () => !!getSessionUnavailableReason(id => this.sessions?.[id], sessionId,
                 session?.parent_session_id || null)
-            if (!session || isLaunchedEphemeral(session) || isUnavailable()) return true
+            if (!session || isUnavailable()) return true
 
             const pending = Promise.resolve().then(async () => {
                 const opening = sessionHistoryInFlight.get(sessionId)
@@ -4455,8 +4352,8 @@ export const useDataStore = defineStore('data', {
                 setParsedContent(workingMessage, {
                     type: 'assistant',
                     syntheticKind,
-                    label: isLaunchedEphemeral(this.sessions[sessionId]) ? null : processState?.label || null,
-                    labelUiMessage: isLaunchedEphemeral(this.sessions[sessionId]) ? null : processState?.label_ui_message || null,
+                    label: processState?.label || null,
+                    labelUiMessage: processState?.label_ui_message || null,
                     // No tools here: WorkingAssistantMessage reads its copy (workingTools), so a
                     // process_tools message needs no rebuild (see writeWorkingTools below).
                     message: {
@@ -4467,17 +4364,6 @@ export const useDataStore = defineStore('data', {
                 allItems = allItems === items ? [...items, workingMessage] : [...allItems, workingMessage]
             }
 
-            const ephemeralSession = this.sessions[sessionId]
-            if (isLaunchedEphemeral(ephemeralSession) && ephemeralSession.ephemeralResult?.text) {
-                const { lineNum, kind: syntheticKind } = SYNTHETIC_ITEM.EPHEMERAL_RESULT
-                const resultItem = { line_num: lineNum, content: null, kind: 'assistant_message', syntheticKind, timestamp: ephemeralSession.ephemeralResult.finished_at,
-                    display_level: DISPLAY_LEVEL.ALWAYS, group_head: null, group_tail: null }
-                setParsedContent(resultItem, {
-                    ...getProviderHelpers(ephemeralSession.provider).buildEphemeralResultContent(ephemeralSession.ephemeralResult.text),
-                    timestamp: ephemeralSession.ephemeralResult.finished_at,
-                })
-                allItems = [...allItems, resultItem]
-            }
             const placementItems = orderCompactItems(allItems, this.sessions[sessionId]?.compacted)
             const eventBoundaries = placeSessionEvents(placementItems, events)
             // Whether a later append of DEBUG_ONLY lines alone may skip its recompute (see
@@ -4517,7 +4403,7 @@ export const useDataStore = defineStore('data', {
                 // The line's tools live outside the row (process_tools needs no rebuild): bring
                 // its copy up to date, and publish what tells whether a tool's card shows, for
                 // this rebuild's items, mode and groups.
-                writeWorkingTools(this.localState, sessionId, processState, this.sessions[sessionId])
+                writeWorkingTools(this.localState, sessionId, processState)
                 ;(this.localState.workingToolVisibility ??= {})[sessionId] = createToolVisibilityProbe(projection.items,
                     mode, projection.expandedHeads, isCurrentBlockDetailed)
             } else {
@@ -4533,9 +4419,7 @@ export const useDataStore = defineStore('data', {
             // computeVisualItems doesn't know about syntheticKind, so we add it here.
             for (let i = visualItems.length - 1; i >= 0; i--) {
                 const vi = visualItems[i]
-                if (vi.lineNum === SYNTHETIC_ITEM.EPHEMERAL_RESULT.lineNum) {
-                    vi.syntheticKind = SYNTHETIC_ITEM.EPHEMERAL_RESULT.kind
-                } else if (vi.lineNum <= SYNTHETIC_ITEM.FAILED_USER_MESSAGE.baseLineNum) {
+                if (vi.lineNum <= SYNTHETIC_ITEM.FAILED_USER_MESSAGE.baseLineNum) {
                     vi.syntheticKind = SYNTHETIC_ITEM.FAILED_USER_MESSAGE.kind
                 } else if (vi.lineNum === SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum && optimistic) {
                     vi.syntheticKind = optimistic.syntheticKind
@@ -4583,12 +4467,10 @@ export const useDataStore = defineStore('data', {
             // setActiveProcesses and the process_background_work handler, which
             // recompute when backgroundWorkStatusKey changes. A deferred session builds
             // it at its catch-up time (its times can differ from an always-shown list's).
-            const statusItem = isLaunchedEphemeral(this.sessions[sessionId])
-                ? null
-                : makeBackgroundWorkStatusItem(
-                    buildBackgroundWorkStatusLines(processState, Date.now() / 1000),
-                    renderItems[renderItems.length - 1] || null,
-                )
+            const statusItem = makeBackgroundWorkStatusItem(
+                buildBackgroundWorkStatusLines(processState, Date.now() / 1000),
+                renderItems[renderItems.length - 1] || null,
+            )
             if (statusItem) renderItems = [...renderItems, statusItem]
 
             // Stabilize visual item references: reuse cached objects when properties
@@ -4668,17 +4550,6 @@ export const useDataStore = defineStore('data', {
          * Recompute visual items for ALL sessions.
          * Called when display mode changes (affects all sessions).
          */
-        refreshLocalizedSyntheticContent() {
-            for (const [sessionId, session] of Object.entries(this.sessions)) {
-                const prompt = session.ephemeralPrompt
-                const item = this.localState.optimisticMessages[sessionId]
-                if (!isLaunchedEphemeral(session) || !prompt || !item) continue
-                setParsedContent(item, getProviderHelpers(session.provider).buildEphemeralUserMessageContent(
-                    prompt.text, prompt.attachments, session.ephemeralStartedAt,
-                ))
-            }
-        },
-
         recomputeAllVisualItems() {
             for (const sessionId of new Set([...Object.keys(this.sessionItems), ...Object.keys(this.localState.sessionEventHistory || {}), ...Object.keys(this.localState.optimisticMessages || {}),
                 ...Object.keys(this.localState.midTurnMessages || {})])) {
@@ -4706,7 +4577,7 @@ export const useDataStore = defineStore('data', {
                 this.recomputeVisualItems(sessionId)
                 return
             }
-            writeWorkingTools(this.localState, sessionId, this.processStates[sessionId], this.sessions[sessionId])
+            writeWorkingTools(this.localState, sessionId, this.processStates[sessionId])
         },
 
         /**
@@ -5099,13 +4970,12 @@ export const useDataStore = defineStore('data', {
         registerOutgoingSend(sessionId, projectId, requestId, {
             text, attachments, medias, images, documents, prePersisted = false, ...questionSend
         }) {
-            const ephemeralSend = this.promoteEphemeralSession(sessionId, { text, attachments, medias })
             const state = this.processStates[sessionId]?.state
             const optimisticShown = state !== PROCESS_STATE.ASSISTANT_TURN
             const startingSet = optimisticShown && !state
             // A mid-turn bubble records the send point: the last source line at
             // send time. Only a matching line after it replaces the bubble.
-            const midTurnShown = !ephemeralSend && showsMidTurnBubble({ state, text })
+            const midTurnShown = showsMidTurnBubble({ state, text })
             const midTurnSendPoint = midTurnShown
                 ? Math.max(this.sessionItems[sessionId]?.length ?? 0, this.sessions[sessionId]?.last_line ?? 0)
                 : null
@@ -5119,9 +4989,9 @@ export const useDataStore = defineStore('data', {
             // audit from flagging these sends as undelivered, and it only
             // matters until the backend send_ack confirms them.
             const session = this.getSession(sessionId)
-            const noLineExpected = ephemeralSend || session?.provider === 'claude_code'
+            const noLineExpected = (session?.provider === 'claude_code'
                 && !session?.hybrid
-                && state === PROCESS_STATE.ASSISTANT_TURN
+                && state === PROCESS_STATE.ASSISTANT_TURN)
             // Send order kept (never re-sorted by position); no preview URL.
             const sentAttachments = snapshotAttachments(attachments || [])
             this.registerInflightSend(requestId, {
@@ -5135,7 +5005,6 @@ export const useDataStore = defineStore('data', {
                 noLineExpected,
                 midTurnShown,
                 midTurnSendPoint,
-                ephemeral: ephemeralSend,
             }, { prePersisted })
             // A pre-persisted (staged) record predates these fields: save it
             // again, so a failed bubble rebuilt after a reload keeps its send point.
@@ -5150,7 +5019,7 @@ export const useDataStore = defineStore('data', {
                 ? this.addMidTurnMessage(sessionId, requestId, inflightSends.get(requestId), sdkAttachments, attachments)
                 : null
             if (optimisticShown) {
-                if (!ephemeralSend) this.setOptimisticMessage(sessionId, text, sdkAttachments, attachments)
+                this.setOptimisticMessage(sessionId, text, sdkAttachments, attachments)
                 // The backend broadcasts STARTING before spawning the
                 // subprocess, but the SDK connect() blocks the event loop so
                 // the frame only lands seconds later — this gives immediate
@@ -5159,8 +5028,7 @@ export const useDataStore = defineStore('data', {
                     this.setProcessState(sessionId, projectId, PROCESS_STATE.STARTING)
                 }
             }
-            // A send of this tab that shows a bubble anchors it (spec §B2). The
-            // idle bubble and the ephemeral prompt bubble share the idle line.
+            // A send of this tab that shows a bubble anchors it (spec §B2).
             if ((midTurnShown || optimisticShown) && useSettingsStore().isAnchorSentMessageEnabled) {
                 this._setSendAnchor(sessionId, midTurnShown ? bubbleLineNum : SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum, requestId)
             }
@@ -5239,11 +5107,7 @@ export const useDataStore = defineStore('data', {
         // reason — survives a page reload. The persisted copy is deleted on
         // retry/edit/delete (and on resolution).
         _applySendFailure(requestId, entry, info) {
-            let { sessionId } = entry
-            sessionId = this.localState.draftAliases[sessionId] || sessionId
-            const session = this.sessions[sessionId]
-            if (this.dropDiscardedSendFailure(requestId, entry)) return
-            if (isLaunchedEphemeral(session)) sessionId = this.recoverEphemeralDraft(sessionId)
+            const sessionId = this.localState.draftAliases[entry.sessionId] || entry.sessionId
             entry.sessionId = sessionId
             // Undo what the optimistic send did to the chat: the ghost user
             // message (idle, or this send's mid-turn bubble only, both removed
@@ -5574,15 +5438,11 @@ export const useDataStore = defineStore('data', {
             const now = Date.now()
             for (const [requestId, entry] of Object.entries(stored)) {
                 if (entry?.sessionId) entry.sessionId = this.localState.draftAliases[entry.sessionId] || entry.sessionId
-                if (entry?.sessionId && this.isEphemeralDiscarded(entry.sessionId)) {
-                    deleteInflightSend(requestId).catch(() => {})
-                    continue
-                }
                 // An attachments-only send (staged refs, no text) is kept.
                 const retainsQuestions = retainsAsyncQuestionSend(entry)
                 const retainsMove = entry?.moveSend || entry?.failed?.messageKey === 'session.move.heldSnapshot'
                 const empty = !entry?.text && !entry?.medias?.length && !entry?.attachments?.length
-                const shared = this.localState.awaitingSendResume && !retainsQuestions && !entry?.ephemeral
+                const shared = this.localState.awaitingSendResume && !retainsQuestions
                     && !this.sessions?.[entry?.sessionId]?.draft
                 const expired = !retainsQuestions && !retainsMove && now - (entry?.sentAt || 0) > INFLIGHT_SEND_TTL_MS
                 if (!entry?.sessionId || (!retainsQuestions && empty) || (expired && !shared)) {
@@ -5631,7 +5491,6 @@ export const useDataStore = defineStore('data', {
          */
         async auditInflightSends(sessionId) {
             if (this.localState.awaitingSendResume) return
-            if (this.sessions[sessionId]?.ephemeral) return
             const items = this.sessionItems[sessionId]
             if (items?.length) this.resolveInflightSends(sessionId, items)
             // Without the full item list, absence of a match proves nothing.
@@ -5948,7 +5807,6 @@ export const useDataStore = defineStore('data', {
          * @returns {Promise<Array|null>} Array of metadata objects or null on error
          */
         async loadSessionMetadata(projectId, sessionId, parentSessionId = null, { signal, onFailure, onBytes } = {}) {
-            if (isLaunchedEphemeral(this.sessions[sessionId])) return
             // Build URL (handle subagent case)
             const baseUrl = parentSessionId
                 ? `/api/projects/${projectId}/sessions/${parentSessionId}/subagent/${sessionId}`
@@ -6192,7 +6050,7 @@ export const useDataStore = defineStore('data', {
          *  The slower IndexedDB snapshot (reload durability) rides the debounced flush below. */
         persistSessionLayoutDebounced(sessionId) {
             const session = this.sessions[sessionId]
-            if (!session || isLaunchedEphemeral(session)) return
+            if (!session) return
             // A local edit invalidates the last hydration comparison, including
             // when persistence fails and the next snapshot must be retried.
             layoutHydrationSnapshots.delete(this.localState.sessionLayout[sessionId])
@@ -6216,7 +6074,7 @@ export const useDataStore = defineStore('data', {
         async persistSessionLayout(sessionId) {
             const session = this.sessions[sessionId]
             const intention = this.localState.sessionLayout[sessionId]
-            if (!session || isLaunchedEphemeral(session) || !intention) {
+            if (!session || !intention) {
                 layoutPersistPending.delete(sessionId)
                 return
             }
@@ -6745,7 +6603,7 @@ export const useDataStore = defineStore('data', {
         async refreshAllLoadedToolStates() {
             const refs = []
             for (const [sessionId, local] of Object.entries(this.localState.sessions)) {
-                if (!local?.itemsFetched || isLaunchedEphemeral(this.sessions[sessionId])) continue
+                if (!local?.itemsFetched) continue
                 const projectId = this.sessions[sessionId]?.project_id
                 if (projectId) refs.push({ projectId, sessionId })
             }
@@ -8101,7 +7959,7 @@ export const useDataStore = defineStore('data', {
          */
         setDraftTitle(sessionId, title) {
             const session = this.sessions[sessionId]
-            if (!session?.draft && !isLaunchedEphemeral(session)) return
+            if (!session?.draft) return
 
             // Mirror the title in-memory, then snapshot the whole draft (settings, hybrid, layout) so a
             // rename doesn't drop the other fields from the IndexedDB record. Fire and forget.
@@ -8142,21 +8000,10 @@ export const useDataStore = defineStore('data', {
          */
         async hydrateDraftSessions() {
             try {
-                this.localState.ephemeralControls = await loadEphemeralControls()
-                for (const [draftId, control] of Object.entries(this.localState.ephemeralControls)) {
-                    // A persisted user discard repeats its explicit release
-                    // (idempotent); automatic cleanups never release.
-                    if (control.discard) await this.purgeEphemeralContent([draftId, control.canonicalId], { releaseAttachments: true })
-                }
                 const draftSessions = await getAllDraftSessions()
                 const now = Date.now() / 1000
                 const defaultProvider = useSettingsStore().defaultProvider
                 for (const [sessionId, draft] of Object.entries(draftSessions)) {
-                    const control = this.localState.ephemeralControls[draft.ephemeralDraftId || sessionId]
-                    if (control?.discard) {
-                        await this.purgeEphemeralContent([sessionId, draft.ephemeralDraftId, control.canonicalId], { releaseAttachments: true })
-                        continue
-                    }
                     const { projectId, title } = draft
                     // Stored provider wins; else the project's inherited default
                     // (legacy drafts saved without one), else global.
@@ -8176,7 +8023,9 @@ export const useDataStore = defineStore('data', {
                         title: title || null,  // null = user hasn't set a title yet
                         mtime: now,
                         last_line: 0,
-                        ...ephemeralFields(draft),
+                        // Explicit: a record stored by an older version can lack the
+                        // flag. Any other stored field (an old `ephemeral` flag) is ignored.
+                        draft: true,
                         // Gated by the server hybrid feature flag: a persisted
                         // hybrid draft hydrates as a normal (sendable) draft while
                         // hybrid mode is off, rather than a stuck hybrid one.
@@ -8190,17 +8039,6 @@ export const useDataStore = defineStore('data', {
                         ...settings,
                     }
                     const restored = this.sessions[sessionId]
-                    if (isLaunchedEphemeral(restored)) {
-                        this.localState.ephemeralIds[sessionId] = true
-                        if (restored.ephemeralDraftId) this.localState.draftAliases[restored.ephemeralDraftId] = sessionId
-                        if (restored.ephemeralPrompt) {
-                            const prompt = restored.ephemeralPrompt
-                            this.setOptimisticMessage(sessionId, prompt.text)
-                            this.localState.optimisticMessages[sessionId].timestamp = restored.ephemeralStartedAt
-                            setParsedContent(this.localState.optimisticMessages[sessionId], getProviderHelpers(provider).buildEphemeralUserMessageContent(prompt.text, prompt.attachments, restored.ephemeralStartedAt))
-                        }
-                        this.recomputeVisualItems(sessionId)
-                    }
                     // Re-arm the peer deliveries this draft received, so a
                     // reload between the delivery and the first send does not
                     // lose the links (see `setDraftPeerMessage`).
@@ -8315,25 +8153,6 @@ export const useDataStore = defineStore('data', {
             delete this.localState.titleSuggestions[sessionId]
         },
 
-        /**
-         * Register an ephemeral session as waiting on a local automatic title.
-         * Consumed by the module-level watcher which reacts to the matching
-         * ``titleSuggestions`` entry.
-         * @param {string} sessionId
-         * @param {string} projectId
-         */
-        registerPendingTitleAutoApply(sessionId, projectId) {
-            this.localState.pendingTitleAutoApply[sessionId] = { projectId }
-        },
-
-        /**
-         * Drop a pending auto-apply entry (after success or definitive failure).
-         * @param {string} sessionId
-         */
-        clearPendingTitleAutoApply(sessionId) {
-            delete this.localState.pendingTitleAutoApply[sessionId]
-        },
-
         // =========================================================================
         // Attachment actions (for document upload)
         // =========================================================================
@@ -8399,24 +8218,8 @@ export const useDataStore = defineStore('data', {
         },
 
         /**
-         * Every staged ref held for some ids (ephemeral Discard): their draft
-         * records, in-flight and failed snapshots, then the stored ones. The
-         * memory part is read synchronously, before the caller purges it.
-         * @param {string[]} ids
-         * @returns {Promise<Array<{bucket: string, id: string}>>}
-         */
-        _collectAttachmentRefs(ids) {
-            return createAttachmentRefCollector({
-                records: this.localState.attachmentRecords,
-                inflightEntries: () => inflightSends.values(),
-                failedEntries: () => Object.values(this.localState.failedSends).flatMap(byRequest => Object.values(byRequest)),
-                storage: { getDraftAttachmentsBySession, getAllInflightSends },
-            })(ids)
-        },
-
-        /**
-         * Rehome a draft's unsent composer records onto its new id (binding,
-         * ephemeral recovery) before the old draft is deleted: same id,
+         * Rehome a draft's unsent composer records onto its new id (binding)
+         * before the old draft is deleted: same id,
          * bucket, order, File, upload attempt and chip state.
          * @param {string} oldSessionId
          * @param {string} newSessionId
@@ -8748,8 +8551,8 @@ export const useDataStore = defineStore('data', {
 export function initDataStore() {
     const store = useDataStore()
     getTreeRootWindows(store)
+    // Day separators carry localized labels: rebuild every list on a locale change.
     watch(i18n.global.locale, () => {
-        store.refreshLocalizedSyntheticContent()
         store.recomputeAllVisualItems()
     })
 }

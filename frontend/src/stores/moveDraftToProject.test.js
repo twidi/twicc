@@ -44,13 +44,6 @@ test('a moved draft takes the new project fields and is saved', () => {
     assert.deepEqual(store.saved, ['d1'])
 })
 
-test('a moved ephemeral draft stays out of hybrid mode: the two modes exclude each other', () => {
-    const store = makeStore({ id: 'd1', draft: true, project_id: '-a', ephemeral: true, hybrid: false })
-    store.moveDraftToProject('d1', 'projectless')
-    assert.equal(store.sessions.d1.ephemeral, true)
-    assert.equal(store.sessions.d1.hybrid, false)
-})
-
 test('a sent session or the same project is left alone', () => {
     const store = makeStore({ id: 'd1', draft: false, project_id: '-a' })
     store.moveDraftToProject('d1', '-b')

@@ -28,7 +28,7 @@ function makeRetirementFixture({ provider = 'codex', fetches = [] } = {}) {
         destroySessionBuffers, isBufferActive, createStreamPublicationIdentity, SYNTHETIC_ITEM, STREAM_BLOCK_INACTIVITY_MS: 1000,
         getProviderHelpers: provider => ({ codex: { matchesStreamingBlock: codexMatch }, claude_code: { matchesStreamingBlock: claudeMatch } })[provider],
         clearBlockInactivityTimer(block) { clearTimeout(block._inactivityTimer); block._inactivityTimer = null },
-        isLaunchedEphemeral: () => false, applyUnavailableRefusal, captureRefusalTarget, getSessionUnavailableReason,
+        applyUnavailableRefusal, captureRefusalTarget, getSessionUnavailableReason,
         apiFetch: () => fetches.length ? Promise.resolve(fetches.shift()) : new Promise((resolve, reject) => deferred.push({ resolve, reject })) }
     const names = ['_onBufferDrain', '_retireStreamingBlocks', 'streamBlockStart', 'streamBlockDelta', 'streamBlockStop', 'streamBlockEnd',
         'updateSessionItemsContent', 'addSessionItems', 'loadSessionItemsRanges', '_dropOrphanedStreamingBlocks']

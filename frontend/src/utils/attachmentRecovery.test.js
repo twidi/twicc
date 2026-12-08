@@ -3,9 +3,9 @@
 // Edit restores them as draft records, binding rehomes unsent records, and
 // every cleanup caller either releases explicit refs or only forgets locally.
 //
-// The actions run through the same factories the data store delegates to
-// (`createComposerAttachments`, `createEphemeralActions`), with injected
-// storage, fetch and upload fakes: Pinia cannot load under node:test.
+// The actions run through the same factory the data store delegates to
+// (`createComposerAttachments`), with injected storage, fetch and upload
+// fakes: Pinia cannot load under node:test.
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -13,7 +13,6 @@ import { readFileSync } from 'node:fs'
 import { reactive } from 'vue'
 import {
     composerRecordsFor,
-    createAttachmentRefCollector,
     createComposerAttachments,
     optimisticAttachmentFields,
     snapshotAttachmentRefs,
@@ -23,8 +22,6 @@ import {
 } from './composerAttachments.js'
 import { attachmentCountForMessage, attachmentMatchKey, inflightAttachmentCount } from './attachmentStrip.js'
 import { toStoredInflightSend } from './inflightStorage.js'
-import { createEphemeralActions } from './ephemeralSessions.js'
-import { createSendFailureActions } from './sendFailureActions.js'
 
 const TAB = '11111111-1111-4111-8111-111111111111'
 
@@ -210,19 +207,19 @@ test('Edit after a delivered send (lost ack) restores missing chips', async () =
     assert.equal(env.runtime.gone.retryable, false)
 })
 
-test('Edit into an alias or recovered ephemeral id keeps the original bucket', async () => {
+test('Edit into an alias keeps the original bucket', async () => {
     const env = createEnv()
     const meta = [{ bucket: 'draft-id', id: 'a1', name: 'a.png', size: 3, mimeType: 'image/png', kind: 'image' }]
-    env.aliases['draft-id'] = 'recovered-id'
-    const restored = await env.actions.restoreDraftAttachmentRefs('recovered-id', meta)
-    assert.equal(restored[0].sessionId, 'recovered-id')
+    env.aliases['draft-id'] = 'canonical-id'
+    const restored = await env.actions.restoreDraftAttachmentRefs('canonical-id', meta)
+    assert.equal(restored[0].sessionId, 'canonical-id')
     assert.equal(restored[0].bucket, 'draft-id')
     // Restoring through the old draft id lands in its canonical composer too.
     const again = await env.actions.restoreDraftAttachmentRefs('draft-id', [{ ...meta[0], id: 'a2' }])
-    assert.equal(again[0].sessionId, 'recovered-id')
+    assert.equal(again[0].sessionId, 'canonical-id')
     assert.equal(again[0].bucket, 'draft-id')
     // An attachment already held is never duplicated.
-    assert.deepEqual(await env.actions.restoreDraftAttachmentRefs('recovered-id', meta), [])
+    assert.deepEqual(await env.actions.restoreDraftAttachmentRefs('canonical-id', meta), [])
 })
 
 // ── Count matching ───────────────────────────────────────────────────────────
@@ -339,7 +336,7 @@ test('a record write still pending during the bind ends with the canonical owner
     assert.equal(env.rows.get(record.id).bucket, 'draft')
 })
 
-// ── Heartbeat and ref collection ─────────────────────────────────────────────
+// ── Heartbeat ────────────────────────────────────────────────────────────────
 
 test('heartbeat touches draft refs and snapshot refs separately', async () => {
     const env = createEnv()
@@ -350,139 +347,6 @@ test('heartbeat touches draft refs and snapshot refs separately', async () => {
         { refs: [{ bucket: record.bucket, id: record.id }], holder: 'draft' },
         { refs: [{ bucket: 'b', id: 'x' }, { bucket: 'b', id: 'y' }], holder: 'snapshot' },
     ])
-})
-
-test('the ref collector reads memory before any removal, then storage, deduplicated by bucket/id', async () => {
-    const records = { d: { a: { id: 'a', bucket: 'd', position: 0 } }, c: { b: { id: 'b', bucket: 'd', position: 0 } } }
-    const inflight = new Map([['r1', { sessionId: 'c', attachments: [{ bucket: 'd', id: 'a' }, { bucket: 'd', id: 'f' }] }]])
-    const failed = { c: { r2: { sessionId: 'c', attachments: [{ bucket: 'c', id: 'g' }] } }, other: { r3: { attachments: [{ bucket: 'o', id: 'z' }] } } }
-    const collect = createAttachmentRefCollector({
-        records,
-        inflightEntries: () => inflight.values(),
-        failedEntries: () => Object.values(failed).flatMap(Object.values),
-        storage: {
-            getDraftAttachmentsBySession: async id => (id === 'd' ? [{ id: 'stored', bucket: 'd' }, { id: 'a', bucket: 'd' }] : []),
-            getAllInflightSends: async () => ({ r9: { sessionId: 'd', attachments: [{ bucket: 'd', id: 'old' }] }, r8: { sessionId: 'x', attachments: [{ bucket: 'x', id: 'no' }] } }),
-        },
-    })
-    const pending = collect(['d', 'c'])
-    // Removal right after the call cannot hide what memory held.
-    delete records.d
-    delete records.c
-    inflight.clear()
-    delete failed.c
-    const refs = await pending
-    assert.deepEqual(refs.map(r => `${r.bucket}/${r.id}`).sort(), ['c/g', 'd/a', 'd/b', 'd/f', 'd/old', 'd/stored'])
-})
-
-// ── Ephemeral discard, recovery and binding ──────────────────────────────────
-
-function ephemeralStore(env, overrides = {}) {
-    const inflight = new Map()
-    const released = []
-    const cleared = []
-    const collect = createAttachmentRefCollector({
-        records: env.records,
-        inflightEntries: () => inflight.values(),
-        failedEntries: () => Object.values(store.localState.failedSends).flatMap(Object.values),
-        storage: { getDraftAttachmentsBySession: async () => [], getAllInflightSends: async () => ({}) },
-    })
-    const store = {
-        sessions: { draft: { id: 'draft', project_id: 'p', provider: 'codex', draft: true, ephemeral: true } },
-        processStates: {}, sessionItems: {},
-        localState: {
-            ephemeralControls: {}, draftAliases: env.aliases, optimisticMessages: {}, failedSends: {},
-            attachmentRecords: env.records, attachmentRuntime: env.runtime,
-        },
-        _saveDraftToIndexedDB() {}, recomputeVisualItems() {}, rekeyMruSession() {}, removeMruSession() {},
-        _rekeyEphemeralInflight(oldId, newId) { for (const entry of inflight.values()) if (entry.sessionId === oldId) entry.sessionId = newId },
-        _clearEphemeralInflight(id) { for (const [key, entry] of inflight) if (entry.sessionId === id) inflight.delete(key); delete store.localState.failedSends[id] },
-        _dropInflightSend(id) { inflight.delete(id) },
-        rebindDraftAttachments: (oldId, newId) => env.actions.rebindDraftAttachments(oldId, newId),
-        ...createEphemeralActions({
-            uuid: () => 'recovered',
-            saveControl: async () => {}, deleteControl: async () => {}, deleteSession: async () => {},
-            clearContent: async id => { cleared.push(id); await env.actions.forgetAttachments(id) },
-            stop: async () => {}, navigate: async () => {}, buildPrompt: () => ({}),
-            collectAttachmentRefs: ids => collect(ids),
-            releaseAttachmentRefs: async refs => { released.push(refs); await env.actions.releaseAttachments(refs) },
-            ...overrides,
-        }),
-    }
-    Object.assign(store, createSendFailureActions(inflight))
-    return { store, inflight, released, cleared }
-}
-
-test('ephemeral Discard collects draft, canonical, failed-send and in-flight refs before purging, then releases them once', async () => {
-    const env = createEnv()
-    const { store, inflight, released, cleared } = ephemeralStore(env)
-    const draftRecord = await env.add('draft', 'draft.png')
-    store.promoteEphemeralSession('draft', { text: 'hello' })
-    await store.bindEphemeralSession('draft', 'canonical')
-    const canonicalRecord = await env.add('canonical', 'canonical.txt', 'text/plain')
-    inflight.set('r1', { sessionId: 'canonical', attachments: [{ bucket: 'draft', id: 'sent' }, { bucket: draftRecord.bucket, id: draftRecord.id }] })
-    store.localState.failedSends.canonical = { r2: { sessionId: 'canonical', attachments: [{ bucket: 'draft', id: 'failed' }] } }
-
-    const discarding = store.discardEphemeralSession('canonical')
-    assert.equal(store.sessions.canonical, undefined)
-    assert.equal(inflight.size, 0)
-    await discarding
-    await flush()
-    assert.equal(released.length, 1)
-    const refs = released[0].map(r => `${r.bucket}/${r.id}`).sort()
-    assert.deepEqual(refs, [`canonical/${canonicalRecord.id}`, `draft/${draftRecord.id}`, 'draft/failed', 'draft/sent'].sort())
-    assert.deepEqual(env.deletes().sort(), released[0].map(deleteUrl).sort())
-    assert.deepEqual(cleared.sort(), ['canonical', 'draft'])
-    assert.equal(env.rows.size, 0)
-})
-
-test('internal ephemeral purges and recovery only forget locally', async () => {
-    const env = createEnv()
-    const { store, released } = ephemeralStore(env)
-    const record = await env.add('draft', 'kept.png')
-    store.promoteEphemeralSession('draft', { text: 'hello' })
-    const recovered = store.recoverEphemeralDraft('draft')
-    await flush()
-    assert.equal(recovered, 'recovered')
-    const moved = env.actions.getRecords('recovered')[0]
-    assert.equal(moved.id, record.id)
-    assert.equal(moved.bucket, 'draft')
-    assert.equal(env.rows.get(record.id).sessionId, 'recovered')
-    await store.purgeEphemeralContent(['recovered'])
-    await flush()
-    assert.deepEqual(released, [])
-    assert.deepEqual(env.deletes(), [])
-    assert.deepEqual(env.actions.getRecords('recovered'), [])
-    assert.equal(env.rows.size, 0)
-})
-
-test('ephemeral binding rehomes unsent records before the old draft disappears', async () => {
-    const env = createEnv()
-    const { store } = ephemeralStore(env)
-    const record = await env.add('draft', 'unsent.png')
-    store.promoteEphemeralSession('draft', { text: 'hello' })
-    await store.bindEphemeralSession('draft', 'canonical')
-    await flush()
-    assert.equal(env.records.draft, undefined)
-    assert.equal(env.actions.getRecords('canonical')[0].id, record.id)
-    assert.equal(env.actions.getRecords('canonical')[0].bucket, 'draft')
-    assert.equal(env.rows.get(record.id).sessionId, 'canonical')
-    assert.deepEqual(env.deletes(), [])
-})
-
-test('a persisted discard intention repeats the explicit release safely', async () => {
-    const env = createEnv()
-    const refs = [{ bucket: 'draft', id: 'stored' }]
-    const releases = []
-    const { store } = ephemeralStore(env, {
-        collectAttachmentRefs: async () => refs,
-        releaseAttachmentRefs: async value => { releases.push(value); await env.actions.releaseAttachments(value) },
-    })
-    await store.purgeEphemeralContent(['draft', 'canonical'], { releaseAttachments: true })
-    await store.purgeEphemeralContent(['draft', 'canonical'], { releaseAttachments: true })
-    await flush()
-    assert.deepEqual(releases, [refs, refs])
-    assert.deepEqual(env.deletes(), [deleteUrl(refs[0]), deleteUrl(refs[0])])
 })
 
 // ── Ownership matrix ─────────────────────────────────────────────────────────
@@ -559,9 +423,8 @@ test('ownership matrix: every cleanup caller uses its required operation', () =>
     for (const name of ['async cleanupOrphanDraftSessions(', 'async _dropOrphanAttachments(', '_dropInflightSend(requestId) {', 'removeFailedSend(sessionId, requestId) {', 'resolveInflightSends(sessionId, items) {']) {
         assert.doesNotMatch(between(data, name, '\n        },\n'), /releaseAttachments|releaseRef/, name)
     }
-    const hydrateDrafts = between(data, 'async hydrateDraftSessions(', '\n        },\n')
-    assert.match(hydrateDrafts, /purgeEphemeralContent\(\[draftId, control\.canonicalId\], \{ releaseAttachments: true \}\)/)
-    assert.match(hydrateDrafts, /purgeEphemeralContent\(\[sessionId, draft\.ephemeralDraftId, control\.canonicalId\], \{ releaseAttachments: true \}\)/)
+    // Draft hydration only restores: it never releases a staged ref.
+    assert.doesNotMatch(between(data, 'async hydrateDraftSessions(', '\n        },\n'), /releaseAttachments|releaseRef/)
     assert.match(between(data, 'deleteDraftSession(sessionId, {', '\n        },\n'), /releaseAttachments \? this\.releaseAttachments\(/)
 
     const popover = read('../components/message/AgentSettingsPopover.vue')

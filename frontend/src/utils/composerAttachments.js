@@ -584,50 +584,6 @@ export function composerStripItems({ legacyMedias = [], chips = [], failedLegacy
     ]
 }
 
-/**
- * Collector of every staged ref held for some session ids (ephemeral Discard,
- * §6.1.4): their draft records, in-flight and failed-send snapshots in
- * memory, then the stored draft records and snapshots (a discard hydrated
- * before them). The memory part is read synchronously when the collector is
- * called, so the caller may remove its local state right after the call.
- *
- * @param {object} deps
- * @param {object} deps.records - `sessionId → {id → record}`
- * @param {() => Iterable<object>} deps.inflightEntries
- * @param {() => Iterable<object>} deps.failedEntries
- * @param {{getDraftAttachmentsBySession: Function, getAllInflightSends: Function}} deps.storage
- * @returns {(ids: string[]) => Promise<Array<{bucket: string, id: string}>>}
- */
-export function createAttachmentRefCollector({ records, inflightEntries, failedEntries, storage }) {
-    return function collectAttachmentRefs(ids) {
-        const wanted = new Set(ids.filter(Boolean))
-        const refs = []
-        for (const id of wanted) {
-            for (const record of Object.values(records[id] || {})) refs.push({ bucket: record.bucket, id: record.id })
-        }
-        for (const entry of [...inflightEntries(), ...failedEntries()]) {
-            if (wanted.has(entry?.sessionId)) refs.push(...snapshotAttachmentRefs(entry))
-        }
-        return (async () => {
-            for (const id of wanted) {
-                try {
-                    for (const row of await storage.getDraftAttachmentsBySession(id)) refs.push({ bucket: row.bucket, id: row.id })
-                } catch (error) {
-                    console.warn('Failed to read draft attachment records:', error)
-                }
-            }
-            try {
-                for (const entry of Object.values(await storage.getAllInflightSends())) {
-                    if (wanted.has(entry?.sessionId)) refs.push(...snapshotAttachmentRefs(entry))
-                }
-            } catch (error) {
-                console.warn('Failed to read in-flight send snapshots:', error)
-            }
-            return uniqueRefs(refs)
-        })()
-    }
-}
-
 // ── HTTP helpers (spec §6.1.2) ───────────────────────────────────────────────
 
 function jsonPost(fetchFn, url, body) {
@@ -1040,7 +996,7 @@ export function createComposerAttachments(deps) {
 
     /**
      * Rehome the unsent records of a draft onto its canonical id (Codex
-     * `bindDraftSession`, ephemeral binding and recovery), before the old
+     * `bindDraftSession`), before the old
      * draft is deleted. The records keep their id, bucket, relative order,
      * `File`, upload attempt and chip state (all keyed by attachment id); they
      * are appended after the records the target already holds. The move is

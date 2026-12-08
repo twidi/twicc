@@ -16,7 +16,7 @@ async function flush() {
     await nextTick()
 }
 
-function fixture(t, { ephemeral = ref(false) } = {}) {
+function fixture(t) {
     t.mock.timers.enable({ apis: ['setTimeout'] })
     const anchor = ref({ seq: 1, rowLineNum: 1, requestId: 'send' })
     const active = ref(true), enabled = ref(true), ready = ref(true), sessionId = ref('s')
@@ -59,7 +59,7 @@ function fixture(t, { ephemeral = ref(false) } = {}) {
     let scope, follow
     function mount() {
         scope = effectScope()
-        follow = scope.run(() => useAssistantTextFollow({ anchor, active, enabled, rows, sessionId, sourceRows, ephemeral,
+        follow = scope.run(() => useAssistantTextFollow({ anchor, active, enabled, rows, sessionId, sourceRows,
             scrollerRef: shallowRef(scroller), anchorIsReady: () => true, viewReady: () => ready.value,
             getActivityHeight: () => activityHeight.value,
             now: () => time, storage, eventTarget: null }))

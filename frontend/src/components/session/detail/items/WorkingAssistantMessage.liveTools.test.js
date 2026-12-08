@@ -15,7 +15,6 @@ import * as remoteMessages from '../../../../i18n/remoteMessages.js'
 import * as uiMessages from '../../../../i18n/uiMessages.js'
 import * as browserTime from '../../../../i18n/browserTime.js'
 import * as toolStatusDelay from '../../../../utils/toolStatusDelay.js'
-import * as ephemeralSessions from '../../../../utils/ephemeralSessions.js'
 import { normalizeChatTimestamp, placeSessionEvents, orderCompactItems } from '../../../../utils/chatEvents/placement.js'
 import { projectEventSegments } from '../../../../utils/chatEvents/segments.js'
 import { createVisualItemsViews } from '../../../../utils/visualItemsViews.js'
@@ -80,7 +79,7 @@ function setup(t, { mode = DISPLAY_MODE.NORMAL, items = [user(1), text(2)], sess
     const deps = { placeSessionEvents, projectEventSegments, mergeSessionEventRows, insertEventDaySeparators, jsonValuesEqual,
         useSettingsStore: () => settings, DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM, computeVisualItems, visualItemEqual,
         insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor, markMessageBlocks, sameTextBlockRole, visualTurnIndex, orderCompactItems, getParsedContent, setParsedContent,
-        buildBackgroundWorkStatusLines, isBufferActive, isLaunchedEphemeral: ephemeralSessions.isLaunchedEphemeral, toRaw: Vue.toRaw,
+        buildBackgroundWorkStatusLines, isBufferActive, toRaw: Vue.toRaw,
         normalizeChatTimestamp, debugAppendSafeSessions: new Set(), visualItemsViews: views }
     const built = new Function(...Object.keys(deps), `${helperSource}\nreturn { actions: { ${recomputeSource}\n${viewActionsSource} }, getters: { ${gettersSource} } }`)(...Object.values(deps))
     let recomputes = 0
@@ -109,9 +108,8 @@ function setup(t, { mode = DISPLAY_MODE.NORMAL, items = [user(1), text(2)], sess
     const hidePage = () => { page.hidden = true }
     const showPage = () => { page.hidden = false; store.flushShownVisualItems() }
 
-    const dispatch = new Function('store', 'isLaunchedEphemeral', 'msg', `switch (msg.type) { ${processToolsCase} }`)
-    const sendTools = (tools, last, sessionId = 'main') => dispatch(store, ephemeralSessions.isLaunchedEphemeral,
-        { type: 'process_tools', session_id: sessionId, tools, last_started_id: last })
+    const dispatch = new Function('store', 'msg', `switch (msg.type) { ${processToolsCase} }`)
+    const sendTools = (tools, last, sessionId = 'main') => dispatch(store, { type: 'process_tools', session_id: sessionId, tools, last_started_id: last })
 
     const props = Vue.reactive({ sessionId: 'main', liveTools })
     const { renderer, root } = makeRenderer()
@@ -247,19 +245,6 @@ test('a line reused for another session follows that session only', async t => {
     v.sendTools([], null)
     await v.elapse(0)
     assert.equal(v.line(), 'Claude is running', 'the previous session no longer drives the line')
-})
-
-test('a launched ephemeral session never shows tools', async t => {
-    const v = setup(t, { sessions: { main: { id: 'main', provider: 'claude_code', cwd: '/w', ephemeral: true } } })
-    v.sendTools([read1()], 't1')
-    assert.deepEqual(v.store.processStates.main.tools, [], 'the handler skips the message')
-    // Tools can also come with a process state snapshot: the line ignores them too.
-    v.store.processStates.main.tools = [read1()]
-    v.store.processStates.main.lastStartedToolId = 't1'
-    v.store.syncWorkingTools('main')
-    v.store.recomputeVisualItems('main')
-    await v.elapse(500)
-    assert.equal(v.line(), 'Claude is thinking')
 })
 
 test('the process ending clears the tools', async t => {

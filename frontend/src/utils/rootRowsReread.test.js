@@ -162,8 +162,8 @@ test('the session_updated handler notes the frame of its row', () => {
     const noted = []
     const store = { getSession: () => null, areProjectSessionsFetched: () => false, areAllProjectsSessionsFetched: false,
         noteIgnoredSessionDetailPlacement() {} }
-    new Function('store', 'console', 'msg', 'noteRowFrame', 'isLaunchedEphemeral', 'isProjectInFetchedWorkspace',
+    new Function('store', 'console', 'msg', 'noteRowFrame', 'isProjectInFetchedWorkspace',
         `switch (msg.type) { ${code} }`)(store, console, { type: 'session_updated', session: { id: 's', project_id: 'p' } },
-        id => noted.push(id), () => false, () => false)
+        id => noted.push(id), () => false)
     assert.deepEqual(noted, ['s'])
 })

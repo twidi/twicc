@@ -48,7 +48,6 @@ function fixture({ fetched = false, lastLine = 2, stallMs = 30000, logger = quie
     const rereads = [], readsAt = []
     let respond = async url => ({ ok: true, json: async () => copy(url.includes('metadata') ? metadata : transcript) })
     const deps = { i18n, hasContent, getParsedContent, clearParsedContent, setParsedContent, INITIAL_ITEMS_COUNT, DISPLAY_LEVEL, SYNTHETIC_ITEM, toRaw,
-        isLaunchedEphemeral: s => !!s.ephemeral,
         itemsCoverageInFlight: new Function(`return ${source.match(/const itemsCoverageInFlight = (new \w+\(\))/)[1]}`)(),
         readJsonWithProgress: new Function(`return ${source.match(/async function readJsonWithProgress[\s\S]*?\n}\n/)[0]}`)(),
         describeFetchFailure: new Function('i18n', `return ${source.match(/function describeFetchFailure[\s\S]*?\n}\n/)[0]}`)(i18n),

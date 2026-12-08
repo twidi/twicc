@@ -1,5 +1,4 @@
 import { i18n } from '../i18n/index.js'
-import { ephemeralPromptText } from './ephemeralContent.js'
 import { effortIconSrc } from '../utils/effortIcon'
 
 /**
@@ -144,13 +143,6 @@ export class BaseProviderHelpers {
      *        Attachment blocks in SDK format. Providers that don't support
      *        attachments may safely ignore the argument.
      */
-    buildEphemeralUserMessageContent(text, attachments = [], timestamp = null) {
-        const content = this.buildOptimisticUserMessageContent(ephemeralPromptText(text, attachments))
-        // This local message is permanent until Discard, not an optimistic placeholder.
-        delete content.syntheticKind
-        return { ...content, timestamp }
-    }
-
     buildOptimisticUserMessageContent(/* text, attachments */) {
         throw new Error(
             `buildOptimisticUserMessageContent() not implemented for provider ${this.constructor.provider}`,

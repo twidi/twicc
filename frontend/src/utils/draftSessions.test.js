@@ -41,3 +41,14 @@ test('the writer field list includes the peer message links', () => {
     // The legacy scalar is no longer written: the list replaces it.
     assert.equal('peerMessageId' in stored, false)
 })
+
+test('a serialized record is always a draft and never carries an ephemeral field', () => {
+    // A draft stored before the removal can still hold the old fields: the next write drops them.
+    const session = { ...draft(), ephemeral: true, ephemeralPhase: 'running', ephemeralPrompt: { text: 'x' } }
+    const stored = JSON.parse(JSON.stringify(serializeDraftSession(session)))
+    assert.equal(stored.draft, true)
+    assert.deepEqual(Object.keys(stored).filter(key => key.startsWith('ephemeral')), [])
+
+    const { draft: _flag, ...withoutFlag } = draft()
+    assert.equal(serializeDraftSession(withoutFlag).draft, true)
+})

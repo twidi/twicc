@@ -176,13 +176,3 @@ test('idle bubble before the working row keeps today\'s result', () => {
     markLiveTimestampAnchor(items)
     assert.deepEqual(anchors(items), [])
 })
-
-test('live timestamp anchor: none after an ephemeral result', () => {
-    const result = SYNTHETIC_ITEM.EPHEMERAL_RESULT
-    const items = [
-        vi(2, 'assistant_message', { isBlockStart: true }),
-        vi(result.lineNum, 'assistant_message', { syntheticKind: result.kind, isBlockEnd: true }),
-    ]
-    markLiveTimestampAnchor(items)
-    assert.deepEqual(anchors(items), [])
-})

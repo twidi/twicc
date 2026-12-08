@@ -15,21 +15,7 @@ const enabled = { titleAutoApply: true, titleGenerationEnabled: true }
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 const view = read('../views/SessionView.vue')
 const dialog = read('../components/session/detail/SessionRenameDialog.vue')
-const watcher = read('../composables/useAutoApplyTitle.js')
 const data = read('../stores/data.js')
-
-test('requests automatic suggestions only for ephemeral sessions with both settings enabled', () => {
-    for (const [session, settings, expected] of [
-        [{ ephemeral: true }, enabled, true],
-        [{ draft: true }, enabled, false],
-        [{ draft: false }, enabled, false],
-        [{ ephemeral: true }, { ...enabled, titleAutoApply: false }, false],
-        [{ ephemeral: true }, { ...enabled, titleGenerationEnabled: false }, false],
-        [null, enabled, false],
-    ]) {
-        assert.equal(title.shouldRequestAutomaticTitle?.(session, settings), expected)
-    }
-})
 
 test('shows the automatic hint only for automatic titles without a pending user title', () => {
     for (const [session, expected] of [
@@ -50,21 +36,14 @@ test('builds a trimmed title PATCH without filtering unchanged text', () => {
 
 const draftTitle = read('../composables/draftTitleRequest.js')
 
-function runNeedsTitle(session, settings = enabled, sent = true) {
+// The draft is not passed: the handler reads only the settings.
+function runNeedsTitle(_session, settings = enabled) {
     const calls = []
     const start = draftTitle.indexOf('export function handleDraftNeedsTitle(')
     const code = draftTitle.slice(start, draftTitle.indexOf('\n// ', start)).replace('export function', 'function')
-    new Function('useDataStore', 'useSettingsStore', 'requestTitleSuggestion', 'shouldRequestAutomaticTitle', 'openDialog',
-        `${code}; handleDraftNeedsTitle('s', 'p', () => openDialog({ showHint: true }))`)(
-        () => ({
-            getSession: () => session,
-            getDraftMessage: () => ({ message: '  Prompt  ' }),
-            registerPendingTitleAutoApply: (...args) => calls.push(['register', ...args]),
-            clearPendingTitleAutoApply: (...args) => calls.push(['clear', ...args]),
-        }),
-        () => ({ isTitleAutoApply: settings.titleAutoApply, isTitleGenerationEnabled: settings.titleGenerationEnabled, getTitleSystemPrompt: 'Summarize {text}' }),
-        (...args) => { calls.push(['request', ...args]); return sent },
-        title.shouldRequestAutomaticTitle,
+    new Function('useSettingsStore', 'openDialog',
+        `${code}; handleDraftNeedsTitle(() => openDialog({ showHint: true }))`)(
+        () => ({ isTitleAutoApply: settings.titleAutoApply, isTitleGenerationEnabled: settings.titleGenerationEnabled }),
         options => calls.push(['dialog', options]),
     )
     return calls
@@ -73,15 +52,19 @@ function runNeedsTitle(session, settings = enabled, sent = true) {
 test('real sessions and regular drafts leave automatic title generation to the backend', () => {
     assert.deepEqual(runNeedsTitle({ draft: false }), [])
     assert.deepEqual(runNeedsTitle({ draft: true }), [])
-    assert.match(draftTitle, /shouldRequestAutomaticTitle\(store\.getSession\(sessionId\),/)
+    assert.doesNotMatch(draftTitle, /requestTitleSuggestion/)
     // The session page and the home composer share this handler.
-    assert.match(view, /handleDraftNeedsTitle\(sessionId\.value, projectId\.value, \(\) => sessionHeaderRef\.value\?\.openRenameDialog\(\{ showHint: true \}\)\)/)
+    assert.match(view, /handleDraftNeedsTitle\(\(\) => sessionHeaderRef\.value\?\.openRenameDialog\(\{ showHint: true \}\)\)/)
 })
 
-test('ephemeral suggestions register before the request and clear an unsent request', () => {
-    assert.deepEqual(runNeedsTitle({ ephemeral: true }, enabled, false), [
-        ['register', 's', 'p'], ['request', 's', 'Prompt', 'Summarize {text}'], ['clear', 's'],
-    ])
+test('a draft opens the rename dialog with automatic titles off and returns with them on', () => {
+    for (const setting of ['titleAutoApply', 'titleGenerationEnabled']) {
+        assert.deepEqual(runNeedsTitle({ draft: true }, { ...enabled, [setting]: false }), [
+            ['dialog', { showHint: true }],
+        ])
+    }
+    // The backend titles the session once it exists: nothing to do in the browser.
+    assert.deepEqual(runNeedsTitle({ draft: true }, enabled), [])
 })
 
 test('either disabled setting keeps the contextual rename dialog', () => {
@@ -90,64 +73,6 @@ test('either disabled setting keeps the contextual rename dialog', () => {
             ['dialog', { showHint: true }],
         ])
     }
-})
-
-function runAutoApply(session, entry) {
-    const pending = { s: { projectId: 'p' } }
-    const saved = []
-    const patches = []
-    const store = {
-        localState: { pendingTitleAutoApply: pending },
-        getSession: () => session,
-        getTitleSuggestion: () => entry?.suggestion || null,
-        getTitleSuggestionEntry: () => entry,
-        clearPendingTitleAutoApply: sid => { delete pending[sid] },
-        setDraftTitle: (...args) => saved.push(args),
-        renameSession: (...args) => patches.push(args),
-    }
-    const code = watcher.slice(watcher.indexOf('let started')).replace('export function', 'function')
-    new Function('watchEffect', 'useDataStore', `${code}; startAutoApplyTitleWatcher()`)(effect => effect(), () => store)
-    return { pending, saved, patches }
-}
-
-test('auto-apply persists ephemeral titles locally', () => {
-    const session = { ephemeral: true, title: null }
-    assert.deepEqual(runAutoApply(session, { suggestion: 'Suggested' }), {
-        pending: {}, saved: [['s', 'Suggested']], patches: [],
-    })
-    assert.equal(session.title, 'Suggested')
-})
-
-test('auto-apply keeps a manual ephemeral title', () => {
-    const session = { ephemeral: true, title: 'Manual' }
-    assert.deepEqual(runAutoApply(session, { suggestion: 'Suggested' }).saved, [['s', 'Manual']])
-    assert.equal(session.title, 'Manual')
-})
-
-test('a failed suggestion clears its pending intent without changing the title', () => {
-    const session = { ephemeral: true, title: null }
-    assert.deepEqual(runAutoApply(session, { suggestion: null }), { pending: {}, saved: [], patches: [] })
-    assert.equal(session.title, null)
-})
-
-test('auto-apply clears accidental non-ephemeral intents before any title mutation', () => {
-    for (const session of [{ draft: false, title: null }, { draft: true, title: 'Manual' }]) {
-        for (const entry of [null, { suggestion: 'Suggested' }]) {
-            const oldTitle = session.title
-            assert.deepEqual(runAutoApply(session, entry), { pending: {}, saved: [], patches: [] })
-            assert.equal(session.title, oldTitle)
-        }
-    }
-    assert.doesNotMatch(watcher, /\brenameSession\s*\(/)
-})
-
-test('an absent session or a pending suggestion waits without changing local state', () => {
-    assert.deepEqual(runAutoApply(null, { suggestion: 'Suggested' }), {
-        pending: { s: { projectId: 'p' } }, saved: [], patches: [],
-    })
-    assert.deepEqual(runAutoApply({ ephemeral: true, title: null }, null), {
-        pending: { s: { projectId: 'p' } }, saved: [], patches: [],
-    })
 })
 
 async function saveTitle(session, input) {
@@ -205,14 +130,6 @@ test('renameSession sends a real PATCH even when the current title is unchanged'
     await store.renameSession('p', 's', 'Current')
     assert.deepEqual(requests, [['/api/projects/p/sessions/s/', 'PATCH', { title: 'Current' }]])
     assert.equal(store.sessions.s.title_origin, 'user')
-})
-
-test('canonical real-session binding drops automatic intents without transferring them', () => {
-    const start = data.indexOf('        async bindDraftSession(')
-    const binding = data.slice(start, data.indexOf('        /**', start))
-    assert.doesNotMatch(binding, /pendingTitleAutoApply\[sessionId\]\s*=/)
-    assert.match(binding, /clearPendingTitleAutoApply\(draftId\)/)
-    assert.ok(binding.indexOf('clearPendingTitleAutoApply(draftId)') < binding.indexOf('if (draftId === sessionId)'))
 })
 
 test('server title and origin updates preserve the text typed in the dialog', async () => {

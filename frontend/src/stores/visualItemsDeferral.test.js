@@ -89,7 +89,7 @@ function makeStore({ body = actionSource, document = null, onSkip = null } = {})
         jsonValuesEqual, useSettingsStore: () => settings, DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM, computeVisualItems,
         visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor, markMessageBlocks, sameTextBlockRole, visualTurnIndex, orderCompactItems, getParsedContent,
         setParsedContent, hasContent, getPrefixSuffixBoundaries, buildBackgroundWorkStatusLines, toRaw, normalizeChatTimestamp,
-        isLaunchedEphemeral: () => false, getProviderHelpers: () => ({ matchesStreamingBlock }), createStreamPublicationIdentity,
+        getProviderHelpers: () => ({ matchesStreamingBlock }), createStreamPublicationIdentity,
         // Each streamed row drains its text at once (an active buffer that keeps up): the row shows the whole text.
         ...instantBuffers(),
         clearBlockInactivityTimer() {}, STREAM_BLOCK_INACTIVITY_MS: 2000, setTimeout: () => 0,
@@ -510,7 +510,6 @@ test('locale refresh updates loaded day labels and preserves deferred rows until
     store.localState.optimisticMessages.optimisticOnly = {}
     const calls = [], recompute = store.recomputeVisualItems
     store.recomputeVisualItems = id => { calls.push(id); if (id === 'main') recompute(id) }
-    store.refreshLocalizedSyntheticContent = () => {}
     const localeStart = source.indexOf('watch(i18n.global.locale, () => {')
     const localeEnd = source.indexOf('\n    })', localeStart) + '\n    })'.length
     const stop = new Function('watch', 'i18n', 'store', 'return ' + source.slice(localeStart, localeEnd))(watch, i18n, store)

@@ -281,7 +281,6 @@ for (const status of ['staged', 'dispatched']) it(`reload after ${status} retain
     const h = production()
     h.disk.sends.local = { ...outgoing(), sessionId: 's', status, sentAt: 1 }
     h.state.localState.draftAliases = {}
-    h.state.isEphemeralDiscarded = () => false
     h.state.auditAllLoadedInflightSends = () => {}
     Object.assign(h.state, createSendFailureActions(h.pending, { deleteInflight: async id => { delete h.disk.sends[id] } }))
     h.state._applySendFailure = (id, entry, info) => {
@@ -305,10 +304,9 @@ for (const status of ['staged', 'dispatched']) it(`reload after ${status} retain
 })
 it('correlated uncertain failure stays locked while a definite failure releases only its batches', () => {
     const h = production()
-    const deps = { i18n, t: i18n.global.t, isLaunchedEphemeral: () => false, PROCESS_STATE: { STARTING: 'starting' },
+    const deps = { i18n, t: i18n.global.t, PROCESS_STATE: { STARTING: 'starting' },
         saveInflightSend: async () => {} }
     h.state.localState.draftAliases = {}; h.state.processStates = {}
-    h.state.dropDiscardedSendFailure = () => false
     h.state._materializeFailedSendItem = send => ({ failedSend: send })
     h.state.recomputeVisualItems = () => {}
     h.state._removeMidTurnMessage = () => null
@@ -615,8 +613,6 @@ function recoveryBrowser(status, storedStatus = 'dispatched') {
     h.state.sessions.s.project_id = 'p'
     h.state.localState.draftAliases = {}
     h.state.processStates = {}
-    h.state.isEphemeralDiscarded = () => false
-    h.state.dropDiscardedSendFailure = () => false
     h.state._materializeFailedSendItem = send => ({ failedSend: send })
     h.state.recomputeVisualItems = () => {}
     h.state._removeMidTurnMessage = () => null
@@ -626,7 +622,7 @@ function recoveryBrowser(status, storedStatus = 'dispatched') {
     Object.assign(h.state, storeActions({
         getAllInflightSends: async () => structuredClone(h.disk.sends), inflightSends: h.pending,
         deleteInflightSend: async id => { delete h.disk.sends[id] }, retainsAsyncQuestionSend: questions.retainsAsyncQuestionSend,
-        INFLIGHT_SEND_TTL_MS: 10, isLaunchedEphemeral: () => false, PROCESS_STATE: { STARTING: 'starting' },
+        INFLIGHT_SEND_TTL_MS: 10, PROCESS_STATE: { STARTING: 'starting' },
         saveInflightSend: async (id, entry) => { h.disk.sends[id] = structuredClone(entry) },
         updateInflightSend: async (id, patch) => { if (h.disk.sends[id]) h.disk.sends[id] = { ...h.disk.sends[id], ...patch } },
     }, ['hydrateInflightSends', '_applySendFailure', 'markReconciledUncertain']))

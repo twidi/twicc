@@ -5,8 +5,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { addPeerMessageLink, removePeerMessageLink, restorePeerMessageIds } from '../utils/peerDraftLinks.js'
-import { isLaunchedEphemeral } from '../utils/ephemeralSessions.js'
-import { ephemeralFields, serializeDraftSession } from '../utils/draftSessions.js'
+import { serializeDraftSession } from '../utils/draftSessions.js'
 import { moveSessionKeyed } from '../utils/sendAnchor.js'
 
 const source = readFileSync(new URL('./data.js', import.meta.url), 'utf8')
@@ -20,18 +19,15 @@ function fixture({ drafts = {} } = {}) {
     const posts = []
     const saved = new Map()
     const deps = {
-        addPeerMessageLink, removePeerMessageLink, restorePeerMessageIds, ephemeralFields, isLaunchedEphemeral,
-        moveSessionKeyed,
+        addPeerMessageLink, removePeerMessageLink, restorePeerMessageIds, moveSessionKeyed,
         apiFetch: async (url, options) => {
             posts.push({ url, body: JSON.parse(options.body) })
             return { ok: true }
         },
         // hydrateDraftSessions
-        loadEphemeralControls: async () => ({}),
         getAllDraftSessions: async () => drafts,
         useSettingsStore: () => ({ defaultProvider: 'claude_code', isClaudeHybridEnabled: false }),
         resolveProjectDefaultProvider: () => null,
-        setParsedContent() {}, getProviderHelpers: () => ({}),
         // bindDraftSession: its lazy router import, stubbed.
         importRouter: async () => ({ router: { currentRoute: { value: { params: {} } } } }),
     }
@@ -44,14 +40,13 @@ function fixture({ drafts = {} } = {}) {
         processStates: {},
         projects: {},
         localState: {
-            pendingPeerDeliveries: {}, pendingDraftBindings: {}, ephemeralControls: {}, ephemeralIds: {},
+            pendingPeerDeliveries: {}, pendingDraftBindings: {},
             optimisticMessages: {}, titleSuggestions: {}, draftAliases: {},
         },
         ...actions,
         _saveDraftToIndexedDB(id) { saved.set(id, JSON.parse(JSON.stringify(serializeDraftSession(this.sessions[id])))) },
         _pickAgentSettings: () => ({}),
         _resolveDraftAgentSettings: () => ({}),
-        clearPendingTitleAutoApply() {},
         recomputeVisualItems() {},
         rebindDraftAttachments: async () => {},
         rekeyMruSession() {},
@@ -186,4 +181,18 @@ test('a bound draft without bubble or optimistic message does not recompute', as
     store.sessions.c = { id: 'c', project_id: 'p', provider: 'codex', draft: false }
     await store.bindDraftSession('d', 'c')
     assert.deepEqual(recomputed, [])
+})
+
+test('a hydrated record is a normal draft, even without a draft flag or with an old ephemeral flag', async () => {
+    const { store } = fixture({
+        drafts: {
+            noflag: { projectId: 'p', provider: 'claude_code' },
+            // An unsent ephemeral draft stored before the removal stays a normal draft (D5).
+            flagged: { projectId: 'p', provider: 'claude_code', draft: true, ephemeral: true },
+        },
+    })
+    await store.hydrateDraftSessions()
+    assert.equal(store.sessions.noflag.draft, true)
+    assert.equal(store.sessions.flagged.draft, true)
+    assert.equal('ephemeral' in store.sessions.flagged, false)
 })

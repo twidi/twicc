@@ -68,7 +68,7 @@ function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLi
         getProviderHelpers: () => helpers, getParsedContent, setParsedContent,
         optimisticAttachmentFields: () => ({}), snapshotAttachments: attachments => attachments,
         useSettingsStore: () => settings, inflightSends,
-        i18n, isLaunchedEphemeral: () => false, clearParsedContent, toRaw, MID_TURN_ORPHAN_GRACE_MS: 0,
+        i18n, clearParsedContent, toRaw, MID_TURN_ORPHAN_GRACE_MS: 0,
         MID_TURN_NOT_TAKEN_CODE, carriesAsyncQuestionAnswers,
         saveInflightSend: async (id, entry) => { calls.saved.push([id, entry]); records.set(id, entry) },
         updateInflightSend: async (id, info) => { if (records.has(id)) Object.assign(records.get(id), info) },
@@ -125,14 +125,12 @@ function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLi
             getSession(id) { return this.sessions[id] },
             recomputeVisualItems() { calls.recompute++ },
             _setSendAnchor(...args) { calls.anchor.push(args) },
-            promoteEphemeralSession() { return false },
             setOptimisticMessage(...args) { calls.optimistic.push(args) },
             setProcessState() {},
             registerInflightSend(id, snapshot) { inflightSends.set(id, { ...snapshot, sentAt: 1 }) },
             clearOptimisticMessage() { calls.clearedOptimistic++ },
             clearOptimisticMessageIfMatched() {},
             _retireStreamingBlocks() {},
-            dropDiscardedSendFailure() { return false },
             releaseAsyncQuestionSendLock() {},
             lockAsyncQuestionSend() {},
             _dropInflightSend(id) { calls.dropped = [...(calls.dropped ?? []), id]; inflightSends.delete(id) },
@@ -257,6 +255,22 @@ test('an idle send keeps the idle bubble path', () => {
     assert.equal(entry.midTurnSendPoint, null)
     assert.deepEqual(f.bubbles(), [])
     assert.equal(f.calls.optimistic.length, 1)
+})
+
+test('noLineExpected is set only for a Claude SDK send during an assistant turn', () => {
+    const cases = [
+        { name: 'Claude SDK in turn', provider: 'claude_code', hybrid: false, state: PROCESS_STATE.ASSISTANT_TURN, expected: true },
+        { name: 'Claude hybrid in turn', provider: 'claude_code', hybrid: true, state: PROCESS_STATE.ASSISTANT_TURN, expected: false },
+        { name: 'Codex in turn', provider: 'codex', hybrid: false, state: PROCESS_STATE.ASSISTANT_TURN, expected: false },
+        { name: 'Claude SDK idle', provider: 'claude_code', hybrid: false, state: PROCESS_STATE.USER_TURN, expected: false },
+        { name: 'Claude SDK without process', provider: 'claude_code', hybrid: false, state: null, expected: false },
+    ]
+    for (const { name, provider, hybrid, state, expected } of cases) {
+        const f = fixture({ state })
+        Object.assign(f.store.sessions.s, { provider, hybrid })
+        f.store.registerOutgoingSend('s', 'p', 'r1', { text: 'hello' })
+        assert.equal(f.inflightSends.get('r1').noLineExpected, expected, name)
+    }
 })
 
 // Removal paths of a mid-turn bubble (spec §A4, §A5).
@@ -535,7 +549,7 @@ function recomputeFixture({ bubble }) {
     const deps = { placeSessionEvents, orderCompactItems, projectEventSegments, mergeSessionEventRows, insertEventDaySeparators,
         jsonValuesEqual, useSettingsStore: () => settings, DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM,
         computeVisualItems, visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor, markMessageBlocks, sameTextBlockRole, visualTurnIndex,
-        getParsedContent, setParsedContent, buildBackgroundWorkStatusLines, isBufferActive, isLaunchedEphemeral: () => false,
+        getParsedContent, setParsedContent, buildBackgroundWorkStatusLines, isBufferActive,
         getProviderHelpers: () => ({}), toRaw, normalizeChatTimestamp,
         debugAppendSafeSessions: new Set(), visualItemsViews: createVisualItemsViews({ document: null }) }
     const helpers = section('function computeLastToolVisible(', '\n/**') + section('function getStreamingItemMetadata(', '\n/**')
@@ -705,7 +719,6 @@ test('the sending tab protects its own live snapshots after a move in another ta
     const sender = fixture({ realAnchor: true, records })
     for (const tab of [owner, sender]) {
         Object.assign(tab.store, createSendFailureActions(tab.inflightSends, { deleteInflight: id => records.delete(id) }))
-        tab.store.isEphemeralDiscarded = () => false
         tab.store.getFailedSend = (session, id) => tab.store.localState.failedSends[session]?.[id]
     }
     const tickets = ['one', 'two'].map(request_id => ({ origin: 'browser', request_id }))
@@ -734,7 +747,6 @@ test('a reconnect audit keeps both snapshots until the sender resumes its reques
     const sender = fixture({ realAnchor: true, records })
     const store = sender.store
     Object.assign(store, createSendFailureActions(sender.inflightSends, { deleteInflight: id => records.delete(id) }))
-    store.isEphemeralDiscarded = () => false
     store.getFailedSend = (session, id) => store.localState.failedSends[session]?.[id]
     store.acknowledgeInflightSend = async (...args) => store.confirmInflightSend(...args)
     store.auditInflightSends = () => store.resolveInflightSends('s', [userLine(10, 'repeat')])
@@ -765,7 +777,6 @@ test('a reload before move failure protects hydrated sends before the first sock
     }]))
     const { store, inflightSends } = fixture({ realAnchor: true, records })
     Object.assign(store, createSendFailureActions(inflightSends, { deleteInflight: id => records.delete(id) }))
-    store.isEphemeralDiscarded = () => false
     store.getFailedSend = (session, id) => store.localState.failedSends[session]?.[id]
     store.auditInflightSends = () => store.resolveInflightSends('s', [userLine(10, 'repeat')])
     store.auditAllLoadedInflightSends = store.auditInflightSends
@@ -791,7 +802,6 @@ test('a duplicate tab checks a hydrated request before deleting its shared snaps
     const duplicate = fixture({ realAnchor: true, records })
     for (const tab of [sender, duplicate]) {
         Object.assign(tab.store, createSendFailureActions(tab.inflightSends, { deleteInflight: id => records.delete(id) }))
-        tab.store.isEphemeralDiscarded = () => false
         tab.store.getFailedSend = (session, id) => tab.store.localState.failedSends[session]?.[id]
         tab.store.auditAllLoadedInflightSends = () => {}
         tab.store.auditInflightSends = () => {}
@@ -832,7 +842,6 @@ test('abandoned shared sends keep recovery while ordinary matches and expired re
     }]))
     const { store, inflightSends } = fixture({ realAnchor: true, records })
     Object.assign(store, createSendFailureActions(inflightSends, { deleteInflight: id => records.delete(id) }))
-    store.isEphemeralDiscarded = () => false
     store.getFailedSend = (session, id) => store.localState.failedSends[session]?.[id]
     store.auditAllLoadedInflightSends = () => {}
     store.auditInflightSends = () => {}
@@ -856,7 +865,6 @@ test('a late held result in another tab cannot recreate a snapshot removed by it
     const records = new Map([['one', { sessionId: 's', text: 'repeat', sentAt: Date.now() }]])
     const { store, inflightSends } = fixture({ realAnchor: true, records })
     Object.assign(store, createSendFailureActions(inflightSends, { deleteInflight: id => records.delete(id) }))
-    store.isEphemeralDiscarded = () => false
     store.getFailedSend = (session, id) => store.localState.failedSends[session]?.[id]
     store.auditAllLoadedInflightSends = () => {}
     store.auditInflightSends = () => {}
@@ -878,7 +886,6 @@ test('a failed send keeps its translated message across a reload', async () => {
     assert.deepEqual(records.get('request').failed.ui_message, descriptor)
 
     const reload = fixture({ realAnchor: true, records })
-    reload.store.isEphemeralDiscarded = () => false
     reload.store.auditAllLoadedInflightSends = () => {}
     await reload.store.hydrateInflightSends()
     const restored = reload.store.localState.failedSends.s.request

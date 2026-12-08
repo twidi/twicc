@@ -39,3 +39,23 @@ test('an ack with a live in-flight entry confirms it even beside a not-taken fai
     assert.equal(inflight.has('r'), false)
     assert.deepEqual(deleted, ['r'])
 })
+
+test('failInflightSend applies the failure directly and ignores an old ephemeral field', () => {
+    const inflight = new Map(), applied = []
+    const store = {
+        sessions: {},
+        localState: { failedSends: {}, draftAliases: {} },
+        ...createSendFailureActions(inflight, { deleteInflight: async () => {} }),
+        _applySendFailure: (requestId, entry, info) => applied.push([requestId, entry.sessionId, info]),
+    }
+    // A record stored before the removal can still hold `ephemeral: true`; its session is not loaded.
+    inflight.set('r1', { sessionId: 'gone', text: 'one', ephemeral: true })
+    inflight.set('r2', { sessionId: 's', text: 'two' })
+    inflight.set('r3', { sessionId: 's', text: 'three', status: 'accepted' })
+    assert.equal(store.failInflightSend('r1', 'boom'), true)
+    assert.equal(store.failInflightSend('r2', 'boom'), true)
+    assert.equal(store.failInflightSend('r3', 'boom'), true)
+    assert.equal(store.failInflightSend('missing', 'boom'), false)
+    assert.deepEqual(applied, [['r1', 'gone', 'boom'], ['r2', 's', 'boom']])
+    assert.deepEqual([...inflight.keys()], ['r3'], 'an accepted send waits for its acknowledgement')
+})

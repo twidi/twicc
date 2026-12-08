@@ -14,7 +14,6 @@ import { recordedCostsFor, resetStatisticsCosts, rowCosts } from '../utils/stati
 import { noteRowFrame, noteRowRead, noteRowRemoval, rereadRootRows, resetRowReads, rowReadPredatesRemoval } from '../utils/rootRowsReread.js'
 import { mergeSidebarPlacement } from '../utils/sidebarPlacement.js'
 import { buildSessionTree } from '../utils/sessionTree.js'
-import { isLaunchedEphemeral } from '../utils/ephemeralSessions.js'
 import { localUiError } from '../i18n/uiMessages.js'
 import { remoteUiError } from '../i18n/remoteMessages.js'
 
@@ -31,10 +30,10 @@ const row = (id, extra = {}) => ({ id, project_id: 'p', parent_session_id: null,
 // Run the real frame case without loading the browser-only WebSocket wiring.
 const updateStart = ws.indexOf("case 'session_updated':")
 const updateCase = ws.slice(updateStart, ws.indexOf("            case '", updateStart + 1))
-const dispatchUpdate = new Function('store', 'msg', 'noteRowFrame', 'isLaunchedEphemeral', 'isProjectInFetchedWorkspace',
+const dispatchUpdate = new Function('store', 'msg', 'noteRowFrame', 'isProjectInFetchedWorkspace',
     `switch (msg.type) { ${updateCase} }`)
 const receiveUpdate = (store, session) =>
-    dispatchUpdate(store, { type: 'session_updated', session }, noteRowFrame, isLaunchedEphemeral, () => false)
+    dispatchUpdate(store, { type: 'session_updated', session }, noteRowFrame, () => false)
 
 let storeCount = 0
 function fixture(sessions, request = null) {

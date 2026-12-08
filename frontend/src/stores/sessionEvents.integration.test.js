@@ -50,7 +50,7 @@ function fixture(t, provider = 'codex', items = tools(provider)) {
     const dependencies = { placeSessionEvents, orderCompactItems, projectEventSegments, setEventSegmentExpanded, mergeSessionEventRows,
         insertEventDaySeparators, jsonValuesEqual, useSettingsStore: () => settings, DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM,
         computeVisualItems, visualItemEqual, insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor, markMessageBlocks, sameTextBlockRole, visualTurnIndex,
-        getParsedContent, setParsedContent, buildBackgroundWorkStatusLines, isBufferActive, isLaunchedEphemeral: () => false,
+        getParsedContent, setParsedContent, buildBackgroundWorkStatusLines, isBufferActive,
         getProviderHelpers: provider => ({ matchesStreamingBlock: provider === 'codex' ? codexMatch : claudeMatch }),
         flushBuffer, destroySessionBuffers, clearBlockInactivityTimer: () => {}, toRaw, normalizeChatTimestamp,
         debugAppendSafeSessions: new Set(), visualItemsViews: createVisualItemsViews({ document: null }) }

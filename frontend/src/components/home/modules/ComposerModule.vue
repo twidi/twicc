@@ -125,7 +125,7 @@ function onProjectChange(nextProjectId) {
 
 function onNeedsTitle() {
     const id = draftId.value
-    handleDraftNeedsTitle(id, projectId.value, () => requestRenameDialog(id))
+    handleDraftNeedsTitle(() => requestRenameDialog(id))
 }
 
 function onSent({ sessionId, projectId: sentProjectId }) {

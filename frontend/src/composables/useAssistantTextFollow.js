@@ -60,7 +60,7 @@ function writePendingTurn(id, value, storage) {
 /** Follow successive assistant text blocks after a local send in this tab. */
 export function useAssistantTextFollow({
     anchor, sessionId, active, rows, transcriptRows = rows, sourceRows = rows, scrollerRef, anchorIsReady,
-    enabled = ref(true), ephemeral = ref(false), viewReady = () => true, getActivityHeight = () => 0, onTextPlaced, storage,
+    enabled = ref(true), viewReady = () => true, getActivityHeight = () => 0, onTextPlaced, storage,
     eventTarget = globalThis.window, now = () => Date.now(),
 }) {
     let job = null
@@ -104,11 +104,6 @@ export function useAssistantTextFollow({
 
     function updateBlock(current) {
         const key = anchor.value?.rowLineNum
-        // A one-shot session keeps its prompt on the optimistic row permanently.
-        if (!current.userLine && ephemeral.value && key === SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum) {
-            current.userLine = key
-            save(current)
-        }
         if (!current.userLine && key > 0) {
             const source = sourceRows.value[key - 1]
             const row = source?.line_num === key ? source : rows.value.findLast(row => row.lineNum === key)
@@ -395,7 +390,7 @@ export function useAssistantTextFollow({
     // Wrapping the docked activity changes the scrollport even when every
     // transcript row and the virtual range stay identical.
     watch(() => scrollerRef.value?.viewportHeight, onLayout, { flush: 'post' })
-    watch([() => anchor.value?.rowLineNum, transcriptRows, viewReady, ephemeral], () => {
+    watch([() => anchor.value?.rowLineNum, transcriptRows, viewReady], () => {
         if (!job || job.done) return
         updateBlock(job)
         onLayout()

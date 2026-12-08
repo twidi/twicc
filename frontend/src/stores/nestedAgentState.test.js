@@ -65,13 +65,13 @@ function makeStore({ fetches = [], overrides = {} } = {}) {
         cacheAgentRunState: setAgentRunState, cacheAgentInteraction: setAgentInteraction, cacheAgentStop: markAgentStopped,
         runStateFromPayload, interactionFromPayload, effectiveAgentRun, dropRootAgentState, beginAgentFetch,
         applyAgentSnapshot, staleSyntheticAgentIds, markAgentIdle, getSessionCutoffMs, jsonValuesEqual, apiFetch, PROCESS_STATE,
-        isLaunchedEphemeral: () => false, destroyAllBuffers: () => {}, backgroundWorkStatusKey: () => null,
+        destroyAllBuffers: () => {}, backgroundWorkStatusKey: () => null,
         sweepPendingRequestDrafts: async () => {}, liveDraftKey: (a, b) => `${a}:${b}`, getToolHelpers: () => null,
         withAutoDenyDeadlines, clearBlockInactivityTimer() {}, destroySessionBuffers() {}, debugAppendSafeSessions: new Set(),
         visualItemsViews: createVisualItemsViews({ document: null }), getSessionUnavailableReason,
         applyUnavailableRefusal, captureRefusalTarget, noteUnavailableReasonUpdate, recordedCostsFor, rowCosts, mergeSidebarPlacement,
         metricsCosts, patchAgentCosts, midTurnOrphanTimers: new Map(),
-        writeWorkingTools: new Function('isLaunchedEphemeral', 'jsonValuesEqual', `${writeWorkingToolsSource}; return writeWorkingTools`)(() => false, jsonValuesEqual),
+        writeWorkingTools: new Function('jsonValuesEqual', `${writeWorkingToolsSource}; return writeWorkingTools`)(jsonValuesEqual),
         ...overrides,
     }
     const methods = new Function(...Object.keys(deps), `return { ${ACTIONS.map(action).join('')} }`)(...Object.values(deps))
@@ -535,9 +535,9 @@ test('reconnect: a session idle before gets its working row at the next process_
     assert.deepEqual(recomputed, [], 'no rebuild at the reconnect: no working row yet')
     const wsSource = readFileSync(new URL('../composables/useWebSocket.js', import.meta.url), 'utf8')
     const start = wsSource.indexOf("case 'process_tools':")
-    const dispatch = new Function('store', 'isLaunchedEphemeral', 'msg',
+    const dispatch = new Function('store', 'msg',
         `switch (msg.type) { ${wsSource.slice(start, wsSource.indexOf("            case '", start + 1))} }`)
-    const tools = (list, last) => dispatch(store, () => false, { type: 'process_tools', session_id: 'root', tools: list, last_started_id: last })
+    const tools = (list, last) => dispatch(store, { type: 'process_tools', session_id: 'root', tools: list, last_started_id: last })
     tools([{ id: 't1', name: 'Bash' }], 't1')
     assert.deepEqual(recomputed, ['root'], 'the next process_tools message rebuilds: the row appears')
     tools([{ id: 't2', name: 'Bash' }], 't2')

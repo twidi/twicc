@@ -6,7 +6,6 @@ import { localUiMessage } from '../i18n/uiMessages.js'
 import { remoteUiMessage } from '../i18n/remoteMessages.js'
 import { useSummariesStore } from '../stores/summaries'
 import { handleAgentEvent } from '../utils/agentLinkIndex'
-import { isLaunchedEphemeral } from '../utils/ephemeralSessions'
 import { noteRowFrame, noteRowRemoval } from '../utils/rootRowsReread.js'
 // frontend/src/composables/useWebSocket.js
 
@@ -1269,12 +1268,6 @@ export function useWebSocket() {
             case 'projectless_folder_updated':
                 store.updateProjectlessFolder(msg.path, msg.trusted)
                 break
-            case 'ephemeral_result':
-                store.receiveEphemeralResult(msg)
-                break
-            case 'ephemeral_admission_failed':
-                store.failEphemeralAdmission(msg)
-                break
             case 'session_bound': {
                 // The backend has confirmed the provider-side canonical id
                 // bound to a local draft. If the canonical session is already
@@ -1286,9 +1279,9 @@ export function useWebSocket() {
                 // bindDraftSession is a no-op.
                 const draftId = msg.draft_session_id
                 const sessionId = msg.session_id
-                if (isLaunchedEphemeral(store.getSession(draftId)) || store.localState.ephemeralControls[draftId] || store.getSession(sessionId)) {
+                if (store.getSession(sessionId)) {
                     store.bindDraftSession(draftId, sessionId)
-                } else if (!store.isEphemeralSessionId(draftId)) {
+                } else {
                     store.localState.pendingDraftBindings[draftId] = sessionId
                 }
                 break
@@ -1297,10 +1290,6 @@ export function useWebSocket() {
                 // A reconnect reread started before this frame must not overwrite it.
                 noteRowFrame(msg.session.id)
                 const existingSession = store.getSession(msg.session.id)
-                if (isLaunchedEphemeral(existingSession)) {
-                    console.warn('Unexpected server update for ephemeral session', msg.session.id)
-                    break
-                }
                 if (existingSession?.draft) {
                     // Draft session confirmed by the backend — update with real data.
                     // Preserve locally-set title if it differs from what the backend has.
@@ -1647,16 +1636,6 @@ export function useWebSocket() {
                 }
                 break
             case 'process_state': {
-                if (msg.extra?.ephemeral) {
-                    store.localState.ephemeralIds[msg.session_id] = true
-                    if (msg.extra.ephemeral_draft_id) store.localState.ephemeralIds[msg.extra.ephemeral_draft_id] = true
-                    store.bindEphemeralSession(msg.extra.ephemeral_draft_id || msg.session_id, msg.session_id)
-                    if (msg.state === 'dead') store.clearEphemeralControl(msg.session_id)
-                    if (!store.getSession(msg.session_id)) {
-                        if (msg.state === 'dead') delete store.processStates[msg.session_id]
-                        break
-                    }
-                }
                 // Capture previous state before updating (needed for transition detection)
                 const previousProcessState = store.processStates[msg.session_id]
                     ? { ...store.processStates[msg.session_id] } : null
@@ -1669,7 +1648,7 @@ export function useWebSocket() {
                 // timestamp, which is also after last_viewed_at, so the session stays unread.
                 if (previousProcessState?.state === 'assistant_turn' && msg.state !== 'assistant_turn') {
                     const session = store.getSession(msg.session_id)
-                    if (session && !isLaunchedEphemeral(session)) {
+                    if (session) {
                         store.updateSession({ ...session, last_new_content_at: new Date().toISOString() })
                     }
                 }
@@ -1711,7 +1690,6 @@ export function useWebSocket() {
                 break
             }
             case 'process_label': {
-                if (isLaunchedEphemeral(store.getSession(msg.session_id))) break
                 // Transient label override for WorkingAssistantMessage (e.g. "compacting")
                 const ps = store.processStates[msg.session_id]
                 if (ps) {
@@ -1760,7 +1738,6 @@ export function useWebSocket() {
                 break
             }
             case 'process_tools': {
-                if (isLaunchedEphemeral(store.getSession(msg.session_id))) break
                 // Active-tool list for the WorkingAssistantMessage status line. The line
                 // reads a copy of it (syncWorkingTools): no visual-item rebuild, which would
                 // re-render the whole list for this one row at each tool event.
@@ -1820,9 +1797,8 @@ export function useWebSocket() {
                 break
             }
             case 'active_processes':
-                // Bind synchronously before any later live frames can target canonical ids.
+                // Initialize process states from server on connection
                 store.setActiveProcesses(msg.processes)
-                store.reconcileEphemeralProcesses(msg.processes, msg.ephemeral_starting || [])
                 break
             case 'invalid_title':
                 // Show error toast for invalid session title
@@ -2078,19 +2054,15 @@ export function useWebSocket() {
                 })
                 break
             case 'stream_block_start':
-                if (store.isEphemeralSessionId(msg.session_id) || store.processStates[msg.session_id]?.extra?.ephemeral) break
                 store.streamBlockStart(msg.session_id, msg.message_id, msg.block_index, msg.block_type)
                 break
             case 'stream_block_delta':
-                if (store.isEphemeralSessionId(msg.session_id) || store.processStates[msg.session_id]?.extra?.ephemeral) break
                 store.streamBlockDelta(msg.session_id, msg.message_id, msg.block_index, msg.text)
                 break
             case 'stream_block_stop':
-                if (store.isEphemeralSessionId(msg.session_id) || store.processStates[msg.session_id]?.extra?.ephemeral) break
                 store.streamBlockStop(msg.session_id, msg.message_id, msg.block_index)
                 break
             case 'stream_block_end':
-                if (store.isEphemeralSessionId(msg.session_id) || store.processStates[msg.session_id]?.extra?.ephemeral) break
                 store.streamBlockEnd(msg.session_id, msg.message_id, msg.block_index, msg.uuid)
                 break
             case 'startup_progress':

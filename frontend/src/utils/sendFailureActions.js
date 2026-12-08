@@ -63,18 +63,12 @@ export function createSendFailureActions(inflightSends, { deleteInflight } = {})
             }
             return any
         },
-        dropDiscardedSendFailure(requestId, entry) {
-            if (!this.isEphemeralDiscarded(entry.sessionId)
-                && !(entry.ephemeral && !this.sessions[this.localState.draftAliases[entry.sessionId] || entry.sessionId])) return false
-            this._dropInflightSend(requestId)
-            return true
-        },
         failInflightSend(requestId, info) {
             const entry = inflightSends.get(requestId)
             if (!entry) return false
             if (entry.status === 'accepted') return true
             inflightSends.delete(requestId)
-            if (!this.dropDiscardedSendFailure(requestId, entry)) this._applySendFailure(requestId, entry, info)
+            this._applySendFailure(requestId, entry, info)
             return true
         },
     }

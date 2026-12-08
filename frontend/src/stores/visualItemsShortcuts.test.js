@@ -55,7 +55,7 @@ function makeStore(body, { items, events = [], mode = DISPLAY_MODE.NORMAL, proce
     const deps = { placeSessionEvents, projectEventSegments, mergeSessionEventRows, insertEventDaySeparators, jsonValuesEqual,
         useSettingsStore: () => settings, DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM, computeVisualItems, visualItemEqual,
         insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor, markMessageBlocks, sameTextBlockRole, visualTurnIndex, orderCompactItems, getParsedContent, setParsedContent,
-        hasContent, buildBackgroundWorkStatusLines, isBufferActive, isLaunchedEphemeral: () => false, toRaw, normalizeChatTimestamp,
+        hasContent, buildBackgroundWorkStatusLines, isBufferActive, toRaw, normalizeChatTimestamp,
         visualItemsViews: createVisualItemsViews({ document: null }),
         getProviderHelpers: () => ({ matchesStreamingBlock: () => false }) }
     const actions = new Function(...Object.keys(deps),

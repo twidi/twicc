@@ -23,9 +23,9 @@ function fixture() {
 test('a creation frame keeps the folder of a projectless draft', () => {
     const { store } = fixture()
     const folder = '/home/dev/.twicc/projectless/ab12cd'
-    store.sessions.joined = { id: 'joined', project_id: 'projectless', provider: 'codex', draft: true, ephemeral: false, projectless_folder: folder }
+    store.sessions.joined = { id: 'joined', project_id: 'projectless', provider: 'codex', draft: true, projectless_folder: folder }
     assert.equal(store.applyCreationSendMode({ session_id: 'joined' }).projectless_folder, folder)
-    store.sessions.fresh = { id: 'fresh', project_id: 'projectless', provider: 'codex', draft: true, ephemeral: false, projectless_folder: null }
+    store.sessions.fresh = { id: 'fresh', project_id: 'projectless', provider: 'codex', draft: true, projectless_folder: null }
     assert.equal('projectless_folder' in store.applyCreationSendMode({ session_id: 'fresh' }), false)
     assert.equal('projectless_folder' in store.applyCreationSendMode({ session_id: 'draft' }), false)
 })
@@ -52,4 +52,18 @@ test('a frame for a session that is not a draft stays unchanged', () => {
     const payload = { session_id: 'real' }
     assert.equal(store.applyCreationSendMode(payload), payload)
     assert.deepEqual(payload, { session_id: 'real' })
+})
+
+test('a creation frame always carries the draft layout and never an ephemeral flag', () => {
+    const { store } = fixture()
+    // A draft stored before the removal can still hold `ephemeral: true`: it is a normal draft now.
+    Object.assign(store.sessions.draft, { layout: { panes: 3 }, ephemeral: true })
+    const payload = store.applyCreationSendMode({ session_id: 'draft' })
+    assert.deepEqual(payload.layout, { panes: 3 })
+    assert.equal('ephemeral' in payload, false)
+
+    store.sessions.plain = { id: 'plain', project_id: 'p', provider: 'codex', draft: true, layout: { panes: 1 } }
+    const plain = store.applyCreationSendMode({ session_id: 'plain' })
+    assert.deepEqual(plain.layout, { panes: 1 })
+    assert.equal('ephemeral' in plain, false)
 })

@@ -23,7 +23,7 @@
  */
 export async function sweepLoadedSessions(store, reconnectAt = null) {
     const sessionIds = Object.entries(store.localState.sessions)
-        .filter(([sessionId, local]) => local?.itemsFetched && store.sessions[sessionId] && !store.sessions[sessionId].ephemeral)
+        .filter(([sessionId, local]) => local?.itemsFetched && store.sessions[sessionId])
         .map(([sessionId]) => sessionId)
 
     const failed = new Set()
@@ -42,7 +42,7 @@ export async function sweepLoadedSessions(store, reconnectAt = null) {
         // First connect has no batch read. Resolve cached parent rows directly.
         for (const id of sessionIds) {
             const parentId = store.sessions[id].parent_session_id
-            if (parentId && store.sessions[parentId] && !store.sessions[parentId].ephemeral) roots.add(parentId)
+            if (parentId && store.sessions[parentId]) roots.add(parentId)
         }
     }
     await Promise.all([...roots].map(async id => {

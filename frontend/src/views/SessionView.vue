@@ -1775,11 +1775,11 @@ watch(activeTabId, (newTabId) => {
 
 /**
  * Handle a session that needs a title after sending its first message.
- * With automatic titles enabled, only ephemeral sessions request a local
- * suggestion. The backend titles real sessions. Otherwise, open the dialog.
+ * With automatic titles enabled, the backend titles the session.
+ * Otherwise, open the dialog.
  */
 function handleNeedsTitle() {
-    handleDraftNeedsTitle(sessionId.value, projectId.value, () => sessionHeaderRef.value?.openRenameDialog({ showHint: true }))
+    handleDraftNeedsTitle(() => sessionHeaderRef.value?.openRenameDialog({ showHint: true }))
 }
 
 // The home composer module sent this session, then navigated here: open the
@@ -1979,7 +1979,7 @@ function registerSessionCommands() {
         },
         {
             id: 'session.delete-draft',
-            labelKey: 'commands.context.discard',
+            labelKey: 'commands.context.deleteDraft',
             icon: 'trash',
             category: 'session',
             when: () => {

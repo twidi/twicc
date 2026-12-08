@@ -547,20 +547,6 @@ export async function deleteDraftAttachment(id) {
 
 export { CODE_COMMENTS_STORE, INFLIGHT_SENDS_STORE, PENDING_REQUEST_DRAFTS_STORE }
 
-/** Move a local session entry without a crash window between delete and save. */
-export async function rekeyDraftSession(oldId, newId, record) {
-    const db = await getDb()
-    return new Promise((resolve, reject) => {
-        const tx = db.transaction(DRAFT_SESSIONS_STORE, 'readwrite')
-        const store = tx.objectStore(DRAFT_SESSIONS_STORE)
-        store.put(record, newId)
-        if (oldId !== newId) store.delete(oldId)
-        tx.oncomplete = resolve
-        tx.onerror = () => reject(tx.error)
-        tx.onabort = () => reject(tx.error)
-    })
-}
-
 // Async question writes use transaction completion as their durable boundary.
 const plainRecord = record => JSON.parse(JSON.stringify(record))
 

@@ -385,7 +385,6 @@ function acknowledgementHarness(recover) {
     // These are existing store boundaries. The acknowledgement orchestration is the production action.
     state.removeFailedSend = () => {}
     state.recomputeVisualItems = () => {}
-    state.isEphemeralDiscarded = () => false
     state._applySendFailure = () => assert.fail('An accepted send must not become a provider failure')
     return { state, disk, pending }
 }
@@ -492,7 +491,6 @@ it('reload retains original identity through production expiry and audit until n
     Object.assign(reload, createSendFailureActions(pending, { deleteInflight: async id => { delete disk.inflight[id] } }))
     reload.localState.failedSends = {}
     reload.recomputeVisualItems = () => {}
-    reload.isEphemeralDiscarded = () => false
     reload._applySendFailure = () => assert.fail('A retained delivered send must not become a provider failure')
     attachActualStoreActions(reload, pending, disk)
     await reload.hydrateInflightSends()

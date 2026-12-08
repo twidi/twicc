@@ -63,7 +63,7 @@ function makeStore(page, { defers = true } = {}) {
     const deps = { placeSessionEvents, projectEventSegments, mergeSessionEventRows, insertEventDaySeparators, jsonValuesEqual,
         useSettingsStore: () => settings, DISPLAY_LEVEL, DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM, computeVisualItems, visualItemEqual,
         insertDaySeparators, makeBackgroundWorkStatusItem, markLiveTimestampAnchor, markMessageBlocks, sameTextBlockRole, visualTurnIndex, orderCompactItems, getParsedContent, setParsedContent,
-        hasContent, buildBackgroundWorkStatusLines, isBufferActive: () => false, isLaunchedEphemeral: () => false, toRaw: Vue.toRaw,
+        hasContent, buildBackgroundWorkStatusLines, isBufferActive: () => false, toRaw: Vue.toRaw,
         normalizeChatTimestamp, getProviderHelpers: () => ({ matchesStreamingBlock: () => false }),
         // `defers: false`: the store before deferral, the reference a deferring store must match.
         visualItemsViews: Object.assign(createVisualItemsViews({ document: page }), defers ? {} : { defers: () => false }) }

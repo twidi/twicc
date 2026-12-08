@@ -1,17 +1,9 @@
 /** Browser-owned draft records: the whole-record writer of the draft IndexedDB store. */
 
-export function ephemeralFields(session) {
-    const fields = { draft: session.draft !== false && !session.ephemeralPhase }
-    for (const key of ['ephemeral', 'ephemeralPhase', 'ephemeralStartedAt', 'ephemeralDraftId', 'ephemeralBound', 'ephemeralPrompt', 'ephemeralResult']) {
-        if (session[key] !== undefined) fields[key] = JSON.parse(JSON.stringify(session[key]))
-    }
-    return fields
-}
-
-/** Shared whole-record writer for both normal drafts and launched ephemeral entries. */
+/** Whole-record writer of a draft. A field the record held before and does not list here is dropped. */
 export function serializeDraftSession(session) {
     const record = {
-        ...ephemeralFields(session), projectId: session.project_id, title: session.title,
+        draft: true, projectId: session.project_id, title: session.title,
         provider: session.provider, hybrid: session.hybrid, layout: session.layout,
         peerMessageIds: session.peerMessageIds,
     }

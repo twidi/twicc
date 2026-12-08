@@ -81,7 +81,6 @@ function page(records, { fetchCalls = [], reconcileStatus = 'uncertain', loadSna
     }))
     const deleteInflightSend = async id => { records.delete(id) }
     Object.assign(owner, createSendFailureActions(inflightSends, { deleteInflight: deleteInflightSend }))
-    owner.isEphemeralDiscarded = () => false
     owner.auditAllLoadedInflightSends = () => {}
     owner.recomputeVisualItems = () => {}
     owner._removeMidTurnMessage = () => null
@@ -91,7 +90,7 @@ function page(records, { fetchCalls = [], reconcileStatus = 'uncertain', loadSna
     owner.getFailedSend = (sessionId, id) => owner.localState.failedSends[sessionId]?.[id]
     Object.assign(owner, storeActions({
         inflightSends, deleteInflightSend, retainsAsyncQuestionSend: questions.retainsAsyncQuestionSend,
-        INFLIGHT_SEND_TTL_MS: 10, isLaunchedEphemeral: () => false, PROCESS_STATE: { STARTING: 'starting' },
+        INFLIGHT_SEND_TTL_MS: 10, PROCESS_STATE: { STARTING: 'starting' },
         getAllInflightSends: async () => Object.fromEntries([...records].map(([id, entry]) => [id, structuredClone(entry)])),
         saveInflightSend: async (id, entry) => { records.set(id, structuredClone(entry)) },
         updateInflightSend: (id, patch) => updateInflightSend(id, patch, async () => fakeDb(records)),

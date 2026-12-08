@@ -566,7 +566,7 @@ test('reload keeps an old move-held snapshot and its refs until request-specific
     const deps = { getAllInflightSends: async () => ({ original: entry }), INFLIGHT_SEND_TTL_MS: 100,
         deleteInflightSend: async id => { deleted.push(id) }, retainsAsyncQuestionSend: () => false }
     const store = { ...new Function(...Object.keys(deps), 'return {' + body + '}')(...Object.values(deps)),
-        localState: { draftAliases: {}, failedSends: {} }, isEphemeralDiscarded: () => false,
+        localState: { draftAliases: {}, failedSends: {} },
         _applySendFailure: (id, value) => restored.push([id, value.attachments]), auditAllLoadedInflightSends() {} }
     await store.hydrateInflightSends()
     assert.deepEqual(restored, [['original', entry.attachments]])
