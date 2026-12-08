@@ -188,7 +188,7 @@ function handleDialogHide(event) {
         :open="open"
         :label="$t('session.bulkArchive.title')"
         @wa-hide="handleDialogHide"
-        style="--width: min(520px, calc(100vw - 2rem));"
+        style="--width: min(35rem, calc(100vw - 2rem));"
     >
         <form :id="FORM_ID" @submit.prevent="handleConfirm">
             <div class="bulk-archive-row">

@@ -217,7 +217,7 @@ function onAfterShow(event) {
     <wa-dialog
         ref="dialogRef" :open="open"
         :label="$t('peer.compose.title')"
-        style="--width: min(560px, calc(100vw - 2rem))"
+        style="--width: min(35rem, calc(100vw - 2rem))"
         @wa-show="onShow"
         @wa-after-show="onAfterShow"
         @wa-hide="onHide"

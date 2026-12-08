@@ -97,7 +97,7 @@ async function act(action) {
 <template>
     <wa-dialog
         ref="dialogRef" :open="visible" :label="title"
-        style="--width: min(560px, calc(100vw - 2rem))"
+        style="--width: min(35rem, calc(100vw - 2rem))"
         @wa-after-show.self="focus"
         @wa-after-hide.self="emit('close')"
     >

@@ -216,7 +216,7 @@ defineExpose({ open, close })
 
 <style scoped>
 .layout-save-dialog {
-    --width: min(420px, calc(100vw - 2rem));
+    --width: min(25rem, calc(100vw - 2rem));
 }
 .dialog-content {
     display: flex;

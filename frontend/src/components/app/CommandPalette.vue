@@ -825,7 +825,7 @@ defineExpose({ open, close })
 
 <style scoped>
 wa-dialog {
-    --width: min(720px, calc(100vw - 1rem));
+    --width: min(45rem, calc(100vw - 1rem));
 }
 
 wa-dialog::part(body) {

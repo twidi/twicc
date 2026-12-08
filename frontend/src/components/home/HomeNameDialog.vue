@@ -129,7 +129,7 @@ defineExpose({ openCreate, openCopy, openRename })
 
 <style scoped>
 .home-name-dialog {
-    --width: min(440px, calc(100vw - 2rem));
+    --width: min(30rem, calc(100vw - 2rem));
 }
 
 .dialog-content {

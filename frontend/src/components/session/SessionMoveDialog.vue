@@ -311,8 +311,8 @@ function submit() {
 </template>
 
 <style scoped>
-.move-dialog { --width: min(520px, calc(100vw - 2rem)); }
-.move-dialog.with-copy { --width: min(680px, calc(100vw - 2rem)); }
+.move-dialog { --width: min(35rem, calc(100vw - 2rem)); }
+.move-dialog.with-copy { --width: min(45rem, calc(100vw - 2rem)); }
 .copy-report { display: grid; gap: var(--wa-space-xs); font-size: var(--wa-font-size-s); }
 .copy-report code { max-height: 10rem; overflow: auto; }
 form, .held, .held-send { display: grid; gap: var(--wa-space-s); }

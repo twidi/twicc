@@ -62,7 +62,7 @@ function onHide(event) {
 <template>
     <wa-dialog
         ref="dialogRef" :open="open" :label="$t('peer.inbox.title')"
-        style="--width: min(680px, calc(100vw - 2rem))"
+        style="--width: min(45rem, calc(100vw - 2rem))"
         @wa-hide="onHide"
     >
         <div slot="label" class="peer-dialog-title">

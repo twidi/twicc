@@ -256,6 +256,6 @@ async function confirmForceRefresh() {
     margin: 0.5rem;
 }
 .android-refresh-dialog {
-    --width: min(480px, calc(100vw - 2rem));
+    --width: min(30rem, calc(100vw - 2rem));
 }
 </style>

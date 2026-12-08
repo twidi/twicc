@@ -18,7 +18,7 @@ function onHide(e) { if (e.target === dialogRef.value) emit('close') }
 
 <template>
     <wa-dialog ref="dialogRef" :open="open" :label="$t('sharing.links.title')"
-               style="--width: min(720px, calc(100vw - 2rem))" @wa-hide="onHide">
+               style="--width: min(45rem, calc(100vw - 2rem))" @wa-hide="onHide">
         <ShareLinksContent v-if="bodyMounted" />
         <div slot="footer" class="dialog-footer"><wa-button @click="emit('close')">{{ $t('common.actions.close') }}</wa-button></div>
     </wa-dialog>

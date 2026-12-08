@@ -1155,7 +1155,7 @@ function onTabShow(event) {
 
 <style scoped>
 .usage-graph-dialog {
-    --width: min(1200px, calc(100vw - 2rem));
+    --width: min(75rem, calc(100vw - 2rem));
     --max-height: min(90vh, calc(100vh - 2rem));
 }
 

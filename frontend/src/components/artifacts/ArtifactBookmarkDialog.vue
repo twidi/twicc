@@ -547,7 +547,7 @@ defineExpose({ open, close })
 
 <style scoped>
 .artifact-bookmark-dialog {
-    --width: min(560px, calc(100vw - 2rem));
+    --width: min(35rem, calc(100vw - 2rem));
 }
 .dialog-content {
     display: flex;

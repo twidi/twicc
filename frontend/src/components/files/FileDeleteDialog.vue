@@ -106,7 +106,7 @@ defineExpose({ open, close })
 
 <style scoped>
 .delete-dialog {
-    --width: min(450px, calc(100vw - 2rem));
+    --width: min(30rem, calc(100vw - 2rem));
 }
 
 .dialog-content {

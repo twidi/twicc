@@ -2595,7 +2595,7 @@ defineExpose({ startSelectionCommentSend, selectionCommentSendPending, selection
         <wa-dialog
             ref="ephemeralDialogRef"
             :label="$t('composer.ephemeral.confirmTitle')"
-            style="--width: min(520px, calc(100vw - 2rem))"
+            style="--width: min(35rem, calc(100vw - 2rem))"
             @wa-after-show.self="ephemeralConfirmRef?.focus()"
         >
             <p>{{ $t('composer.ephemeral.transcriptHint') }}</p>

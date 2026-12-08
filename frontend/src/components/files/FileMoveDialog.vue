@@ -219,7 +219,7 @@ defineExpose({ open, close })
 
 <style scoped>
 .move-dialog {
-    --width: min(550px, calc(100vw - 2rem));
+    --width: min(35rem, calc(100vw - 2rem));
 }
 
 .dialog-content {

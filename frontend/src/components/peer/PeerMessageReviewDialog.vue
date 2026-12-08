@@ -1116,7 +1116,7 @@ function onHide(event) {
     <wa-dialog
         ref="dialogRef" :open="open" :label="$t('peer.review.title')"
         class="pr-dialog"
-        style="--width: min(720px, calc(100vw - 2rem))"
+        style="--width: min(45rem, calc(100vw - 2rem))"
         @wa-hide="onHide"
     >
         <wa-callout v-if="loadError" variant="danger" size="small">{{ resolveUiMessage(loadError) }}</wa-callout>

@@ -1826,7 +1826,7 @@ async function makeDefaultSavedUrl(opt) {
 }
 /* ── Save-URL mini dialog ─────────────────────────────────────────────── */
 .browser-save-dialog {
-    --width: min(420px, calc(100vw - 2rem));
+    --width: min(25rem, calc(100vw - 2rem));
 }
 
 .save-dialog-form {

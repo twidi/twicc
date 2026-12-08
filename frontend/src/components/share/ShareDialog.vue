@@ -226,7 +226,7 @@ function onHide(e) { if (e.target === dialogRef.value) emit('close') }
 
 <template>
     <wa-dialog ref="dialogRef" :open="open" :label="edit ? $t('sharing.edit.editTitle') : $t('sharing.edit.createTitle')"
-               style="--width: min(560px, calc(100vw - 2rem))"
+               style="--width: min(35rem, calc(100vw - 2rem))"
                @wa-after-show="onAfterShow" @wa-hide="onHide">
         <form :id="formId" @submit.prevent="handleSave">
             <wa-callout v-if="error" variant="danger">{{ resolveUiMessage(error) }}</wa-callout>

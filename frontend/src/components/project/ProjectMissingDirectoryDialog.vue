@@ -87,7 +87,7 @@ defineExpose({ open })
 
 <style scoped>
 .missing-directory-dialog {
-    --width: min(480px, calc(100vw - 2rem));
+    --width: min(30rem, calc(100vw - 2rem));
 }
 
 .missing-directory-body {

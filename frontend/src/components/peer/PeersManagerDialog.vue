@@ -304,7 +304,7 @@ function onAfterShow(event) {
 <template>
     <wa-dialog
         ref="dialogRef" :open="open" :label="$t('peer.manager.title')"
-        style="--width: min(760px, calc(100vw - 2rem))"
+        style="--width: min(50rem, calc(100vw - 2rem))"
         @wa-hide="onHide"
         @wa-after-show="onAfterShow"
     >

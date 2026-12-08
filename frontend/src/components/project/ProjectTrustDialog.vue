@@ -97,7 +97,7 @@ defineExpose({ requestDecision })
 
 <style scoped>
 .project-trust-dialog {
-    --width: min(520px, calc(100vw - 2rem));
+    --width: min(35rem, calc(100vw - 2rem));
 }
 
 .dialog-content {

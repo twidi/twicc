@@ -73,7 +73,7 @@ function onHide(event) {
 
 <style scoped>
 .json-line-dialog {
-    --width: min(760px, calc(100vw - 2rem));
+    --width: min(50rem, calc(100vw - 2rem));
 }
 
 .tree {

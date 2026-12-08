@@ -99,7 +99,7 @@ function onAfterHide(event) {
 
 <style scoped>
 .help-dialog {
-    --width: min(840px, calc(100vw - 2rem));
+    --width: min(55rem, calc(100vw - 2rem));
 }
 
 .help-body {

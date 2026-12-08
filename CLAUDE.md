@@ -162,7 +162,7 @@ The in-SPA preview and the `/artifacts/<id>/` page share `frontend/src/composabl
   - Focus the first input in `@wa-after-show`, never with `autofocus`. Put the cursor at the end with `setSelectionRange(len, len)`.
   - `trim()` text inputs before validation and submit. Check uniqueness client-side first.
   - Show errors in `wa-callout variant="danger"`.
-  - Width: `--width: min(Xpx, calc(100vw - 2rem))`.
+  - Width: `--width: min(Xrem, calc(100vw - 2rem))`, in rem (it follows the user's font size), a round number (a multiple of 5).
   - Guard `@wa-show`/`@wa-hide`/`@wa-after-*` handlers against bubbling from nested `wa-*` children (see Web Awesome).
 
 ## Web Awesome (3.3+)

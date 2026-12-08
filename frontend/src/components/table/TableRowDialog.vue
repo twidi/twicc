@@ -102,7 +102,7 @@ function onHide(event) {
 
 <style scoped>
 .table-row-dialog {
-    --width: min(760px, calc(100vw - 2rem));
+    --width: min(50rem, calc(100vw - 2rem));
 }
 
 /* The query container of the two-column layout: the width the dialog really has. */

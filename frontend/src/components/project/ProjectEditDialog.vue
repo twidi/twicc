@@ -1233,7 +1233,7 @@ defineExpose({
 
 <style scoped>
 .project-edit-dialog {
-    --width: min(600px, calc(100vw - 2rem));
+    --width: min(40rem, calc(100vw - 2rem));
 }
 
 .dialog-content {

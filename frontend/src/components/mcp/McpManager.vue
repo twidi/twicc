@@ -191,7 +191,7 @@ onBeforeUnmount(() => {
 <template>
     <wa-dialog
         :open="listOpen" :label="$t('mcp.manager.title')"
-        style="--width: min(760px, calc(100vw - 2rem))"
+        style="--width: min(50rem, calc(100vw - 2rem))"
         @wa-hide.self="listOpen = false"
     >
         <div slot="label" class="mcp-dialog-title">

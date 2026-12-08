@@ -239,7 +239,7 @@ onMounted(() => flow.bindInput(inputRef.value))
 
 <style scoped>
 .android-share-dialog {
-    --width: min(640px, calc(100vw - 2rem));
+    --width: min(40rem, calc(100vw - 2rem));
 }
 /* The footer already restores the spacing above the actions (App.vue); the
    body's own bottom padding doubled it under the session picker. */

@@ -119,7 +119,7 @@ defineExpose({ open, close })
 
 <style scoped>
 .terminal-rename-dialog {
-    --width: min(400px, calc(100vw - 2rem));
+    --width: min(25rem, calc(100vw - 2rem));
 }
 
 .dialog-content {

@@ -464,7 +464,7 @@ defineExpose({
 
 <style scoped>
 .session-rename-dialog {
-    --width: min(500px, calc(100vw - 2rem));
+    --width: min(30rem, calc(100vw - 2rem));
 }
 
 .dialog-content {

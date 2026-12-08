@@ -69,7 +69,7 @@ function onHide(e) { if (e.target === dialogRef.value) emit('close') }
 <template>
     <wa-dialog ref="dialogRef" :open="open"
                :label="defaultTitle ? $t('sharing.links.targetTitle', { title: defaultTitle }) : $t('sharing.links.title')"
-               style="--width: min(720px, calc(100vw - 2rem))" @wa-hide="onHide">
+               style="--width: min(45rem, calc(100vw - 2rem))" @wa-hide="onHide">
         <wa-callout v-if="outdated.length" variant="warning" class="outdated-banner">
             <wa-icon slot="icon" name="triangle-exclamation"></wa-icon>
             <div class="outdated-banner__row">
