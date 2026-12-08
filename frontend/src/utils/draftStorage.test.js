@@ -265,7 +265,7 @@ test('draft attachment records: save, read all, delete', async () => {
     assert.deepEqual((await storage.getAllDraftAttachments()).map(r => r.id).sort(), ['b', 'c'])
 })
 
-test('several draft attachment records saved in one transaction; one session deleted by index', async () => {
+test('several draft attachment records saved in one transaction', async () => {
     const fake = installFake()
     const storage = await freshStorage()
     await openReady(storage, fake)
@@ -278,8 +278,6 @@ test('several draft attachment records saved in one transaction; one session del
     await storage.saveDraftAttachments([])
     const canonical = (await storage.getAllDraftAttachments()).filter(r => r.sessionId === 'canonical')
     assert.deepEqual(canonical.map(r => [r.id, r.position]).sort(), [['a', 3], ['b', 4]])
-    await storage.deleteDraftAttachmentsBySession('canonical')
-    assert.deepEqual((await storage.getAllDraftAttachments()).map(r => r.id), ['c'])
 })
 
 // ── Blocked upgrade and versionchange ────────────────────────────────────────

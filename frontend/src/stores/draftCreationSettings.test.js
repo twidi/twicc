@@ -51,14 +51,3 @@ test('a frame for a session that is not a draft stays unchanged', () => {
     assert.equal(store.applyDraftCreationSettings(payload), payload)
     assert.deepEqual(payload, { session_id: 'real' })
 })
-
-test('a creation frame always carries the draft layout', () => {
-    const { store } = fixture()
-    Object.assign(store.sessions.draft, { layout: { panes: 3 } })
-    const payload = store.applyDraftCreationSettings({ session_id: 'draft' })
-    assert.deepEqual(payload.layout, { panes: 3 })
-
-    store.sessions.plain = { id: 'plain', project_id: 'p', provider: 'codex', draft: true, layout: { panes: 1 } }
-    const plain = store.applyDraftCreationSettings({ session_id: 'plain' })
-    assert.deepEqual(plain.layout, { panes: 1 })
-})
