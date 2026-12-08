@@ -73,7 +73,7 @@ function mountGraph({ window = new EventTarget(), gated = false, ...overrides } 
     }
     const names = ['ref', 'computed', 'watch', 'onMounted', 'onUnmounted', 'createStatisticsRefresh',
         'apiFetch', 'ALL_PROJECTS_ID', 'useSettingsStore', 'useStartupPolling', 'getProviderOptions', 'defineProps',
-        'window', 'useI18n', 'isDocumentVisible']
+        'window', 'useI18n', 'isDocumentVisible', 'holdHomeModuleUntil']
     const setup = new Function(...names, `${script}\nreturn {dailyActivity, activityTotals}`)
     let exposed
     const renderer = createRenderer({
@@ -82,7 +82,7 @@ function mountGraph({ window = new EventTarget(), gated = false, ...overrides } 
     const app = renderer.createApp({ setup() {
         exposed = setup(ref, computed, watch, onMounted, onUnmounted, createStatisticsRefresh, apiFetch,
             '_all', () => ({ areCostsShown: true }), callback => { polling = callback }, () => [], defineProps,
-            window, () => createAppI18n().global, isDocumentVisible)
+            window, () => createAppI18n().global, isDocumentVisible, () => {})
         return () => null
     } })
     app.mount({})

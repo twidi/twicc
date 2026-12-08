@@ -44,6 +44,7 @@ import DaySeparator from '../session/detail/items/DaySeparator.vue'
 import StickyBand from '../ui/StickyBand.vue'
 import VirtualScroller from '../virtual-scroller/VirtualScroller.vue'
 import { createMessageSummaryVisit, MESSAGE_SUMMARY_VISIT } from '../../composables/useMessageSummary.js'
+import { holdHomeModuleUntil } from '../../composables/useHomeModuleReady'
 import TimelineEventRow from './TimelineEventRow.vue'
 import TimelineFilterBand from './TimelineFilterBand.vue'
 
@@ -177,6 +178,9 @@ const view = computed(() => {
     if (state.events.length) return 'list'
     return filterQueryKey.value !== UNFILTERED_QUERY_KEY ? 'no-match' : 'empty'
 })
+
+// In a home module, the home shows it once the first page is here (or failed): see useHomeModuleReady.
+holdHomeModuleUntil(() => view.value !== 'loading')
 
 // The room kept under the band (see the top of the file), then the event rows (and the end row of a short list) or
 // the one state item. Every item is a constant per shape: the scroller sees the same objects while nothing changed.

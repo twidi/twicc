@@ -326,6 +326,7 @@ onBeforeUnmount(() => {
                     <HomeModuleGrid
                         v-else
                         :key="currentHome.id"
+                        :home-id="currentHome.id"
                         :modules="shownModules"
                         :editing="editing"
                         :page-inset-top="editBarBottom"

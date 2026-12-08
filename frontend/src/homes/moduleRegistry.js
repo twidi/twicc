@@ -18,6 +18,9 @@ const ALL_SPANS = [1, 2, 3, FULL_SPAN]
  * @property {string} icon - Font Awesome icon name.
  * @property {Array<number|'full'>} spans - Spans the user can choose.
  * @property {number|'full'} defaultSpan - Span of a newly added module.
+ * @property {number} placeholderHeight - Height (rem, title included) of the module's
+ *   placeholder while it loads, when the device has no measured height for it yet
+ *   (homes/moduleHeightCache.js). A guess: the real height depends on the content.
  * @property {() => Promise} load - Lazy import of the component.
  */
 
@@ -28,6 +31,7 @@ export const HOME_MODULE_TYPES = [
         icon: 'pen-to-square',
         spans: ALL_SPANS,
         defaultSpan: FULL_SPAN,
+        placeholderHeight: 11,
         load: () => import('../components/home/modules/ComposerModule.vue'),
     },
     {
@@ -35,6 +39,7 @@ export const HOME_MODULE_TYPES = [
         icon: 'comment-dots',
         spans: ALL_SPANS,
         defaultSpan: 1,
+        placeholderHeight: 20,
         load: () => import('../components/home/modules/ProjectlessModule.vue'),
     },
     {
@@ -42,6 +47,7 @@ export const HOME_MODULE_TYPES = [
         icon: 'layer-group',
         spans: ALL_SPANS,
         defaultSpan: FULL_SPAN,
+        placeholderHeight: 12,
         load: () => import('../components/home/modules/WorkspacesModule.vue'),
     },
     {
@@ -49,6 +55,7 @@ export const HOME_MODULE_TYPES = [
         icon: 'folder',
         spans: ALL_SPANS,
         defaultSpan: FULL_SPAN,
+        placeholderHeight: 24,
         load: () => import('../components/home/modules/ProjectsModule.vue'),
     },
     {
@@ -56,6 +63,7 @@ export const HOME_MODULE_TYPES = [
         icon: 'bell',
         spans: ALL_SPANS,
         defaultSpan: 1,
+        placeholderHeight: 12,
         load: () => import('../components/home/modules/AttentionModule.vue'),
     },
     {
@@ -63,6 +71,7 @@ export const HOME_MODULE_TYPES = [
         icon: 'pencil',
         spans: ALL_SPANS,
         defaultSpan: 1,
+        placeholderHeight: 10,
         load: () => import('../components/home/modules/DraftsModule.vue'),
     },
     {
@@ -70,6 +79,7 @@ export const HOME_MODULE_TYPES = [
         icon: 'clock',
         spans: ALL_SPANS,
         defaultSpan: 1,
+        placeholderHeight: 30,
         load: () => import('../components/home/modules/RecentSessionsModule.vue'),
     },
     {
@@ -77,6 +87,7 @@ export const HOME_MODULE_TYPES = [
         icon: 'bolt',
         spans: ALL_SPANS,
         defaultSpan: 1,
+        placeholderHeight: 10,
         load: () => import('../components/home/modules/ActiveSessionsModule.vue'),
     },
     {
@@ -84,6 +95,7 @@ export const HOME_MODULE_TYPES = [
         icon: 'thumbtack',
         spans: ALL_SPANS,
         defaultSpan: 1,
+        placeholderHeight: 10,
         load: () => import('../components/home/modules/PinnedSessionsModule.vue'),
     },
     {
@@ -91,6 +103,7 @@ export const HOME_MODULE_TYPES = [
         icon: 'bookmark',
         spans: ALL_SPANS,
         defaultSpan: 1,
+        placeholderHeight: 20,
         load: () => import('../components/home/modules/BookmarksModule.vue'),
     },
     {
@@ -98,6 +111,7 @@ export const HOME_MODULE_TYPES = [
         icon: 'inbox',
         spans: ALL_SPANS,
         defaultSpan: 1,
+        placeholderHeight: 30,
         load: () => import('../components/home/modules/PeerInboxModule.vue'),
     },
     {
@@ -105,6 +119,7 @@ export const HOME_MODULE_TYPES = [
         icon: 'share-nodes',
         spans: ALL_SPANS,
         defaultSpan: 1,
+        placeholderHeight: 30,
         load: () => import('../components/home/modules/SharesModule.vue'),
     },
     {
@@ -112,6 +127,7 @@ export const HOME_MODULE_TYPES = [
         icon: 'clock-rotate-left',
         spans: ALL_SPANS,
         defaultSpan: 1,
+        placeholderHeight: 39,
         load: () => import('../components/home/modules/TimelineModule.vue'),
     },
     {
@@ -119,6 +135,7 @@ export const HOME_MODULE_TYPES = [
         icon: 'gauge',
         spans: ALL_SPANS,
         defaultSpan: 1,
+        placeholderHeight: 12,
         load: () => import('../components/home/modules/QuotasModule.vue'),
     },
     {
@@ -126,6 +143,7 @@ export const HOME_MODULE_TYPES = [
         icon: 'gauge-high',
         spans: ALL_SPANS,
         defaultSpan: FULL_SPAN,
+        placeholderHeight: 24,
         load: () => import('../components/home/modules/QuotaDetailsModule.vue'),
     },
     {
@@ -133,6 +151,7 @@ export const HOME_MODULE_TYPES = [
         icon: 'chart-simple',
         spans: ALL_SPANS,
         defaultSpan: FULL_SPAN,
+        placeholderHeight: 40,
         load: () => import('../components/home/modules/StatisticsModule.vue'),
     },
 ]

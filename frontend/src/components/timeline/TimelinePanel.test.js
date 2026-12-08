@@ -14,6 +14,7 @@ import * as filtersModule from '../../utils/timeline/filters.js'
 import * as rowsModule from '../../utils/timeline/rows.js'
 import * as scopeModule from '../../utils/timeline/scope.js'
 import * as scrollKeeperModule from '../../utils/timeline/scrollKeeper.js'
+import * as homeModuleReadyModule from '../../composables/useHomeModuleReady.js'
 
 // The panel binds window events when it mounts: count the listeners to see them removed.
 const windowListeners = new Map()
@@ -161,6 +162,7 @@ function fixture({ events = [event(3), event(2), event(1)], hasMore = false, pro
     const Panel = compileComponent(new URL('./TimelinePanel.vue', import.meta.url), {
         'vue-router': { RouterLink },
         '../../composables/useTimelineFeed': { useTimelineFeed: () => feed },
+        '../../composables/useHomeModuleReady': homeModuleReadyModule,
         '../../stores/data': { ALL_PROJECTS_ID: '__all__', useDataStore: () => dataStore },
         '../../stores/workspaces': { useWorkspacesStore: () => workspacesStore },
         '../../providers': { getProviderHelpers: () => null },

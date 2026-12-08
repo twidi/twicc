@@ -10,6 +10,7 @@ import { onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ALL_PROJECTS_ID, useDataStore } from '../../../stores/data'
 import { recentSessions } from '../../../utils/homeSessionRows.js'
+import { holdHomeModuleUntil } from '../../../composables/useHomeModuleReady'
 import HomeSessionListModule from '../HomeSessionListModule.vue'
 
 const { t } = useI18n()
@@ -19,6 +20,8 @@ onMounted(() => {
     if (store.areProjectSessionsFetched(ALL_PROJECTS_ID) || store.areSessionsLoading(ALL_PROJECTS_ID)) return
     store.loadSessions(ALL_PROJECTS_ID).catch(() => {})
 })
+// The home shows the module once its first page is here (or its load failed).
+holdHomeModuleUntil(() => store.areProjectSessionsFetched(ALL_PROJECTS_ID) || !store.areSessionsLoading(ALL_PROJECTS_ID))
 </script>
 
 <template>

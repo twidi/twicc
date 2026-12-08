@@ -12,6 +12,7 @@ import { onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { PROJECTLESS_PROJECT_ID } from '../../../constants'
 import { useDataStore } from '../../../stores/data'
+import { holdHomeModuleUntil } from '../../../composables/useHomeModuleReady'
 import HomeSessionListModule from '../HomeSessionListModule.vue'
 import HomeViewAllLink from '../HomeViewAllLink.vue'
 
@@ -29,6 +30,8 @@ onMounted(() => {
     if (store.areProjectSessionsFetched(PROJECTLESS_PROJECT_ID) || store.areSessionsLoading(PROJECTLESS_PROJECT_ID)) return
     store.loadSessions(PROJECTLESS_PROJECT_ID).catch(() => {})
 })
+// The home shows the module once its first page is here (or its load failed).
+holdHomeModuleUntil(() => store.areProjectSessionsFetched(PROJECTLESS_PROJECT_ID) || !store.areSessionsLoading(PROJECTLESS_PROJECT_ID))
 </script>
 
 <template>

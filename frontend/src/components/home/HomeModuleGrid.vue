@@ -8,14 +8,25 @@
 // turns inert and is clipped, and the modules move by drag and drop:
 // immediate with a mouse, after a long press on touch screens. The handle also
 // moves its module with the keyboard.
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
+//
+// Loading: each module is a HomeModuleHost. Until the module is ready, a
+// placeholder holds its place, as high as the module was last time on this
+// device (homes/moduleHeightCache.js) or as its type's estimate: the home is laid
+// out at once. A module moves with a transition only once it has been placed with
+// a height: nothing glides from the grid's corner.
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { columnCount, columnWidth, FULL_SPAN, layoutMasonry, moveEntry, pickDropIndex } from '../../homes/masonry.js'
+import { columnCount, columnWidth, effectiveSpan, FULL_SPAN, layoutMasonry, moveEntry, pickDropIndex } from '../../homes/masonry.js'
 import { getHomeModuleType, homeModuleLabelKey } from '../../homes/moduleRegistry.js'
+import { moduleHeightKey, readModuleHeight, writeModuleHeight } from '../../homes/moduleHeightCache.js'
+import { createEnterCounter, HOME_MODULE_ENTER } from '../../homes/moduleEnter.js'
+import HomeModuleHost from './HomeModuleHost.vue'
 import { startDragGesture } from '../../homes/dragGesture.js'
 import { HOME_GRID_COLUMNS } from '../../homes/gridColumns.js'
 
 const props = defineProps({
+    /** The home shown: the key of its modules' remembered heights. */
+    homeId: { type: String, required: true },
     /** Modules to show, in order: `{ key, type, span }`, known types only. */
     modules: { type: Array, required: true },
     editing: { type: Boolean, default: false },
@@ -33,16 +44,6 @@ const columnMinWidth = ref(0)
 const gapSizerRef = ref(null)
 const columnSizerRef = ref(null)
 
-// --- Components (one async component per type, created once) ---------------
-const componentCache = new Map()
-function componentFor(type) {
-    if (!componentCache.has(type)) {
-        const entry = getHomeModuleType(type)
-        componentCache.set(type, entry ? defineAsyncComponent(entry.load) : null)
-    }
-    return componentCache.get(type)
-}
-
 // --- Measures ---------------------------------------------------------------
 const gridRef = ref(null)
 const gridWidth = ref(0)
@@ -52,7 +53,9 @@ let gridObserver = null
 const moduleObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver((entries) => {
     for (const entry of entries) {
         const key = entry.target.dataset.moduleKey
-        if (key) heights[key] = entry.target.offsetHeight
+        if (!key) continue
+        heights[key] = entry.target.offsetHeight
+        rememberHeight(key)
     }
 })
 
@@ -95,6 +98,50 @@ onBeforeUnmount(() => {
 
 const animate = ref(false)
 const columns = computed(() => columnCount(gridWidth.value, gap.value, columnMinWidth.value))
+
+// --- Loading (placeholders, remembered heights, entrances) -------------------
+const readyKeys = reactive(new Set())
+provide(HOME_MODULE_ENTER, createEnterCounter())
+
+function heightKey(module) {
+    return moduleHeightKey(props.homeId, module.key, effectiveSpan(module.span, columns.value), columns.value)
+}
+
+/** The placeholder's height (rem): the module's last measured height here, else its type's estimate. */
+function placeholderRem(module) {
+    const remembered = gridWidth.value > 0 ? readModuleHeight(heightKey(module)) : null
+    return remembered ?? getHomeModuleType(module.type)?.placeholderHeight ?? 15
+}
+
+function rootFontSize() {
+    return parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+}
+
+/** Remember a ready module's height for its next placeholder (not while edited: its content is clipped). */
+function rememberHeight(key) {
+    if (!readyKeys.has(key) || props.editing || gridWidth.value <= 0) return
+    const module = props.modules.find((entry) => entry.key === key)
+    const element = elements.get(key)
+    if (!module || !element) return
+    writeModuleHeight(heightKey(module), element.offsetHeight / rootFontSize())
+}
+
+function onModuleReady(key) {
+    readyKeys.add(key)
+    // After the module's own render: its real height.
+    nextTick(() => rememberHeight(key))
+}
+
+// A module moves with a transition only once it has been shown placed, with a height:
+// its first place is set at once (no glide from the grid's corner).
+const placedKeys = reactive(new Set())
+watch(() => props.modules.map((module) => (heights[module.key] > 0 ? module.key : null)), (keys) => {
+    const fresh = keys.filter((key) => key && !placedKeys.has(key))
+    if (!fresh.length) return
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+        for (const key of fresh) if (heights[key] > 0) placedKeys.add(key)
+    }))
+}, { immediate: true })
 const grid = computed(() => ({ columns: columns.value, columnWidth: columnWidth(gridWidth.value, columns.value, gap.value), gap: gap.value }))
 // For the modules: null until the grid has measured its width (columnCount gives 1 for a width of 0).
 provide(HOME_GRID_COLUMNS, computed(() => (gridWidth.value > 0 ? columns.value : null)))
@@ -257,6 +304,7 @@ watch(() => props.editing, (editing) => {
             :ref="(element) => setModuleElement(module.key, element)"
             class="home-module"
             :class="{
+                'is-placed': placedKeys.has(module.key),
                 'is-dragged': module.key === drag.key,
                 'is-pressing': module.key === pressingKey,
             }"
@@ -302,7 +350,12 @@ watch(() => props.editing, (editing) => {
                 ><wa-icon name="xmark"></wa-icon></wa-button>
             </div>
             <div class="home-module-body" :inert="editing || undefined">
-                <component :is="componentFor(module.type)" v-if="componentFor(module.type)" />
+                <HomeModuleHost
+                    v-if="getHomeModuleType(module.type)"
+                    :type="module.type"
+                    :placeholder-rem="placeholderRem(module)"
+                    @ready="onModuleReady(module.key)"
+                />
             </div>
         </section>
         <span class="home-module-announcement" aria-live="polite">{{ announcement }}</span>
@@ -334,7 +387,7 @@ watch(() => props.editing, (editing) => {
     box-sizing: border-box;
 }
 
-.is-animated .home-module:not(.is-dragged),
+.is-animated .home-module.is-placed:not(.is-dragged),
 .is-animated .home-module-placeholder {
     transition: transform 200ms ease;
 }
@@ -344,10 +397,6 @@ watch(() => props.editing, (editing) => {
     transition: none !important;
 }
 
-/* A module that renders nothing (height 0) takes no room. */
-.home-module-body:empty {
-    display: none;
-}
 
 /* --- Edit mode --- */
 .is-editing .home-module {
@@ -370,8 +419,8 @@ watch(() => props.editing, (editing) => {
     pointer-events: none;
 }
 
-.is-editing .home-module-body:empty {
-    display: block;
+/* A module that renders nothing keeps a little room while edited: something to grab. */
+.is-editing :deep(.home-module-host.is-ready > .home-module-content:empty) {
     min-height: var(--wa-space-xl);
 }
 

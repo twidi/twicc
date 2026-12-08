@@ -19,6 +19,7 @@ import { isDocumentVisible } from '../../utils/statisticsReaders.js'
 import ActivityDashboard from './ActivityDashboard.vue'
 import ActivityHistory from './ActivityHistory.vue'
 import ActivityInsights from './ActivityInsights.vue'
+import { holdHomeModuleUntil } from '../../composables/useHomeModuleReady'
 
 const props = defineProps({
     /** Project ID or ALL_PROJECTS_ID for global view */
@@ -47,6 +48,8 @@ const dailyActivity = ref([])
 const activityTotals = ref(null)
 /** Sessions per provider, whatever the provider filter (the `providers` split of the API). */
 const providerActivity = ref({})
+/** The first read has ended (data or error). */
+const firstReadDone = ref(false)
 
 /**
  * Provider filter: the providers whose activity is summed in every card, each one by default
@@ -99,8 +102,13 @@ async function fetchDailyActivity() {
         }
     } catch (error) {
         console.error('Failed to load daily activity:', error)
+    } finally {
+        firstReadDone.value = true
     }
 }
+
+// In a home module, the home shows it once the first read has ended: see useHomeModuleReady.
+holdHomeModuleUntil(() => firstReadDone.value)
 
 // The graph reads only while displayed: `active` and the document is visible
 // (design 2026-11-28-statistics-refresh-traffic §8). Every read trigger but a

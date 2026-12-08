@@ -305,7 +305,9 @@ home cannot collide with a home a user already created.
 ### Adding a module
 
 1. Write the component in `frontend/src/components/home/modules/`.
-2. Add an entry to `HOME_MODULE_TYPES` (type, icon, spans, default span, lazy `load`).
+2. Add an entry to `HOME_MODULE_TYPES` (type, icon, spans, default span,
+   `placeholderHeight`, lazy `load`). A module that loads its own data calls
+   `holdHomeModuleUntil()` (see "Loading").
 3. Add `home.modules.<type>.label` to every catalog.
 4. Add it to the `overview` official home.
 
@@ -411,6 +413,40 @@ The module shows one draft, its slot:
 - In one column (phone), the list order is the vertical order.
 - A module that renders nothing (height 0) takes no room. Example: projectless without a projectless session.
 - The grid measures its width and each module with `ResizeObserver`. Modules are absolutely positioned and move with transforms. Transitions are off with reduced motion.
+- A module moves with a transition only once it has been placed with a height (`is-placed`, two frames after): its first place is set at once. Before this, a module not loaded yet measured 0px, every such module sat at (0, 0), and each one glided from the grid's top-left corner when it arrived.
+
+### Loading
+
+The home is laid out at once, with a placeholder in each module's place, then
+each module replaces its placeholder when it is ready. On a home already shown
+(the module code and data are here), nothing shows but the modules.
+
+- Each module renders through `HomeModuleHost`. Its component comes from a
+  cache shared by every grid (`homes/moduleComponents.js`): a module whose
+  code is loaded mounts at once.
+- Until the module is ready, a placeholder gives its height: a title bar and
+  the home cards' box, quiet, with a slow light sweep (none with reduced
+  motion or reduced effects). The module renders under it, hidden and out of
+  the flow, so it mounts and loads its data.
+- Placeholder height, in rem: the module's last measured height on this device
+  (`homes/moduleHeightCache.js`: `localStorage`, never synced; one entry per
+  home, module, effective span and column count; written one second after the
+  last change, not while editing; 300 entries at most, oldest first out), else
+  its type's `placeholderHeight` (registry). It is only the placeholder's
+  height: the ready module takes its real height, and the grid follows it.
+- Ready: the component has mounted and nothing inside holds it, or after 4 s
+  at most. `holdHomeModuleUntil(isLoaded)` (`composables/useHomeModuleReady.js`)
+  holds the module until its data is here: Recent sessions and Projectless
+  sessions (their first page), the timeline (its first page, in
+  `TimelinePanel`), the statistics (the first daily activity read, in
+  `ContributionGraphs`). Outside a home module, the call does nothing.
+- The placeholder fades in after 150 ms: a module ready sooner shows at once,
+  with no placeholder and no entrance. A module ready later enters with the
+  home cards' fade and rise (`home-card-in`), 50 ms after the module ready
+  just before it (`homes/moduleEnter.js`: 6 steps at most; the count starts
+  over after 400 ms without an entrance); its placeholder fades out.
+- A module that renders nothing is ready with a height of 0: its placeholder
+  closes, and its remembered height is 0 for the next time.
 - A grid that fits in the room under the header is centred vertically in it (`justify-content: safe center`): a composer-only home sits in the middle of the screen. The page's bottom padding equals the header's bottom margin (`xl`), so the centre is exact. A taller grid starts under the header, as before. A centred module that grows (the composer, on a long message) grows upward and downward.
 
 ## Edit mode
