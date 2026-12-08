@@ -1696,7 +1696,7 @@ class ClaudeCodeAgent(BaseAgent):
             and (self.state == AgentState.STARTING or self._main_turn_open)
         ):
             try:
-                self.kill_reason = reason
+                self._note_kill_reason(reason)
                 await self.interrupt()
                 # Wait for the clean DEAD, but bail early on a force-kill.
                 if await self._race_force(self.wait_for_dead(), timeout=30.0):
@@ -2672,7 +2672,7 @@ class ClaudeCodeAgent(BaseAgent):
             logger.debug("Session %s already dead, skipping kill", self.session_id)
             return
 
-        self.kill_reason = reason
+        self._note_kill_reason(reason)
 
         # Cancel any pending request Future to avoid asyncio warnings
         self._cancel_all_pending_futures()
@@ -3031,7 +3031,7 @@ class ClaudeCodeAgent(BaseAgent):
                         self.session_id,
                     )
                     self._cancel_all_pending_futures()
-                    self.kill_reason = "auth_required"
+                    self._note_kill_reason("auth_required")
                     self._completion_note_stop_error(claude_stop_error(msg.error))
                     self._completion_terminate("provider_error")
                     self.last_activity = time.time()
@@ -3224,7 +3224,7 @@ class ClaudeCodeAgent(BaseAgent):
         if source_presentation is None and exc is not None and exc.args:
             source_presentation = getattr(exc.args[0], "ui_message", None)
         self.error_ui_message = source_presentation or presentation
-        self.kill_reason = kill_reason
+        self._note_kill_reason(kill_reason)
         self.last_activity = time.time()
         self._first_turn_done_event.set()  # Unblock any waiters (cron restart)
 

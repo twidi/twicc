@@ -14,7 +14,7 @@ from asgiref.sync import sync_to_async
 from django.conf import settings
 
 from twicc.agent import (
-    DELIBERATE_STOP_REASONS,
+    FINAL_STOP_REASONS,
     AgentInfo,
     AgentState,
     BaseAgent,
@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 # ``agent.process_run`` at ``None`` here. Kept explicit anyway: the two rules
 # answer the same question ("may this session come back?") and must stay
 # aligned, whichever one is read first.
-_NO_CRON_RESTART_REASONS = DELIBERATE_STOP_REASONS | {"shutdown"}
+_NO_CRON_RESTART_REASONS = FINAL_STOP_REASONS
 
 
 def _parked_content_kwargs(pending: dict) -> dict:
@@ -719,9 +719,17 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                             #   also send pending text after success)
                             # - cleans up agent from _agents
                             provider_admission = has_content
+                            stop_event = self._stop_event
                             # A stop for the pending approvals (spec 2026-11-23, section 4.1).
                             await agent.note_interrupt_requested(stop=True)
                             await agent.interrupt_or_kill(reason="apply-settings")
+                            if not self._settings_restart_allowed(agent, stop_event):
+                                # A shutdown or a forced stop arrived during the kill: it
+                                # owns the session now. No restart, no delivery.
+                                self._drop_parked_send(session_id)
+                                if staged_agent is not None and completion_token is not None and has_input:
+                                    staged_agent._completion_input_settled(completion_token, "rejected")
+                                return False
                             if will_restart:
                                 # Broadcast "starting" so the frontend blocks interaction
                                 await self._broadcast_agent_state(
@@ -1694,6 +1702,38 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         """Per-agent task name: a new agent on the same session is a new check."""
         return f"deferred-settings-{agent.session_id}-{id(agent)}"
 
+    def _settings_restart_allowed(self, agent: ClaudeCodeAgent, stop_event: asyncio.Event | None) -> bool:
+        """Whether an apply-settings kill of ``agent`` may stop it and restart its session.
+
+        ``stop_event`` is the manager's stop event read before the kill. No
+        while a shutdown runs or after it ran: ``shutdown`` sets that event
+        first and drops it (``None``) at its end, so the event read before the
+        kill stays set. A restart then would start a new agent after
+        ``shutdown`` drained them, so after the DB writer stops. ``None`` read
+        before the kill is no shutdown: the event exists only once the first
+        start of the manager's lifecycle has completed. No either when another
+        stop owns the agent: a stop request in flight (``kill_agent`` /
+        ``hard_kill_agent`` mark it stopping) or a final reason (a deliberate
+        stop, the shutdown). That stop wins: no restart and no re-send of the
+        parked text.
+        """
+        return (
+            (stop_event is None or not stop_event.is_set())
+            and not agent._stop_requested
+            and agent.kill_reason not in _NO_CRON_RESTART_REASONS
+        )
+
+    def _drop_parked_send(self, session_id: str) -> None:
+        """Drop a parked send whose restart will not happen, as the cron restart does on failure.
+
+        A cron restart task already launched owns the parked send: it keeps it.
+        """
+        if session_id in self._cron_restart_tasks:
+            return
+        pending = self._pending_after_restart.pop(session_id, None)
+        if pending is not None:
+            self._finish_deferred_completion_handoff(pending.get("completion_token"))
+
     async def _apply_pending_settings(self, agent: ClaudeCodeAgent) -> None:
         async def recheck(shutdown):
             async with send_lane(agent.session_id), self._lock:
@@ -1788,14 +1828,21 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                     project_id, directory = location
                     # An unconfigured destination follows the normal missing-directory refusal.
                     cwd = directory or ""
-            if agent.state != AgentState.USER_TURN or self.get_live_agent(agent.session_id) is not agent:
-                # The reads above yielded: a stop (or a turn) took the agent meanwhile.
-                # A dead agent is not stopped again, and its session is not restarted
-                # by this obsolete callback, after its ``wait_for_dead`` returned.
+            stop_event = self._stop_event
+            if (agent.state != AgentState.USER_TURN or self.get_live_agent(agent.session_id) is not agent
+                    or not self._settings_restart_allowed(agent, stop_event)):
+                # The reads above yielded: a stop, a shutdown or a turn took the agent
+                # meanwhile. This obsolete callback neither stops it again nor restarts
+                # its session, after its ``wait_for_dead`` returned.
                 return
             # A stop for the pending approvals (spec 2026-11-23, section 4.1).
             await agent.note_interrupt_requested(stop=True)
             await agent.interrupt_or_kill(reason="apply-settings")
+            if not self._settings_restart_allowed(agent, stop_event):
+                # A shutdown or another stop arrived during the kill: it owns the
+                # session now.
+                self._drop_parked_send(agent.session_id)
+                return
             if will_restart:
                 await self._broadcast_agent_state(
                     agent.session_id, project_id, AgentState.STARTING,

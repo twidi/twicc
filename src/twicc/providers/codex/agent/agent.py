@@ -3260,7 +3260,7 @@ class CodexAgent(BaseAgent):
             return
 
         self._stop_sampling_retry_watch()
-        self.kill_reason = reason
+        self._note_kill_reason(reason)
         # Capture the CLI subprocess pid up front: ``codex.close()`` clears the
         # SDK's ``_proc`` handle, so ``get_pid`` returns None afterwards.
         pid = self.get_pid()
@@ -3447,7 +3447,7 @@ class CodexAgent(BaseAgent):
         self._completion_note_stop_error(self._crash_stop_error(exit_status), replace=False)
         self.error = error_message
         self.error_ui_message = error_ui_message or getattr(exc, "ui_message", None)
-        self.kill_reason = kill_reason
+        self._note_kill_reason(kill_reason)
         await self._close_codex_after_error()
         # Another task (the stream, an observer) can reach DEAD during the close.
         if getattr(self, "state", None) != AgentState.DEAD:
@@ -3513,7 +3513,7 @@ class CodexAgent(BaseAgent):
             self.session_id, status, exc,
         )
         self._completion_note_stop_error(CRASH)
-        self.kill_reason = "error"
+        self._note_kill_reason("error")
         self.error = f"The Codex app-server stopped unexpectedly: {exc}"
         self.error_ui_message = ui_message("backend.codex.appServerClosed")
 
@@ -3836,7 +3836,7 @@ class CodexAgent(BaseAgent):
             self._cancel_all_pending_futures()
             self.error = payload.error.message
             self.error_ui_message = None
-            self.kill_reason = "auth_required" if is_auth_error else "error"
+            self._note_kill_reason("auth_required" if is_auth_error else "error")
             self.last_activity = time.time()
             self._completion_note_stop_error(
                 codex_stop_error(payload.error.codex_error_info, unauthorized=is_auth_error),

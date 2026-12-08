@@ -768,6 +768,8 @@ class FakeAgent:
         self.project_id = "p"
         self.cwd = "/project"
         self.sent: list = []
+        self.kill_reason = None
+        self._stop_requested = False
 
     def background_shell_count(self):
         return 0

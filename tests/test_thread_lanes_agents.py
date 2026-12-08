@@ -348,6 +348,11 @@ async def test_agent_built_with_new_spawns_a_plain_task_and_dies_cleanly():
     agent._turn_trigger_expected = ()
     agent._turn_trigger_discard = lambda ids: None
     agent._dead_callback_done_event = asyncio.Event()
+    # The death's own state, which ``__init__`` sets on a real agent.
+    agent._dead_transition_started = False
+    agent._dead_notify_task = None
+    agent._dead_notified = False
+    agent._completion_tasks = set()
     await agent._transition_to_dead()
     assert agent._dead_callback_done_event.is_set()
     agent._request_lane_close()

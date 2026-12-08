@@ -56,7 +56,9 @@ from twicc.providers.stop_errors import CRASH
 from twicc.request_origin import RequestOrigin, capture_origin, system_marker
 from twicc.thread_lanes import close_thread_lane, open_thread_lane, spawn_in_thread_lane
 
-from .states import AGENT_START_FAILED_KILL_REASON, AgentInfo, AgentState, PendingRequest, get_process_memory
+from .states import (
+    AGENT_START_FAILED_KILL_REASON, FINAL_STOP_REASONS, AgentInfo, AgentState, PendingRequest, get_process_memory,
+)
 
 if TYPE_CHECKING:
     from twicc.agent.exceptions import SendDeliveryError
@@ -1167,12 +1169,17 @@ class BaseAgent(StopOriginMixin):
             )
             return False
         if new_state == AgentState.DEAD:
-            for token, receipt in self._completion_input_receipts.items():
-                item = self._completion_inputs.get(token)
-                if not receipt.done() and (item is None or item[0] is None or item[2] != "accepted"):
-                    receipt.set_result(False)
-        if new_state == AgentState.DEAD and self._completion_enabled:
-            self._completion_terminate("provider_error" if self.error else "ended")
+            # Completion bookkeeping must not keep the agent alive: a failure
+            # here is logged and the agent still reaches DEAD.
+            try:
+                for token, receipt in self._completion_input_receipts.items():
+                    item = self._completion_inputs.get(token)
+                    if not receipt.done() and (item is None or item[0] is None or item[2] != "accepted"):
+                        receipt.set_result(False)
+                if self._completion_enabled:
+                    self._completion_terminate("provider_error" if self.error else "ended")
+            except Exception:
+                logger.exception("Completion cleanup failed at the death of session %s", self.session_id)
         self._state_revision += 1
         old_state = self.state
         self.previous_state = old_state
@@ -1205,8 +1212,7 @@ class BaseAgent(StopOriginMixin):
         if self._state_change_callback is None:
             return
         if getattr(self, "state", None) == AgentState.DEAD:
-            if (asyncio.current_task() is not getattr(self, "_dead_notify_task", None)
-                    or getattr(self, "_dead_notified", False)):
+            if asyncio.current_task() is not self._dead_notify_task or self._dead_notified:
                 return
             self._dead_notified = True
         with provider_log_context(self.provider):
@@ -1270,6 +1276,11 @@ class BaseAgent(StopOriginMixin):
         """Provider hook: the session's SDK debug log file, if the provider writes one."""
         return None
 
+    def _close_sdk_debug_log(self) -> None:
+        log_path = self._sdk_debug_log_path()
+        if log_path is not None:
+            sdk_debug_log.close(log_path)
+
     async def _transition_to_dead(self) -> None:
         """Atomically transition into DEAD: set state, notify, then signal done.
 
@@ -1311,26 +1322,32 @@ class BaseAgent(StopOriginMixin):
         ``wait_for_dead`` returned, so after the DB writer could stop. It
         waits for the owner's callback instead (:meth:`_join_dead_transition`).
         """
-        if getattr(self, "_dead_transition_started", False):
+        if self._dead_transition_started:
             await self._join_dead_transition()
             return
-        self._dead_transition_started = True
         # Drop any per-session context state this agent accumulated: the queued
         # injection it never consumed (died before composing its first user
         # message) and the reconciliation baseline. Generic across providers;
         # pure dict pops with no await, safe to run before the state-transition
         # dance below. See :mod:`twicc.context_injection`.
-        clear_context(self.session_id)
-        reset_baseline(self.session_id)
-        # Release the session's SDK debug log file (kept open while the agent lives).
-        log_path = self._sdk_debug_log_path()
-        if log_path is not None:
-            sdk_debug_log.close(log_path)
-        self._set_state(AgentState.DEAD)
-        notify_task = asyncio.create_task(
-            self._notify_dead(),
-            name=f"dead-notify-{self.session_id}",
-        )
+        # Then release the session's SDK debug log file (kept open while the
+        # agent lives). Each step is best effort: its failure is logged and
+        # the death goes on.
+        for step in (lambda: clear_context(self.session_id), lambda: reset_baseline(self.session_id),
+                     self._close_sdk_debug_log):
+            try:
+                step()
+            except Exception:
+                logger.exception("Death cleanup failed for session %s", self.session_id)
+        # A failure that leaves the agent alive propagates: no owner exists
+        # yet, so a later call retries the whole death.
+        try:
+            self._set_state(AgentState.DEAD)
+        except Exception:
+            if self.state != AgentState.DEAD:
+                raise
+            logger.exception("State transition to DEAD of session %s raised after the state changed",
+                             self.session_id)
         captured_outer_cancel: asyncio.CancelledError | None = None
         current = asyncio.current_task()
         # Watermark of pending outer cancellations observed so far.
@@ -1341,6 +1358,19 @@ class BaseAgent(StopOriginMixin):
         # watermark lets us identify a NEW outer cancel (count went up)
         # vs the same one we already saw (count unchanged).
         cancelling_watermark = current.cancelling() if current is not None else 0
+        # The point of no return: this call owns the death. No await separates
+        # the claim from the ``try`` below, whose ``finally`` always sets the
+        # done event, so a joiner can never wait for an owner that gave up.
+        self._dead_transition_started = True
+        try:
+            notify_task = asyncio.create_task(
+                self._notify_dead(),
+                name=f"dead-notify-{self.session_id}",
+            )
+        except BaseException:
+            # No await since the claim: no joiner exists yet. Give the death back.
+            self._dead_transition_started = False
+            raise
         try:
             while not notify_task.done():
                 try:
@@ -1469,6 +1499,20 @@ class BaseAgent(StopOriginMixin):
         if captured_outer_cancel is not None:
             raise captured_outer_cancel
 
+    def _note_kill_reason(self, reason: str) -> None:
+        """Record why the agent stops, unless a final stop already owns the death.
+
+        Every stop path and error path of the agent records its reason through
+        here. Several of them can overlap (a manual stop, a settings-restart
+        kill, a shutdown, an error). The first final reason (a deliberate stop
+        or ``shutdown``, :data:`FINAL_STOP_REASONS`) wins: the DEAD callback
+        reads ``kill_reason`` late, and a later ``apply-settings`` or
+        ``error`` would let the session restart after a user's stop.
+        """
+        if self.kill_reason in FINAL_STOP_REASONS:
+            return
+        self.kill_reason = reason
+
     async def _notify_dead(self) -> None:
         """The DEAD notification of the death's owner: the only one that runs the DEAD callback.
 
@@ -1477,6 +1521,11 @@ class BaseAgent(StopOriginMixin):
         """
         self._dead_notify_task = asyncio.current_task()
         await self._notify_state_change()
+        # The callback can start journal work (a publication that held the
+        # publication lock refreshes the completion facts): drain it too, so
+        # no persist task of this agent outlives ``wait_for_dead``.
+        while pending := [task for task in self._completion_tasks if not task.done()]:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     async def _join_dead_transition(self) -> None:
         """Wait for the DEAD callback of the transition that owns the death.
@@ -1485,7 +1534,7 @@ class BaseAgent(StopOriginMixin):
         triggers) returns at once: waiting there would deadlock. The wait is
         not shielded: a cancelled caller stops waiting, the owner goes on.
         """
-        if asyncio.current_task() is getattr(self, "_dead_notify_task", None):
+        if asyncio.current_task() is self._dead_notify_task:
             return
         await self._dead_callback_done_event.wait()
 
@@ -1637,19 +1686,10 @@ class BaseAgent(StopOriginMixin):
             # ``BaseAgentManager._state_based_timeout``.
             if not self._pending_requests:
                 self.last_pending_resolved_at = time.time()
-            # If the agent has already transitioned to DEAD (typically because
-            # ``interrupt_or_kill`` cancelled this pending future as part of
-            # its cleanup), the DEAD state-change callback has already fired
-            # — or is in flight — via ``_transition_to_dead``. Re-invoking
-            # ``_notify_state_change`` here would run an untracked second
-            # copy of the DEAD callback whose DB writes are NOT covered by
-            # ``_dead_callback_done_event``, so ``BaseAgentManager.shutdown``'s
-            # ``wait_for_dead`` drain would not block on them and
-            # ``stop_db_writer`` could race the queued lock acquire. Skip
-            # the cleanup broadcast in that case — the DEAD broadcast
-            # already announced the final state to the frontend.
-            if self.state != AgentState.DEAD:
-                await self._notify_state_change()
+            # On a DEAD agent (``interrupt_or_kill`` cancelled this future),
+            # ``_notify_state_change`` runs nothing: the DEAD broadcast already
+            # announced the final state.
+            await self._notify_state_change()
 
     def _check_auto_deny(
         self, request: PendingRequest, future: asyncio.Future[Any], values: ArmableValues,
@@ -1742,7 +1782,8 @@ class BaseAgent(StopOriginMixin):
 
     async def note_interrupt_requested(self, *, stop: bool) -> None:
         """``mark_interrupt_requested``, then broadcast when a pending request changed its action."""
-        if self.mark_interrupt_requested(stop=stop) and self.state != AgentState.DEAD:
+        if self.mark_interrupt_requested(stop=stop):
+            # On a DEAD agent, ``_notify_state_change`` runs nothing.
             await self._notify_state_change()
 
     def clear_approve_block(self) -> None:

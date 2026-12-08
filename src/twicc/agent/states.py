@@ -56,6 +56,12 @@ def get_process_memory(pid: int) -> int | None:
 # is a death nobody asked for, where restoring is the point.
 DELIBERATE_STOP_REASONS = frozenset({"manual", "force", "archived"})
 
+# A stop that forbids any restart of the session: a deliberate stop, or the
+# backend shutdown. Once such a reason owns a death, no later stop path or
+# error of the agent replaces it (``BaseAgent._note_kill_reason``): a manual
+# stop must not turn into ``apply-settings`` (which lets crons restart).
+FINAL_STOP_REASONS = DELIBERATE_STOP_REASONS | frozenset({"shutdown"})
+
 # Kill reason of an agent whose launch failed before it took ownership of the
 # message. The failure is reported as ``agent_start_failed``, not as a death.
 AGENT_START_FAILED_KILL_REASON = "agent-start-failed"

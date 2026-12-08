@@ -34,6 +34,7 @@ def make_agent(session_id="s1", *, state=AgentState.ASSISTANT_TURN):
         session_id=session_id,
         state=state,
         kill_reason=None,
+        _stop_requested=False,
         note_interrupt_requested=parent.note_interrupt_requested,
         mark_interrupt_requested=parent.mark_interrupt_requested,
         soft_interrupt=parent.soft_interrupt,
@@ -206,6 +207,7 @@ def test_pending_apply_settings_kill_reports_a_stop_first():
     manager = ClaudeCodeAgentManager.__new__(ClaudeCodeAgentManager)
     manager._pending_after_restart = {}
     manager._agents = {agent.session_id: agent}
+    manager._stop_event = asyncio.Event()  # a running manager
     asyncio.run(manager._apply_pending_settings(agent))
     names = call_names(parent)
     assert names.index("note_interrupt_requested") < names.index("interrupt_or_kill")

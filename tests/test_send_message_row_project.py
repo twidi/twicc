@@ -103,6 +103,7 @@ def test_the_pending_settings_restart_uses_the_row(monkeypatch, directory):
         state=AgentState.USER_TURN, agent_settings=AgentSettings(),
         background_shell_count=lambda: 0,
         note_interrupt_requested=AsyncMock(), interrupt_or_kill=AsyncMock(),
+        kill_reason=None, _stop_requested=False,
     )
     manager = ClaudeCodeAgentManager()
     manager._agents["s"] = agent  # the live agent of the session
