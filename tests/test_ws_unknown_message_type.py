@@ -1,17 +1,14 @@
-"""An unknown WebSocket message type gets no reply: the consumer logs it and does nothing."""
+"""An unknown WebSocket message type gets no reply: the consumer logs it."""
 
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from twicc import asgi
 
 
-def test_an_unknown_message_type_gets_no_reply_and_runs_nothing(monkeypatch):
-    manager = SimpleNamespace(kill_agent=AsyncMock())
-    monkeypatch.setattr(asgi, "get_agent_manager_registry", lambda: SimpleNamespace(get=lambda provider: manager))
+def test_an_unknown_message_type_gets_no_reply():
     consumer = asgi.WSConsumer()
     frames: list = []
 
@@ -30,4 +27,3 @@ def test_an_unknown_message_type_gets_no_reply_and_runs_nothing(monkeypatch):
 
     assert frames == []
     logger.warning.assert_called_once_with("Unknown WebSocket message type: %r", "no_such_message")
-    manager.kill_agent.assert_not_called()

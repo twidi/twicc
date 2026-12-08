@@ -183,7 +183,7 @@ def test_parse_rejects_bad_entries():
     # empty name
     assert parse_manifest(good.replace("1. a.png (", "1.  (")) is None
     # text after an entry
-    assert parse_manifest(good.replace("file)", "file): @/x/y")) is None
+    assert parse_manifest(good.replace("file)", "file) trailing")) is None
 
 
 @pytest.mark.parametrize(
