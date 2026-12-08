@@ -47,7 +47,7 @@ REF_1 = AttachmentRef("draft-bucket", ID_1)
 REF_2 = AttachmentRef("draft-bucket", ID_2)
 REFS = (REF_1, REF_2)
 WIRE_REFS = [{"bucket": "draft-bucket", "id": ID_1}, {"bucket": "draft-bucket", "id": ID_2}]
-TARGET = PlanTarget("claude_code", False, False, "opus", False, "first_party")
+TARGET = PlanTarget("claude_code", False, "opus", False, "first_party")
 REQUEST_ID = "req-1"
 SESSION_ID = "session-id"
 _REAL_RESOLVER = asgi.resolve_existing_session_plan_target
@@ -340,7 +340,7 @@ def test_settings_are_resolved_and_enforced_before_an_off_loop_plan(ws):
     effective = AgentSettings(selected_model="opus", effort="high")
     assert ws.target_calls == [{
         "session_id": SESSION_ID, "provider": "claude_code", "effective_settings": effective,
-        "directory": "/project", "ephemeral": False, "live_agent": None,
+        "directory": "/project", "live_agent": None,
     }]
     assert ws.plan_calls == [(REFS, TARGET, "look")]
     assert ws.manager.calls[0].settings == effective
@@ -467,15 +467,13 @@ def test_plan_errors_become_error_frames_and_nothing_is_sent(ws, error, code):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_requires_artifacts_lists_the_file_names(ws):
-    ws.plan_error = AttachmentPlanError(
-        "attachment_requires_artifacts", "Ephemeral sessions only accept native attachments",
-        names=("clip.mp4", "data.zip"),
-    )
+def test_a_named_plan_error_lists_the_file_names(ws):
+    # No production error carries names today: a test-built named error keeps the contract.
+    ws.plan_error = AttachmentPlanError("attachment_missing", "Attachment not found", names=("clip.mp4", "data.zip"))
     asyncio.run(ws.send(ws.frame()))
 
     error_frame = _errors(ws.frames)[0]
-    assert error_frame["code"] == "attachment_requires_artifacts"
+    assert error_frame["code"] == "attachment_missing"
     assert error_frame["names"] == ["clip.mp4", "data.zip"]
     assert "clip.mp4, data.zip" in error_frame["message"]
     assert error_frame["request_id"] == REQUEST_ID
@@ -571,14 +569,13 @@ def test_new_session_errors_keep_their_code_names_and_request_id(ws, monkeypatch
     from twicc.core.services.session_creation import SessionCreationError, SessionCreationResult
 
     monkeypatch.setattr("twicc.asgi.get_session_provider_and_project_id", AsyncMock(return_value=None))
-    error = SessionCreationError("attachments", "attachment_requires_artifacts", "Ephemeral sessions only accept "
-                                 "native attachments: clip.mp4")
+    error = SessionCreationError("attachments", "attachment_missing", "Attachment not found: clip.mp4")
     create = AsyncMock(return_value=SessionCreationResult(False, None, None, None, [error], error_names=("clip.mp4",)))
     monkeypatch.setattr("twicc.asgi.create_session_from_payload", create)
-    asyncio.run(ws.send(ws.frame(provider="claude_code", ephemeral=True)))
+    asyncio.run(ws.send(ws.frame(provider="claude_code")))
 
     error_frame = _errors(ws.frames)[0]
-    assert error_frame["code"] == "attachment_requires_artifacts"
+    assert error_frame["code"] == "attachment_missing"
     assert error_frame["names"] == ["clip.mp4"]
     assert error_frame["request_id"] == REQUEST_ID
     assert _acks(ws.frames) == []
@@ -613,7 +610,7 @@ def creation(monkeypatch, tmp_path):
 
     async def resolve_plan_target(**kwargs):
         h.target_calls.append(kwargs)
-        return TARGET._replace(hybrid=kwargs["hybrid"], ephemeral=kwargs["ephemeral"])
+        return TARGET._replace(hybrid=kwargs["hybrid"])
 
     def plan_attachments(refs, target, *, text):
         h.plan_threads.append(threading.get_ident())
@@ -667,7 +664,7 @@ def test_creation_plans_before_every_stash_and_hands_the_plan_over(creation):
     assert set(creation.stashes()) == {"title", "settings", "attributes"}
     target_call = creation.target_calls[0]
     assert target_call["hybrid"] is False
-    assert target_call["ephemeral"] is False
+    assert "ephemeral" not in target_call
     assert target_call["live_agent"] is None
     assert target_call["directory"] == creation.directory
     assert target_call["provider"] == "claude_code"
@@ -675,29 +672,17 @@ def test_creation_plans_before_every_stash_and_hands_the_plan_over(creation):
 
 @pytest.mark.django_db(transaction=True)
 def test_creation_plan_error_leaves_no_stash_and_lists_the_names(creation):
-    creation.plan_error = AttachmentPlanError(
-        "attachment_requires_artifacts", "Ephemeral sessions only accept native attachments", names=("clip.mp4",),
-    )
-    # Not ephemeral: an ephemeral failure drains every buffer anyway, which would hide a stash.
+    # No production error carries names today: a test-built named error keeps the contract.
+    creation.plan_error = AttachmentPlanError("attachment_missing", "Attachment not found", names=("clip.mp4",))
     result = asyncio.run(create_session_from_payload(creation.payload()))
 
     assert result.success is False
-    assert [e.code for e in result.errors] == ["attachment_requires_artifacts"]
-    assert result.errors[0].message == "Ephemeral sessions only accept native attachments: clip.mp4"
+    assert [e.code for e in result.errors] == ["attachment_missing"]
+    assert result.errors[0].message == "Attachment not found: clip.mp4"
     assert result.error_names == ("clip.mp4",)
     pending_stashes_after_plan_error = creation.stashes()
     assert pending_stashes_after_plan_error == {}
     creation.manager.create_session.assert_not_called()
-
-
-@pytest.mark.django_db(transaction=True)
-def test_creation_target_is_ephemeral_for_an_ephemeral_run(creation):
-    result = asyncio.run(create_session_from_payload(
-        creation.payload(ephemeral=True), allow_ephemeral=True,
-    ))
-    assert result.success, result.errors
-    assert creation.target_calls[0]["ephemeral"] is True
-    assert creation.manager.create_session.await_args.kwargs["ephemeral"] is True
 
 
 @pytest.mark.django_db(transaction=True)

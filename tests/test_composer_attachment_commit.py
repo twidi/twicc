@@ -30,7 +30,7 @@ from twicc.paths import get_artifacts_dir
 
 from tests.test_composer_attachments_staging import make_entry, root  # noqa: F401 - fixture
 
-TARGET = PlanTarget("claude_code", False, False, "opus", False, "first_party")
+TARGET = PlanTarget("claude_code", False, "opus", False, "first_party")
 OLD = time.time() - 3 * 86400
 
 

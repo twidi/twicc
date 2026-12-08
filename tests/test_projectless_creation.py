@@ -23,7 +23,7 @@ from twicc.asgi import WSConsumer
 from twicc.core.enums import Provider
 from twicc.core.models import Project, ProjectlessFolder
 from twicc.core.services import projectless_folders as folders
-from twicc.core.services import temporary_folders, trust
+from twicc.core.services import trust
 from twicc.core.services.session_creation import SessionCreationResult, create_session_from_payload
 from twicc.paths import path_to_project_id
 from twicc.pending_agent_settings import pop_pending_agent_settings
@@ -220,24 +220,29 @@ def test_worktree_keys_refused(manager, extra):
     assert_nothing_created(manager)
 
 
-def test_ephemeral_gets_a_temporary_folder(manager):
-    """An ephemeral session runs in a new temporary folder: no row, no projection (cases A and B)."""
-    result = create(payload(ephemeral=True), allow_ephemeral=True)
-
-    assert result.success, result.errors
-    cwd = manager.create_session.await_args.args[2]
-    assert root_children() == [os.path.basename(cwd)]
-    assert temporary_folders.is_temporary(cwd)
-    assert ProjectlessFolder.objects.count() == 0
-    assert ephemeral_runs.pending_snapshot() == []
-
-
 def test_refused_creation_leaves_nothing(manager):
     result = create(payload(title="   "))
 
     assert not result.success
     assert result.errors[0].code == "invalid_title"
     assert root_children() == []
+    assert_nothing_created(manager)
+
+
+def test_reserved_folder_conflict_keeps_the_existing_folder(manager, monkeypatch):
+    """A reserved name taken on disk meanwhile is refused; the existing folder stays as it was."""
+    path = make_folder()
+    with open(os.path.join(path, "keep.txt"), "w") as file:
+        file.write("keep")
+    monkeypatch.setattr("twicc.core.services.session_creation.reserve_session_folder", lambda: path)
+
+    result = create(payload())
+
+    assert not result.success
+    assert (result.errors[0].field, result.errors[0].code) == ("project_id", "projectless_folder_conflict")
+    with open(os.path.join(path, "keep.txt")) as file:
+        assert file.read() == "keep"
+    assert root_children() == ["abc123"]
     assert_nothing_created(manager)
 
 
@@ -316,3 +321,93 @@ def test_ignores_projectless_defaults_without_a_row(fresh_data_dir):
     assert not Project.objects.filter(pk=PROJECTLESS_PROJECT_ID).exists()
     assert resolve_project_default_provider(PROJECTLESS_PROJECT_ID, directory=folder) is None
     assert resolve_project_agent_defaults(PROJECTLESS_PROJECT_ID, "codex", directory=folder) == {}
+
+
+# --- the retired ``ephemeral`` key (docs/plans/2026-12-07-remove-ephemeral-sessions-design.md D3) ---
+
+
+def record_reservations(monkeypatch):
+    """Record each creation claim and each folder reservation the creation makes."""
+    from twicc.core.services import session_creation
+
+    claims, reserved = [], []
+    real_reserve = ephemeral_runs.reserve
+    real_folder = session_creation.reserve_session_folder
+
+    def reserve(*args, **kwargs):
+        claims.append(args[0])
+        return real_reserve(*args, **kwargs)
+
+    def reserve_folder():
+        reserved.append(True)
+        return real_folder()
+
+    monkeypatch.setattr(ephemeral_runs, "reserve", reserve)
+    monkeypatch.setattr(session_creation, "reserve_session_folder", reserve_folder)
+    return claims, reserved
+
+
+def test_drop_create_with_ephemeral_is_refused_before_any_reservation(manager, monkeypatch):
+    from twicc.cli._drop_request.validation import EPHEMERAL_REMOVED_MESSAGE
+    from twicc.core.models import Session
+    from twicc.core.services.session_creation import create_session_from_drop_payload
+
+    claims, reserved = record_reservations(monkeypatch)
+
+    result = run(lambda: create_session_from_drop_payload(payload(ephemeral=True)))
+
+    assert not result.success
+    error = result.errors[0]
+    assert (error.field, error.code, error.message) == ("ephemeral", "ephemeral_removed", EPHEMERAL_REMOVED_MESSAGE)
+    assert error.message.ui_message == {"key": "backend.sessions.ephemeral_removed", "params": {}}
+    assert (claims, reserved) == ([], [])
+    assert ephemeral_runs._claims == {}
+    assert root_children() == []
+    assert not Session.objects.filter(pk=SESSION_ID).exists()
+    assert_nothing_created(manager)
+
+
+def test_ws_ephemeral_send_is_refused_before_any_reservation(monkeypatch):
+    claims, reserved = record_reservations(monkeypatch)
+    service = AsyncMock()
+    monkeypatch.setattr(asgi, "create_session_from_payload", service)
+    lookup = AsyncMock(return_value=None)
+    monkeypatch.setattr(asgi, "get_session_provider_and_project_id", lookup)
+    consumer = WSConsumer()
+    consumer.send_json = AsyncMock()
+
+    async def scenario():
+        await consumer._handle_send_message({
+            "type": "send_message", "session_id": SESSION_ID, "project_id": PROJECTLESS_PROJECT_ID,
+            "provider": "codex", "text": "hi", "request_id": "req-1", "ephemeral": True,
+        })
+        while asgi._DETACHED_TASKS:
+            await asyncio.gather(*list(asgi._DETACHED_TASKS), return_exceptions=True)
+
+    asyncio.run(scenario())
+
+    consumer.send_json.assert_awaited_once()
+    frame = asgi._ws_ui_messages(consumer.send_json.await_args.args[0])
+    assert frame["type"] == "error"
+    assert frame["code"] == "ephemeral_removed"
+    assert (frame["session_id"], frame["request_id"]) == (SESSION_ID, "req-1")
+    assert frame["ui_message"]["key"] == "backend.sessions.ephemeral_removed"
+    assert (claims, reserved) == ([], [])
+    lookup.assert_not_awaited()
+    service.assert_not_awaited()
+    assert ephemeral_runs._claims == {}
+    assert get_pending_session_attributes(SESSION_ID) is None
+    assert root_children() == []
+
+
+@pytest.mark.parametrize("value", [False, None, 0, ""])
+def test_falsy_ephemeral_is_ignored(manager, value):
+    from twicc.core.services.session_creation import create_session_from_drop_payload
+
+    result = run(lambda: create_session_from_drop_payload(payload(ephemeral=value)))
+
+    assert result.success, result.errors
+    cwd = manager.create_session.await_args.args[2]
+    assert ProjectlessFolder.objects.filter(path=cwd).exists()
+    assert get_pending_session_attributes(SESSION_ID).projectless_folder == cwd
+    assert "ephemeral" not in manager.create_session.await_args.kwargs

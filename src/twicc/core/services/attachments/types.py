@@ -19,7 +19,6 @@ class AttachmentRef(NamedTuple):
 class PlanTarget(NamedTuple):
     provider: str
     hybrid: bool
-    ephemeral: bool
     model: str
     context_1m: bool
     platform: str

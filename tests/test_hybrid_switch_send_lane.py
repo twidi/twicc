@@ -101,7 +101,7 @@ def switch(monkeypatch, session_row):
         released.append(tuple(refs))
 
     async def resolve_plan_target(**kwargs):
-        return PlanTarget("claude_code", kwargs["hybrid"], False, "opus", False, "first_party")
+        return PlanTarget("claude_code", kwargs["hybrid"], "opus", False, "first_party")
 
     def plan_attachments(refs, target, *, text):
         source = StagedEntry(REF, "notes.md", 5, Path("/staged/notes.md"), None)

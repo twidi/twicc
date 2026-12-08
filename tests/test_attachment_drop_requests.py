@@ -42,7 +42,7 @@ ID_1 = "6f1c1f0e-8a8e-4c55-9d1e-0b0c8f6c1a01"
 ID_2 = "6f1c1f0e-8a8e-4c55-9d1e-0b0c8f6c1a02"
 REFS = (AttachmentRef("cli-bucket", ID_1), AttachmentRef("cli-bucket", ID_2))
 WIRE_REFS = [ref._asdict() for ref in REFS]
-TARGET = PlanTarget("claude_code", False, False, "opus", False, "first_party")
+TARGET = PlanTarget("claude_code", False, "opus", False, "first_party")
 SESSION_ID = "drop-session"
 PROJECT_ID = "-tmp-drop"
 # Captured before any fixture replaces it: the "real planner" tests restore it.
@@ -109,7 +109,7 @@ def drop(monkeypatch, transactional_db):
 
     async def resolve_plan_target(**kwargs):
         h.target_calls.append(kwargs)
-        return TARGET._replace(hybrid=kwargs["hybrid"], ephemeral=kwargs["ephemeral"])
+        return TARGET._replace(hybrid=kwargs["hybrid"])
 
     def plan_attachments(refs, target, *, text):
         h.plan_calls.append((refs, target, text))
@@ -213,7 +213,8 @@ def test_refs_are_planned_then_released_once_delivered(drop):
     assert drop.manager.calls[0].kwargs["attachment_plan"] == _plan()
     assert drop.plan_calls == [(REFS, TARGET, "look")]
     target_call = drop.target_calls[0]
-    assert (target_call["ephemeral"], target_call["live_agent"], target_call["hybrid"]) == (False, None, False)
+    assert "ephemeral" not in target_call
+    assert (target_call["live_agent"], target_call["hybrid"]) == (None, False)
     assert target_call["directory"] == "/tmp/drop"
     assert drop.released == [REFS]
 
@@ -259,8 +260,8 @@ def test_a_delivery_error_keeps_the_names_it_carries(drop):
 
 @pytest.mark.parametrize("error", [
     AttachmentPlanError("attachments_with_command", "Attachments cannot be sent with a command"),
-    AttachmentPlanError("attachment_requires_artifacts", "Ephemeral sessions only accept native attachments",
-                        names=("clip.mp4",)),
+    # No production error carries names today: a test-built named error keeps the contract.
+    AttachmentPlanError("attachment_missing", "Attachment not found", names=("clip.mp4",)),
     AttachmentError("attachment_missing", "Attachment not found"),
     AttachmentError("attachment_not_ready", "Upload not complete"),
 ])
@@ -384,7 +385,7 @@ def real_plan(drop, monkeypatch, tmp_path):
 
     async def resolve_plan_target(**kwargs):
         drop.target_calls.append(kwargs)
-        return PlanTarget(kwargs["provider"], kwargs["hybrid"], kwargs["ephemeral"], "opus", False, "first_party")
+        return PlanTarget(kwargs["provider"], kwargs["hybrid"], "opus", False, "first_party")
 
     monkeypatch.setattr(target_module, "resolve_plan_target", resolve_plan_target)
     return drop
@@ -456,7 +457,7 @@ def test_the_ws_creation_never_releases_its_refs(drop):
     result = _run(session_creation.create_session_from_payload(
         {"session_id": SESSION_ID, "project_id": PROJECT_ID, "provider": "claude_code", "text": "hello",
          "attachments": WIRE_REFS},
-        allow_hybrid=True, allow_ephemeral=True,
+        allow_hybrid=True,
     ))
     assert result.success is False
     assert drop.released == []
@@ -467,7 +468,7 @@ def test_the_ws_creation_still_passes_legacy_blocks(drop):
     result = _run(session_creation.create_session_from_payload(
         {"session_id": SESSION_ID, "project_id": PROJECT_ID, "provider": "claude_code", "text": "hello",
          "images": [image]},
-        allow_hybrid=True, allow_ephemeral=True,
+        allow_hybrid=True,
     ))
     assert result.success, result.errors
     assert drop.manager.calls[0].kwargs["images"] == [image]

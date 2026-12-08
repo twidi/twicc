@@ -30,7 +30,6 @@ from twicc.core.services.attachments.types import (
 
 __all__ = [
     "ERROR_INVALID_ATTACHMENTS",
-    "ERROR_REQUIRES_ARTIFACTS",
     "ERROR_WITH_COMMAND",
     "HEAD_BYTES",
     "KIND_AUDIO",
@@ -64,7 +63,6 @@ MODE_INLINE = "inline"
 MODE_FILE = "file"
 
 ERROR_INVALID_ATTACHMENTS = "invalid_attachments"
-ERROR_REQUIRES_ARTIFACTS = "attachment_requires_artifacts"
 ERROR_WITH_COMMAND = "attachments_with_command"
 
 PROVIDER_CODEX = "codex"
@@ -143,18 +141,13 @@ class AttachmentPlanError(AttachmentError):
 def describe_attachment_error(exc: AttachmentError) -> tuple[str, str, tuple[str, ...]]:
     """``(code, message, names)`` of a staging or plan error, for an error frame or result.
 
-    The names of the entries concerned (``attachment_requires_artifacts``) are appended to the
-    message, so a caller that only shows the message still lists them.
+    The names of the entries concerned are appended to the message, so a caller that only shows
+    the message still lists them.
     """
     names = tuple(getattr(exc, "names", ()) or ())
     message = str(exc)
     if names:
-        metadata = getattr(message, "ui_message", None)
-        text = f"{message}: {', '.join(names)}"
-        if metadata is not None and metadata["key"] == "backend.attachments.ephemeral_native_only":
-            message = ui_message_text(text, "backend.attachments.ephemeral_native_names", {"names": ', '.join(names)})
-        else:
-            message = text
+        message = f"{message}: {', '.join(names)}"
     return exc.code, message, names
 
 
@@ -231,9 +224,8 @@ def plan_attachments(refs: tuple[AttachmentRef, ...], target: PlanTarget, *, tex
     Synchronous and blocking (it reads and decodes files): call it through ``asyncio.to_thread``.
     Writes nothing. The user *text* only matters for the command checks; it consumes no budget.
 
-    Raises :class:`AttachmentPlanError` (``attachments_with_command`` before any entry is loaded;
-    ``attachment_requires_artifacts`` for an ephemeral target with at least one file entry) and
-    :class:`AttachmentError` (``attachment_missing`` / ``attachment_not_ready``) from the staging store.
+    Raises :class:`AttachmentPlanError` (``attachments_with_command`` before any entry is loaded)
+    and :class:`AttachmentError` (``attachment_missing`` / ``attachment_not_ready``) from the staging store.
     """
     if not refs:
         return AttachmentPlan(target, ())
@@ -277,12 +269,6 @@ def plan_attachments(refs: tuple[AttachmentRef, ...], target: PlanTarget, *, tex
         mode = MODE_FILE if native is None else MODE_INLINE
         planned.append(PlannedEntry(entry.ref, n, name, kind, ranks[kind], totals[kind], mode, entry, native))
 
-    if target.ephemeral:
-        names = tuple(e.name for e in planned if e.mode == MODE_FILE)
-        if names:
-            raise AttachmentPlanError(
-                ERROR_REQUIRES_ARTIFACTS, ui_message_text("Ephemeral sessions only accept native attachments", 'backend.attachments.ephemeral_native_only'), names=names
-            )
     return AttachmentPlan(target, tuple(planned))
 
 

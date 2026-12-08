@@ -299,7 +299,7 @@ def test_start_refuses_a_command_with_content_before_launching(hybrid_dir, tmux,
 
 @pytest.mark.parametrize("text", ["/model", "!ls", "  /compact"])
 def test_planner_refuses_hybrid_commands_before_loading(text):
-    target = PlanTarget("claude_code", True, False, "opus", False, "first_party")
+    target = PlanTarget("claude_code", True, "opus", False, "first_party")
     missing = AttachmentRef("b1", "00000000-0000-4000-8000-000000000000")
     with pytest.raises(planner.AttachmentPlanError) as caught:
         planner.plan_attachments((missing,), target, text=text)
@@ -314,7 +314,7 @@ def test_hybrid_command_detection():
 
 
 def test_sdk_bang_text_with_attachments_is_not_a_command():
-    target = PlanTarget("claude_code", False, False, "opus", False, "first_party")
+    target = PlanTarget("claude_code", False, "opus", False, "first_party")
     assert planner._is_refused_command(target, "!important") is False
 
 
@@ -576,11 +576,11 @@ def test_existing_session_target_takes_hybrid_from_the_database_flag(monkeypatch
 
     result = asyncio.run(target_module.resolve_existing_session_plan_target(
         session_id=SESSION_ID, provider="claude_code", effective_settings=settings,
-        directory="/project", ephemeral=False, live_agent=live,
+        directory="/project", live_agent=live,
     ))
 
     assert result == "target"
     resolve.assert_awaited_once_with(
         provider="claude_code", effective_settings=settings, directory="/project",
-        hybrid=True, ephemeral=False, live_agent=live,
+        hybrid=True, live_agent=live,
     )

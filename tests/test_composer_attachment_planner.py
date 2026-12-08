@@ -26,11 +26,11 @@ from tests.test_composer_attachments_staging import make_entry, root, write_prom
 KIB = 1024
 MIB = 1024 * KIB
 
-CLAUDE = PlanTarget("claude_code", False, False, "opus", False, "first_party")
-CLAUDE_1M = PlanTarget("claude_code", False, False, "opus", True, "first_party")
-CLAUDE_THIRD_PARTY = PlanTarget("claude_code", False, False, "opus", False, "third_party")
-CLAUDE_HYBRID = PlanTarget("claude_code", True, False, "opus", False, "first_party")
-CODEX = PlanTarget("codex", False, False, "gpt-sol", False, "first_party")
+CLAUDE = PlanTarget("claude_code", False, "opus", False, "first_party")
+CLAUDE_1M = PlanTarget("claude_code", False, "opus", True, "first_party")
+CLAUDE_THIRD_PARTY = PlanTarget("claude_code", False, "opus", False, "third_party")
+CLAUDE_HYBRID = PlanTarget("claude_code", True, "opus", False, "first_party")
+CODEX = PlanTarget("codex", False, "gpt-sol", False, "first_party")
 ALL_TARGETS = [CLAUDE, CLAUDE_1M, CLAUDE_THIRD_PARTY, CLAUDE_HYBRID, CODEX]
 CLAUDE_SDK_TARGETS = [CLAUDE, CLAUDE_1M, CLAUDE_THIRD_PARTY]
 
@@ -449,25 +449,6 @@ def test_promoted_entry_with_a_missing_artifact_is_attachment_missing(root, tmp_
     with pytest.raises(AttachmentError) as exc:
         plan_attachments((ref,), CLAUDE, text="")
     assert exc.value.code == "attachment_missing"
-
-
-# ── Ephemeral targets ──
-
-
-def test_ephemeral_mixed_plan_requires_artifacts(root):  # noqa: F811
-    refs = stage_many(root, [("a.png", png()), ("clip.mp4", b"\x00v"), ("big.pdf", pdf(600 * KIB))])
-    before = sorted(p.relative_to(root) for p in root.rglob("*"))
-    with pytest.raises(AttachmentPlanError) as exc:
-        plan_attachments(refs, CLAUDE._replace(ephemeral=True), text="")
-    assert exc.value.code == "attachment_requires_artifacts"
-    assert exc.value.names == ("clip.mp4", "big.pdf")
-    assert sorted(p.relative_to(root) for p in root.rglob("*")) == before
-
-
-def test_ephemeral_all_native_plan_is_accepted(root):  # noqa: F811
-    refs = stage_many(root, [("a.png", png()), ("n.txt", text(3))])
-    plan = plan_attachments(refs, CLAUDE._replace(ephemeral=True), text="")
-    assert [e.mode for e in plan.entries] == ["inline", "inline"]
 
 
 # ── Commands ──

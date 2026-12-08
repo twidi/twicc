@@ -286,7 +286,6 @@ async def _send(payload: dict, *, retain_refs: Callable[[], None],
                 provider=provider.value,
                 effective_settings=effective,
                 directory=directory,
-                ephemeral=False,
                 live_agent=manager.get_live_agent(session_id),
             )
             plan_kwargs["attachment_plan"] = await attachment_planner.plan_attachments_off_loop(

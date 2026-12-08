@@ -253,7 +253,7 @@ def test_start_uses_the_content_and_never_invokes_on_delivered(monkeypatch):
 # ----------------------------------------------------------------------
 
 
-TARGET = PlanTarget("claude_code", False, False, "opus", False, "first_party")
+TARGET = PlanTarget("claude_code", False, "opus", False, "first_party")
 
 
 def _plan() -> AttachmentPlan:

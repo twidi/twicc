@@ -77,7 +77,7 @@ def claude(model="opus", context_max=TWO_HUNDRED_K) -> AgentSettings:
     return AgentSettings(selected_model=model, context_max=context_max, effort="medium", permission_mode="default")
 
 
-def resolve(*, provider="claude_code", settings=None, directory="/nonexistent", hybrid=False, ephemeral=False,
+def resolve(*, provider="claude_code", settings=None, directory="/nonexistent", hybrid=False,
             live_agent=None) -> PlanTarget:
     return asyncio.run(
         resolve_plan_target(
@@ -85,7 +85,6 @@ def resolve(*, provider="claude_code", settings=None, directory="/nonexistent", 
             effective_settings=settings if settings is not None else claude(),
             directory=str(directory),
             hybrid=hybrid,
-            ephemeral=ephemeral,
             live_agent=live_agent,
         )
     )
@@ -104,18 +103,14 @@ def test_the_six_platform_flags():
 
 
 def test_claude_target_fields():
-    target = resolve(settings=claude("sonnet"), hybrid=True, ephemeral=False)
-    assert target == PlanTarget("claude_code", True, False, "sonnet", False, "first_party")
-
-
-def test_ephemeral_is_carried():
-    assert resolve(ephemeral=True).ephemeral is True
+    target = resolve(settings=claude("sonnet"), hybrid=True)
+    assert target == PlanTarget("claude_code", True, "sonnet", False, "first_party")
 
 
 def test_codex_target_fields():
     settings = AgentSettings(selected_model="gpt-sol", context_max=272_000, effort="medium", fast_mode=False)
-    target = resolve(provider="codex", settings=settings, ephemeral=True)
-    assert target == PlanTarget("codex", False, True, "gpt-sol", False, "first_party")
+    target = resolve(provider="codex", settings=settings)
+    assert target == PlanTarget("codex", False, "gpt-sol", False, "first_party")
 
 
 def test_requested_settings_are_resolved_and_enforced_before_the_target():

@@ -1,6 +1,6 @@
 """Resolution of the target a composer attachment plan is made for (spec §6.2).
 
-The target carries what the planner needs and nothing else: provider, hybrid and ephemeral flags,
+The target carries what the planner needs and nothing else: provider, hybrid flag,
 the resolved model, whether the Claude CLI runs with a 1M context, and the Claude platform.
 
 - ``context_1m``: true only when the requested effective settings **and**, if a live agent will
@@ -130,7 +130,7 @@ def _runs_with_1m(helpers, settings: AgentSettings) -> bool:
     return settings.context_max == CONTEXT_1M and helpers.selected_model_supports_1m(settings.selected_model)
 
 
-def _resolve(provider: str, effective_settings: AgentSettings, directory: str, hybrid: bool, ephemeral: bool,
+def _resolve(provider: str, effective_settings: AgentSettings, directory: str, hybrid: bool,
              live_settings: AgentSettings | None) -> PlanTarget:
     from twicc.providers.helpers import get_provider_helpers
 
@@ -138,9 +138,9 @@ def _resolve(provider: str, effective_settings: AgentSettings, directory: str, h
     settings = helpers.enforce_agent_settings_consistency(helpers.resolve_agent_settings(effective_settings))
     model = settings.selected_model or ""
     if provider != PROVIDER_CLAUDE_CODE:
-        return PlanTarget(provider, False, ephemeral, model, False, PLATFORM_FIRST_PARTY)
+        return PlanTarget(provider, False, model, False, PLATFORM_FIRST_PARTY)
     context_1m = _runs_with_1m(helpers, settings) and (live_settings is None or _runs_with_1m(helpers, live_settings))
-    return PlanTarget(provider, hybrid, ephemeral, model, context_1m, _claude_platform(directory))
+    return PlanTarget(provider, hybrid, model, context_1m, _claude_platform(directory))
 
 
 async def resolve_plan_target(
@@ -149,7 +149,6 @@ async def resolve_plan_target(
     effective_settings: AgentSettings,
     directory: str,
     hybrid: bool,
-    ephemeral: bool,
     live_agent: BaseAgent | None,
 ) -> PlanTarget:
     """The :class:`PlanTarget` of a message for *provider* in the project at *directory*.
@@ -157,12 +156,12 @@ async def resolve_plan_target(
     *effective_settings* are the requested settings; they are resolved and enforced again here
     (idempotent), so the model and context are those the agent will be built with. *live_agent*
     is the running agent (a ``BaseAgent``) that will receive the message, if any; its current
-    ``agent_settings`` also gate ``context_1m``. *hybrid* (Claude only) and *ephemeral* come from
+    ``agent_settings`` also gate ``context_1m``. *hybrid* (Claude only) comes from
     the caller. Reads the settings files and the project trust off the event loop.
     """
     live_settings = live_agent.agent_settings if live_agent is not None else None
     return await sync_to_async(_resolve)(
-        str(provider), effective_settings, directory, bool(hybrid), bool(ephemeral), live_settings
+        str(provider), effective_settings, directory, bool(hybrid), live_settings
     )
 
 
@@ -192,7 +191,6 @@ async def resolve_existing_session_plan_target(
     provider: str,
     effective_settings: AgentSettings,
     directory: str,
-    ephemeral: bool,
     live_agent: BaseAgent | None,
 ) -> PlanTarget:
     """The composer attachment ``PlanTarget`` of a message to the existing *session_id*.
@@ -206,6 +204,5 @@ async def resolve_existing_session_plan_target(
         effective_settings=effective_settings,
         directory=directory,
         hybrid=await resolve_session_hybrid(session_id),
-        ephemeral=ephemeral,
         live_agent=live_agent,
     )

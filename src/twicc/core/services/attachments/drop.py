@@ -48,10 +48,7 @@ def message_with_names(exc: BaseException) -> str:
         message = ui_message_text(message, metadata["key"], metadata.get("params"), count=metadata.get("count"))
     if not names:
         return message
-    text = f"{message}: {', '.join(names)}"
-    if metadata is not None and metadata["key"] == "backend.attachments.ephemeral_native_only":
-        return ui_message_text(text, "backend.attachments.ephemeral_native_names", {"names": ', '.join(names)})
-    return text
+    return f"{message}: {', '.join(names)}"
 
 
 LEGACY_FIELDS = ("images", "documents")

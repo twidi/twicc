@@ -28,10 +28,10 @@ HEAD = 64 * 1024
 # asserting the production limits, while real Pillow codecs and resampling run.
 ABOVE_TARGET = (260, 130)
 
-claude = PlanTarget("claude_code", False, False, "opus", False, "first_party")
-claude_third_party = PlanTarget("claude_code", False, False, "opus", False, "third_party")
-claude_hybrid = PlanTarget("claude_code", True, False, "opus", False, "first_party")
-codex = PlanTarget("codex", False, False, "gpt", False, "first_party")
+claude = PlanTarget("claude_code", False, "opus", False, "first_party")
+claude_third_party = PlanTarget("claude_code", False, "opus", False, "third_party")
+claude_hybrid = PlanTarget("claude_code", True, "opus", False, "first_party")
+codex = PlanTarget("codex", False, "gpt", False, "first_party")
 
 
 def b64_len(n: int) -> int:

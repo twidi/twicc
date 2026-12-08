@@ -317,11 +317,6 @@ def get_bulk_session_and_project_display(
     return result
 
 
-def _visible_active_agents(registry) -> list[AgentInfo]:
-    """The active agents the interface shows: every one but the agent-created ephemeral runs."""
-    return [info for info in registry.get_active_agents() if not (info.extra and info.extra.get("agent_created"))]
-
-
 async def broadcast_process_state(info: AgentInfo, *, resync: bool = False) -> None:
     """Broadcast a process state change to all connected clients.
 
@@ -726,7 +721,7 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                 # A session created hidden has no row yet: its flag is pending.
                 return session_id in hidden_session_ids or is_pending_hidden(session_id)
 
-            processes = _visible_active_agents(registry)
+            processes = registry.get_active_agents()
             serialized = [serialize_agent_info(p) for p in processes if not is_hidden(p.session_id)]
             if serialized:
                 display_info = await get_bulk_session_and_project_display(serialized)
@@ -746,7 +741,6 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                             Provider(proc["provider"])
                         ).enrich_agent_state(proc, proc["session_id"])
             enriched = {proc["session_id"]: proc for proc in serialized}
-            starting = ephemeral_runs.pending_snapshot()
 
             def final_snapshot(infos):
                 # The hidden cut is re-done here, in one sync call: during the
@@ -766,7 +760,7 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                 }
                 return kept, ancestors
 
-            current, spawn_ancestors_by_id = await sync_to_async(final_snapshot)(_visible_active_agents(registry))
+            current, spawn_ancestors_by_id = await sync_to_async(final_snapshot)(registry.get_active_agents())
             serialized = []
             for info in current:
                 proc = serialize_agent_info(info)
@@ -777,10 +771,7 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                 if spawn_ancestors_by_id.get(info.session_id):
                     proc["spawn_ancestors"] = list(spawn_ancestors_by_id[info.session_id])
                 serialized.append(proc)
-            await self.send_json({
-                "type": "active_processes", "processes": serialized,
-                "ephemeral_starting": starting,
-            })
+            await self.send_json({"type": "active_processes", "processes": serialized})
 
         # Tell the client which sessions it must drop.
         #
@@ -1242,6 +1233,19 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             logger.warning("send_message missing or invalid session_id: %r", session_id)
             await self.send_json(frame)
             return
+        if content.get("ephemeral"):
+            # Only a tab still running an older SPA sends it: refused before any claim or stash
+            # (docs/plans/2026-12-07-remove-ephemeral-sessions-design.md D3).
+            from twicc.cli._drop_request.validation import EPHEMERAL_REMOVED_MESSAGE
+
+            frame = {
+                "type": "error", "code": "ephemeral_removed", "session_id": session_id,
+                "message": ui_message_text(EPHEMERAL_REMOVED_MESSAGE, "backend.sessions.ephemeral_removed"),
+            }
+            if request_id := content.get("request_id"):
+                frame["request_id"] = request_id
+            await self.send_json(frame)
+            return
         # Composer refs: shape only (no disk access), answered at once (spec §6.6, §8).
         try:
             attachment_refs = attachment_planner.validate_attachment_frame(content)
@@ -1297,14 +1301,14 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
     async def _send_message_in_lane(
         self, session_id: str, content: dict, attachment_refs: tuple[AttachmentRef, ...],
     ) -> None:
-        """Reserve ephemeral admission before the first asynchronous lookup."""
+        """Reserve the creation claim before the first asynchronous lookup."""
         admission = None
         try:
             ephemeral_runs.check_readonly(session_id)
-            if content.get("ephemeral") or not ephemeral_runs.is_active_normal(session_id):
+            if not ephemeral_runs.is_active_normal(session_id):
                 admission = ephemeral_runs.reserve(
                     session_id, str(content.get("provider") or ""), str(content.get("project_id") or ""),
-                    ephemeral=bool(content.get("ephemeral")),
+                    ephemeral=False,
                 )
         except SendDeliveryError as exc:
             await self.send_json({
@@ -1389,13 +1393,6 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
         if switch_to_hybrid and not exists:
             await send_error(ui_message_text(f"Session {session_id} not found", "backend.websocket.session_missing",
                                              {"session_id": session_id}), code="session_not_found")
-            return
-        if exists and ephemeral_admission is not None and ephemeral_admission.ephemeral:
-            try:
-                await ephemeral_runs.finish(ephemeral_admission, failed=True)
-            finally:
-                ephemeral_runs.release(ephemeral_admission)
-            await send_error(ui_message_text("An existing session cannot become ephemeral.", 'backend.websocket.existing_ephemeral'), code="ephemeral_existing_session")
             return
         if exists:
             if ephemeral_admission is not None:
@@ -1636,14 +1633,13 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                     # what lets the service read it — every other caller
                     # (drop-request files, CLI) keeps the default False.
                     "hybrid": bool(content.get("hybrid")),
-                    "ephemeral": bool(content.get("ephemeral")),
                     # Session folder to join (projectless only); the service validates it.
                     "projectless_folder": content.get("projectless_folder"),
                     **agent_settings_kwargs_from_frontend_payload(content),
                 }
 
                 result = await create_session_from_payload(
-                    payload, allow_hybrid=True, allow_ephemeral=True,
+                    payload, allow_hybrid=True,
                     ephemeral_admission=ephemeral_admission, validated_attachment_refs=attachment_refs,
                 )
                 if not result.success:
@@ -1669,7 +1665,7 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             # is read only here: SessionUnavailableError has that attribute too.
             start_failed = isinstance(e, AgentStartError)
             if not start_failed:
-                logger.warning("send_message failed: %s", type(e).__name__ if ephemeral_admission and ephemeral_admission.ephemeral else e)
+                logger.warning("send_message failed: %s", e)
             names = getattr(e, "names", ())
             await send_error(
                 _exception_message(e), code=getattr(e, "code", None) or "send_failed",
@@ -1678,10 +1674,7 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             )
         except Exception as e:
             # Unexpected errors - log full traceback
-            if ephemeral_admission and ephemeral_admission.ephemeral:
-                logger.error("Unexpected error in ephemeral send_message (%s)", type(e).__name__)
-            else:
-                logger.exception("Unexpected error in send_message")
+            logger.exception("Unexpected error in send_message")
             await send_error(
                 _exception_message(e, ui_message_text(f"Failed to send message: {e}", 'backend.websocket.send_failed', {"detail": str(e)})),
                 code="send_failed",
@@ -1728,8 +1721,6 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                 provider=provider.value,
                 effective_settings=effective_settings,
                 directory=cwd,
-                # A follow-up never targets an ephemeral run: those accept one message only.
-                ephemeral=False,
                 live_agent=manager.get_live_agent(session_id),
             )
             return await attachment_planner.plan_attachments_off_loop(refs, target, text=text)

@@ -38,17 +38,15 @@ def test_attachment_validation_metadata_survives_exception_and_committer():
     assert str(delivery).ui_message == delivery.ui_message
 
 
-def test_attachment_names_keep_metadata_and_original_english():
+def test_attachment_names_are_appended_to_the_original_english():
+    # No production error carries names today: a test-built named error keeps the contract.
     error = planner.AttachmentPlanError(
-        planner.ERROR_REQUIRES_ARTIFACTS,
-        ui_message_text('Ephemeral sessions only accept native attachments', 'backend.attachments.ephemeral_native_only'),
+        'attachment_missing', ui_message_text('Attachment not found', 'backend.attachments.not_found'),
         names=('one.zip', 'two.wav'),
     )
-    _, message, names = planner.describe_attachment_error(error)
-    assert message == 'Ephemeral sessions only accept native attachments: one.zip, two.wav'
-    assert message.ui_message == ui_message('backend.attachments.ephemeral_native_names', {'names': 'one.zip, two.wav'})
-    assert names == ('one.zip', 'two.wav')
-    assert drop.message_with_names(error).ui_message == message.ui_message
+    code, message, names = planner.describe_attachment_error(error)
+    assert (code, message, names) == ('attachment_missing', 'Attachment not found: one.zip, two.wav', ('one.zip', 'two.wav'))
+    assert drop.message_with_names(error) == message
 
 
 def test_explicit_exception_metadata_survives_session_creation_forwarding():
