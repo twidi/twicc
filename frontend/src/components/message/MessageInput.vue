@@ -12,7 +12,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { useResizeObserver } from '@vueuse/core'
 import { useDataStore } from '../../stores/data'
 import { useSettingsStore } from '../../stores/settings'
-import { getProviderHelpers, getProviderLabel, getProviderIconColor } from '../../providers'
+import { getProviderHelpers, getProviderLabel } from '../../providers'
 import { sendWsMessage, notifyUserDraftUpdated } from '../../composables/useWebSocket'
 import { useSessionAgentSettings } from '../../composables/useSessionAgentSettings'
 import { useAttachFile } from '../../composables/useAttachFile'
@@ -197,8 +197,6 @@ const joinsFolder = computed(() => isProjectless.value && !!session.value?.proje
 // send): no @ button, no @ trigger, no @ hint in the placeholder.
 const filePathsAvailable = computed(() => !(isProjectless.value && isDraft.value && !session.value?.projectless_folder))
 const providerLabel = computed(() => getProviderLabel(session.value?.provider))
-// Tint of the settings chip: the provider's brand colour (the chip carries the provider).
-const providerColor = computed(() => getProviderIconColor(session.value?.provider))
 
 // Width the settings chip's summary may take: the slot's width (all the room
 // the actions row leaves, whatever the chip shows) less the chip's own padding
@@ -2445,8 +2443,7 @@ defineExpose({ startSelectionCommentSend, selectionCommentSendPending, selection
             </div>
 
             <div class="message-input-actions">
-                <!-- Settings trigger: a chip tinted with the provider colour
-                     (with the summary) + popover -->
+                <!-- Settings trigger: a chip (with the summary) + popover -->
                 <div ref="settingsSlotRef" class="settings-button-slot">
                     <wa-button
                         :id="settingsButtonId"
@@ -2454,7 +2451,6 @@ defineExpose({ startSelectionCommentSend, selectionCommentSendPending, selection
                         variant="neutral"
                         size="small"
                         class="settings-button"
-                        :style="providerColor ? { '--settings-chip-color': providerColor } : null"
                     >
                         <!-- The summary also holds the chevron, so it leaves in
                              its turn when space runs out. -->
@@ -2806,13 +2802,31 @@ body.sidebar-toggle-floating .message-input-toolbar {
     align-items: center;
 }
 
-/* Settings chip: a pill tinted with the provider colour, strong behind the
-   model and fading towards the settings icons. The tint carries the provider,
-   so the summary shows the provider icon only when there is room to spare
-   (see AgentSettingsSummary). Without a provider colour, the tint falls back to
-   the neutral border colour. */
+/* The two stops of the settings chip's gradient, registered so that they
+   interpolate: the hover animates them. Inherited, so the chip's base part
+   (in the button's shadow tree) reads the animated values. */
+@property --settings-chip-fill-start {
+    syntax: '<percentage>';
+    inherits: true;
+    initial-value: 70%;
+}
+@property --settings-chip-fill-end {
+    syntax: '<percentage>';
+    inherits: true;
+    initial-value: 20%;
+}
+
+/* Settings chip: a neutral pill, the raised surface strong behind the model and
+   fading towards the settings icons, the same in light and dark. On hover, the
+   whole gradient fills up to the opaque raised surface. The transition is on
+   the host, not on the base part: the part keeps the press transitions of
+   every button (motion.css). */
 .settings-button {
-    --settings-chip-tint: var(--settings-chip-color, var(--wa-color-neutral-border-loud));
+    --settings-chip-fill-start: 70%;
+    --settings-chip-fill-end: 20%;
+    transition:
+        --settings-chip-fill-start var(--wa-transition-normal) var(--wa-transition-easing),
+        --settings-chip-fill-end var(--wa-transition-normal) var(--wa-transition-easing);
     min-width: 0;
     max-width: 100%;
     flex-shrink: 1;
@@ -2825,23 +2839,19 @@ body.sidebar-toggle-floating .message-input-toolbar {
         /* A flat chip: none of the raised buttons' depth shadow and top light
            (depth.css). */
         box-shadow: none;
-        border-color: color-mix(in oklab, var(--settings-chip-tint) 35%, transparent);
+        border-color: var(--wa-color-neutral-border-quiet);
         background-color: transparent;
         background-image: linear-gradient(
             to right,
-            color-mix(in oklab, var(--settings-chip-tint) 26%, transparent),
-            color-mix(in oklab, var(--settings-chip-tint) 4%, transparent)
+            color-mix(in oklab, var(--wa-color-surface-raised) var(--settings-chip-fill-start), transparent),
+            color-mix(in oklab, var(--wa-color-surface-raised) var(--settings-chip-fill-end), transparent)
         );
         color: var(--wa-color-text-normal);
     }
     @media (hover: hover) {
-        &:hover::part(base) {
-            border-color: color-mix(in oklab, var(--settings-chip-tint) 60%, transparent);
-            background-image: linear-gradient(
-                to right,
-                color-mix(in oklab, var(--settings-chip-tint) 36%, transparent),
-                color-mix(in oklab, var(--settings-chip-tint) 10%, transparent)
-            );
+        &:hover {
+            --settings-chip-fill-start: 100%;
+            --settings-chip-fill-end: 100%;
         }
     }
     /* Bound the summary to the chip's width, so the model name can shrink

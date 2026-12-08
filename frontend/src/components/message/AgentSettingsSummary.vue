@@ -9,7 +9,7 @@
 //
 // When the chip lacks room (``availableWidth``, given by the composer), the
 // summary gives space back in a fixed order:
-//   1. the provider icon goes (the chip's tint already carries the provider);
+//   1. the provider icon goes (the model name already tells the provider);
 //   2. the model name shrinks with an ellipsis (CSS: the model is the only
 //      item allowed to shrink) down to its first two letters and the ellipsis,
 //      then to its first letter alone;
