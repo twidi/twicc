@@ -58,7 +58,6 @@ def test_register_and_start_records_process_started(project, monkeypatch):
     run_with_direct_writes(lambda: manager._register_and_start(agent, "hello", resume=True))
     row = TimelineEvent.objects.get(session_id="s1", kind="process.started")
     assert row.data["provider"] == "codex" and row.data["cause"] == "resume"
-    assert "hybrid" not in row.data  # spec 2026-12-08 hybrid removal D3: writers no longer write it
     assert row.project_id == project.id and row.actor == "user"
 
 
@@ -159,7 +158,6 @@ def test_process_ended_inherits_the_data_of_process_started(project):
     for field in ("provider", "cause", "twicc_pid"):
         assert ended.data[field] == started.data[field]
     assert ended.data["provider"] == "codex" and ended.data["cause"] == "resume"
-    assert "hybrid" not in started.data and "hybrid" not in ended.data
 
 
 def test_unsolicited_death_is_an_error_by_the_system(project):

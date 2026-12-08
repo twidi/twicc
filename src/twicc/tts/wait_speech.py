@@ -35,10 +35,6 @@ DEFAULT_WAIT_TEXTS: dict[str, str] = {
 #: The 13 keys, in catalog order (``session.timelineSpeech.wait.<key>``).
 WAIT_SPEECH_KEYS: tuple[str, ...] = tuple(DEFAULT_WAIT_TEXTS)
 
-#: The request type that is never read: legacy of the removed hybrid CLI mode (a request whose GUI channel expired,
-#: answered in the terminal; spec section 4). Only historical rows carry it; nothing writes it any more.
-_UNREAD_REQUEST_TYPE = "hybrid_terminal"
-
 #: The key of a request type without its own lines, or of a row without a request type (spec section 5.2, line 14).
 _FALLBACK_KEY = "request"
 
@@ -80,13 +76,11 @@ def _data(event: Mapping) -> Mapping:
 def is_wait_speech_row(event: Mapping) -> bool:
     """Whether the row is read, from the row alone (spec section 4).
 
-    A started wait, unless TwiCC will deny it by itself (``auto_deny_armed`` true) or it is a historical hybrid
-    terminal wait.
+    A started wait, unless TwiCC will deny it by itself (``auto_deny_armed`` true).
     """
     if event.get("kind") != WAIT_SPEECH_KIND:
         return False
-    data = _data(event)
-    return data.get("auto_deny_armed") is not True and data.get("request_type") != _UNREAD_REQUEST_TYPE
+    return _data(event).get("auto_deny_armed") is not True
 
 
 def wait_speech_key(event: Mapping) -> str | None:

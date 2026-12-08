@@ -31,9 +31,8 @@ def test_every_line_of_the_case_table(request_type, tool_name, key):
     assert wait_speech_key(wait(request_type, tool_name)) == key
 
 
-def test_armed_hybrid_and_other_kinds_are_not_read():
+def test_armed_waits_and_other_kinds_are_not_read():
     assert wait_speech_key(wait("tool_approval", "Bash", auto_deny_armed=True)) is None
-    assert wait_speech_key(wait("hybrid_terminal", "Bash")) is None
     assert wait_speech_key({"kind": "awaiting_input.ended", "data": {"request_type": "tool_approval"}}) is None
     assert is_wait_speech_row(wait("tool_approval", "Bash", auto_deny_armed=False))
 

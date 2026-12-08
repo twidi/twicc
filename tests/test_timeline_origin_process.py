@@ -77,8 +77,8 @@ def test_a_deliberate_reason_with_an_empty_carrier_captures_the_default():
 
 
 @pytest.mark.parametrize("reason", [
-    "error", "shutdown", "apply-settings", "switch-hybrid", "cron_restart_timeout", "startup-failed",
-    "auth_required", "cli-exit", None,
+    "error", "shutdown", "apply-settings", "cron_restart_timeout", "startup-failed",
+    "auth_required", None,
 ])
 def test_a_non_deliberate_reason_has_no_origin_even_under_a_carrier(reason):
     agent = new_agent()
@@ -255,7 +255,7 @@ def test_an_error_that_overrides_a_pending_stop_reason_makes_the_end_system(proj
 
 
 @pytestmark_db
-@pytest.mark.parametrize("reason", ["shutdown", "apply-settings", "switch-hybrid", "error", "cron_restart_timeout"])
+@pytest.mark.parametrize("reason", ["shutdown", "apply-settings", "error", "cron_restart_timeout"])
 def test_every_automatic_end_is_system_with_null_fields_whatever_the_carrier(project, reason):
     agent = FakeAgent(project)
     with origin_scope(A):

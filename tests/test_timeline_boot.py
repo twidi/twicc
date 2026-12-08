@@ -98,20 +98,6 @@ def test_a_lost_process_inherits_the_data_of_its_started_row(project):
     assert lost.data["upper_bound"] is not None
 
 
-def test_a_lost_process_does_not_inherit_a_stored_hybrid_field(project):
-    # Spec 2026-12-08 hybrid removal D3: a started row stored before the removal may carry ``hybrid``. It is
-    # inserted as it sits in the database (the writers can no longer produce it); the lost end does not repeat it.
-    stale_run(project)
-    TimelineEvent.objects.create(
-        kind="process.started", session_id="s1", project_id=project.id, occurred_at=timezone.now(), actor="user",
-        data={"provider": "claude_code", "cause": "resume", "twicc_pid": 9, "hybrid": True},
-    )
-    reconcile_at_boot(now=timezone.now(), boot_id="b1")
-    lost = rows(session_id="s1", kind="process.ended")[0]
-    assert (lost.data["provider"], lost.data["cause"], lost.data["twicc_pid"]) == ("claude_code", "resume", 9)
-    assert "hybrid" not in lost.data
-
-
 def test_with_several_stale_rows_of_one_session_only_the_first_lost_end_inherits(project):
     stale_run(project)
     now = timezone.now()

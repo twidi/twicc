@@ -204,8 +204,8 @@ def test_real_resume_registration_permanently_revokes_previous_final_check(monke
 
 @pytest.mark.parametrize("provider", list(Provider))
 @pytest.mark.parametrize("reason", [
-    "manual", "force", "archived", "shutdown", "startup-failed", "apply-settings", "switch-hybrid",
-    "cron_restart_timeout", "timeout_starting", "timeout_user_turn", "timeout_assistant_turn", "cli-exit", None,
+    "manual", "force", "archived", "shutdown", "startup-failed", "apply-settings",
+    "cron_restart_timeout", "timeout_starting", "timeout_user_turn", "timeout_assistant_turn", None,
 ])
 def test_dead_requests_only_deliberate_stop_after_real_manager_cleanup(monkeypatch, requests, provider, reason):
     def create():

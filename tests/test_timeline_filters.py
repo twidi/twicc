@@ -38,7 +38,7 @@ TITLE_DATA = ({"source": "auto"}, {"source": "agent"}, {"source": None}, {})
 
 #: The reasons of ``PROCESS_ENDED_REASONS`` in ``frontend/src/utils/timeline/describeEvent.js``.
 FRONTEND_REASONS = (
-    "manual", "force", "archived", "shutdown", "apply-settings", "switch-hybrid", "timeout_user_turn", "cli-exit",
+    "manual", "force", "archived", "shutdown", "apply-settings", "timeout_user_turn",
     "timeout_starting", "timeout_assistant_turn", "cron_restart_timeout", "lost", "auth_required",
     "startup-failed", "agent-start-failed", "error",
 )

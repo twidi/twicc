@@ -250,34 +250,3 @@ def test_async_record_event_never_raises_when_the_writer_is_stopped(project):
     event = asyncio.run(record_event(
         TimelineKind.TURN_STARTED, session_id="s1", project_id=project.id, actor=TimelineActor.AGENT))
     assert event is None and kinds("s1") == []
-
-
-def test_a_stored_hybrid_process_row_still_loads_and_is_never_repeated(project):
-    """Spec 2026-12-08 hybrid removal D3: a row stored before the removal keeps ``hybrid`` on every read path.
-
-    The row is inserted as it sits in the database (the writers can no longer produce it). The next ``ended`` row
-    inherits the declared fields only, so it carries no ``hybrid`` key.
-    """
-    from twicc.core.services.timeline_feed import fetch_feed, parse_request, serialize_event
-    from twicc.core.services.timeline_listing import fetch_timeline_page
-
-    session = Session.objects.create(id="s1", file_path="s1.jsonl", project=project, provider="claude_code")
-    stored = TimelineEvent.objects.create(
-        kind=TimelineKind.PROCESS_STARTED, session_id=session.id, project_id=project.id,
-        occurred_at=timezone.now(), actor=TimelineActor.USER,
-        data={"provider": "claude_code", "cause": "resume", "twicc_pid": 7, "hybrid": True},
-    )
-    assert serialize_event(stored)["data"]["hybrid"] is True
-    browser = next(row for row in fetch_feed(parse_request({"session": session.id}))["events"] if row["id"] == stored.id)
-    assert browser["data"]["hybrid"] is True
-    cli_page = fetch_timeline_page(
-        project_ids=None, session_id=session.id, selected_sessions=Session.objects.all(),
-        require_session_metadata=False, include_instance=False, limit=20, before=None,
-        known_projects={project.id: project}, known_sessions={session.id: session}, process_rows={},
-    )
-    assert next(row for row in cli_page["items"] if row["id"] == stored.id)["data"]["hybrid"] is True
-
-    ended = record_event_sync(TimelineKind.PROCESS_ENDED, session_id=session.id, actor=TimelineActor.SYSTEM,
-                              data={"error": "boom"})
-    assert ended.data == {"provider": "claude_code", "cause": "resume", "twicc_pid": 7,
-                          "error": "boom", "upper_bound": None}

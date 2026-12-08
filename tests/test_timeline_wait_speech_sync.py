@@ -50,7 +50,6 @@ CASES = [
     *[case(f"{request_type}/{tool_name}", wait(request_type, tool_name)) for request_type, tool_name in _TABLE],
     case("armed", wait("tool_approval", "Bash", auto_deny_armed=True)),
     case("armed-false", wait("tool_approval", "Bash", auto_deny_armed=False)),
-    case("hybrid", wait("hybrid_terminal", "Bash")),
     case("ended-kind", {"kind": "awaiting_input.ended", "session_id": "s", "data": {"request_type": "tool_approval"}}),
     case("malformed-data", {"kind": "awaiting_input.started", "session_id": "s", "data": "oops"}),
     case("tool-not-string", wait("tool_approval", 5)),
@@ -99,7 +98,6 @@ def test_the_edge_cases_choose_the_expected_key():
     keys = {item["id"]: wait_speech_key(item["event"]) for item in CASES}
     assert keys["armed"] is None
     assert keys["armed-false"] == "command"
-    assert keys["hybrid"] is None
     assert keys["ended-kind"] is None
     assert keys["malformed-data"] == "request"
     assert keys["tool-not-string"] == "approval"

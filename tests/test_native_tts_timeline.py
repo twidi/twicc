@@ -2354,10 +2354,9 @@ async def test_waits_are_read_with_their_sentence_in_both_modes(harness, final_o
     await h.registry.shutdown()
 
 
-async def test_an_armed_wait_and_a_hybrid_terminal_wait_stay_silent(harness):
+async def test_an_armed_wait_stays_silent(harness):
     h = harness
     await wait_row(1, 'tool_approval', 'Bash', auto_deny_armed=True)
-    await wait_row(2, 'hybrid_terminal', None)
     await h.listener.enable(activation())
     assert h.listener.pending == []
     assert h.opened == []
