@@ -1,6 +1,8 @@
 """Complete-record limits and live transaction boundaries."""
 
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -8,9 +10,6 @@ from twicc.providers.live_sync import LiveSyncLimits, read_live_slice
 
 
 def test_live_sync_import_does_not_load_agent_runtime(tmp_path):
-    import subprocess
-    import sys
-
     result = subprocess.run([sys.executable, "-c", ("import sys; import twicc.providers.live_sync; "
         "assert 'twicc.agent' not in sys.modules; assert 'twicc.providers.db_writer' not in sys.modules")],
         cwd=tmp_path, capture_output=True, text=True, timeout=10)

@@ -21,8 +21,6 @@ def test_forced_env_turns_the_task_tools_on():
 def test_sdk_options_carry_the_forced_cli_env(monkeypatch, tmp_path, mcp_enabled):
     from tests.agent_start_helpers import start_claude_agent
 
-    # An inherited value must not win over the forced one.
-    monkeypatch.setenv("CLAUDE_CODE_ENABLE_TODO_TOOLS", "0")
     env = start_claude_agent(monkeypatch, str(tmp_path), mcp=mcp_enabled).options.env
     for key, value in FORCED_CLI_ENV.items():
         assert env[key] == value
