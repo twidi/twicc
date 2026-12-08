@@ -18,7 +18,8 @@ import { nextTick } from 'vue'
 const SESSION_CHAT_ROUTE_NAMES = new Set(['session', 'projects-session'])
 
 /**
- * Move to a footer accordion panel (message input / pending request) by dispatching a ``twicc:goto-*`` window event, which the active
+ * Move to a footer accordion panel (message input / pending request) by
+ * dispatching a ``twicc:goto-*`` window event, which the active
  * SessionItemsList applies (open the panel, reduce the others, take focus).
  *
  * The footer only exists on the chat tab, so when we're on another session

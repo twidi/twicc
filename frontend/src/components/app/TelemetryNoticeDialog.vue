@@ -2,9 +2,8 @@
 // One-time notice for the anonymous usage telemetry feature. Auto-opens once
 // for users who haven't seen it yet (telemetryNoticeSeen === false), only
 // when telemetry is actually on. Higher-priority first-run dialogs get the
-// floor first, and any dismissal
-// (Got it, Open settings, Esc, X) marks it seen — the notice must never nag
-// twice. It yields the floor but never its turn: it waits for as long as
+// floor first, and any dismissal (Got it, Open settings, Esc, X) marks it
+// seen — the notice must never nag twice. It yields the floor but never its turn: it waits for as long as
 // something else holds it (see tryOpen below).
 import { ref, onMounted, onBeforeUnmount } from 'vue'
 import { useSettingsStore } from '../../stores/settings'
