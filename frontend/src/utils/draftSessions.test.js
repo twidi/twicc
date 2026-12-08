@@ -4,7 +4,7 @@ import { serializeDraftSession } from './draftSessions.js'
 
 const draft = () => ({
     id: 'draft', project_id: 'p', provider: 'claude_code', draft: true,
-    title: 'Original title', hybrid: true, layout: { panes: 2 }, peerMessageIds: [4, 5],
+    title: 'Original title', layout: { panes: 2 }, peerMessageIds: [4, 5],
     selected_model: 'model', permission_mode: 'plan', effort: 'high', thinking_enabled: true,
     claude_in_chrome: false, fast_mode: true, context_max: '1m',
 })
@@ -15,7 +15,7 @@ test('the writer field list survives JSON', () => {
     assert.equal(stored.projectId, 'p')
     assert.equal(stored.title, 'Original title')
     assert.equal(stored.provider, 'claude_code')
-    assert.equal(stored.hybrid, true)
+    assert.equal('hybrid' in stored, false)
     assert.deepEqual(stored.layout, { panes: 2 })
     assert.deepEqual(stored.peerMessageIds, [4, 5])
     assert.equal(stored.selected_model, 'model')
@@ -51,4 +51,10 @@ test('a serialized record is always a draft and never carries an ephemeral field
 
     const { draft: _flag, ...withoutFlag } = draft()
     assert.equal(serializeDraftSession(withoutFlag).draft, true)
+})
+
+test('the writer never stores a hybrid flag', () => {
+    // A draft hydrated before the hybrid removal can hold the flag in memory: the next write drops it.
+    const stored = JSON.parse(JSON.stringify(serializeDraftSession({ ...draft(), hybrid: true })))
+    assert.equal('hybrid' in stored, false)
 })

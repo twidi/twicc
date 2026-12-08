@@ -977,15 +977,6 @@ export const useDataStore = defineStore('data', {
             // injected by recomputeVisualItems like the optimistic message).
             failedSends: {},
 
-            // Staged (pending, not-yet-committed) hybrid switch for an existing
-            // SDK session, keyed by sessionId. A startup-type change: chosen via
-            // the toggle dialog but only committed (`set_session_hybrid`) on the
-            // next Send / Apply. Deliberately volatile — NOT persisted to
-            // IndexedDB — so a page reload before applying drops the staged
-            // choice (the switch is irreversible only once committed).
-            // { sessionId: true }
-            stagedHybrid: {},
-
             // Streaming blocks - live text/thinking deltas from the SDK stream.
             // { sessionId: { messageId, blocks: [{ blockIndex, blockType, text, stopped, uuid }] } }
             // Each block is rendered as a synthetic visual item until the real
@@ -1741,11 +1732,6 @@ export const useDataStore = defineStore('data', {
         getFailedSend: (state) => (sessionId, requestId) =>
             state.localState.failedSends[sessionId]?.[requestId] || null,
 
-        // Whether an existing SDK session has a staged (pending, not-yet-applied)
-        // hybrid switch — committed on the next Send/Apply, droppable until then.
-        isHybridStaged: (state) => (sessionId) =>
-            state.localState.stagedHybrid[sessionId] === true,
-
         // Get display name for a project (uses cache, computes if missing)
         getProjectDisplayName: (state) => (projectId) => {
             // Localized and never cached: the cache is not cleared on a locale change.
@@ -1912,8 +1898,8 @@ export const useDataStore = defineStore('data', {
         },
         /**
          * Put the draft's creation settings on the frame that creates its session
-         * (`MessageInput.vue`, `FailedSendBanner.vue`): `hybrid`, `layout`, `title`
-         * and `projectless_folder`.
+         * (`MessageInput.vue`, `FailedSendBanner.vue`): `layout`, `title` and
+         * `projectless_folder`.
          * No-op for a session that is not a draft.
          * @param {Object} payload - The `send_message` frame, changed in place.
          * @returns {Object} The same payload.
@@ -1921,7 +1907,6 @@ export const useDataStore = defineStore('data', {
         applyCreationSendMode(payload) {
             const session = this.sessions[payload.session_id]
             if (!session?.draft) return payload
-            payload.hybrid = session.hybrid === true
             payload.layout = session.layout || {}
             if (session.title) payload.title = session.title
             // A projectless draft that joins an existing folder (plan implementation) keeps it on
@@ -2237,8 +2222,8 @@ export const useDataStore = defineStore('data', {
         },
 
         /**
-         * The project-dependent fields of a new draft: provider, agent settings,
-         * hybrid flag and layout, resolved from the project chain and the global
+         * The project-dependent fields of a new draft: provider, agent settings
+         * and layout, resolved from the project chain and the global
          * defaults (a snapshot: later default changes never touch the draft).
          * @param {string} projectId
          * @param {boolean|null} [trustState] - see `createDraftSession`
@@ -2258,20 +2243,12 @@ export const useDataStore = defineStore('data', {
             // launching the session freezes today's project → global defaults
             // regardless of later default changes (option A).
             const settings = this._resolveDraftAgentSettings(projectId, provider, trustState)
-            // Hybrid-by-default (synced setting): new Claude Code sessions start in
-            // hybrid mode when enabled. Claude Code only — the flag is meaningless
-            // for other providers. Existing sessions are never touched. Also gated by
-            // the server hybrid feature flag: never seed a hybrid draft while off, or
-            // it could never be sent (the backend refuses to launch it).
-            const hybrid = provider === 'claude_code'
-                && useSettingsStore().isClaudeHybridEnabled
-                && useSettingsStore().isClaudeHybridDefault
             // Seed the dockable layout from the resolved project → global default (snapshot at
             // creation, like the agent settings). The draft renders with it immediately; on send it
             // rides the create payload and is frozen onto Session.layout. {} = single pane.
             const layoutId = resolveProjectLayoutId(projectId, this.projects, useSettingsStore().getDefaultLayoutId)
             const layout = useLayoutsStore().intentionForId(layoutId)
-            return { provider, hybrid, layout, ...settings }
+            return { provider, layout, ...settings }
         },
 
         /**
@@ -2298,7 +2275,7 @@ export const useDataStore = defineStore('data', {
         /**
          * Move a draft to another project. Its text, title and attachments stay
          * (keyed by the session id; staged uploads do not depend on the project);
-         * its provider, agent settings, hybrid flag and layout are resolved again
+         * its provider, agent settings and layout are resolved again
          * for the new project, as for a new draft.
          * @param {string} sessionId
          * @param {string} projectId
@@ -2399,21 +2376,6 @@ export const useDataStore = defineStore('data', {
         },
 
         /**
-         * Toggle the hybrid CLI mode flag on a draft session (free both ways
-         * while still a draft — it only becomes one-way once the session is
-         * created). No-op for non-draft sessions: existing sessions switch
-         * through the one-way `set_session_hybrid` WS command instead.
-         * @param {string} sessionId
-         * @param {boolean} value
-         */
-        setDraftHybrid(sessionId, value) {
-            const session = this.sessions[sessionId]
-            if (!session?.draft) return
-            session.hybrid = !!value
-            this._saveDraftToIndexedDB(sessionId)
-        },
-
-        /**
          * Change the provider of an existing draft session, re-snapshotting the
          * agent settings to the new provider's resolved defaults (project chain →
          * global). No-op if the session is not a draft. Persists provider +
@@ -2431,13 +2393,6 @@ export const useDataStore = defineStore('data', {
             // bundle held the old provider's resolved defaults).
             const settings = this._resolveDraftAgentSettings(session.project_id, provider, undefined, session)
             Object.assign(session, settings)
-            // Re-resolve the hybrid flag for the new provider: it is Claude Code
-            // only, so switching to another provider clears it; switching to
-            // Claude Code applies the hybrid-by-default setting (when the server
-            // hybrid feature flag is on).
-            session.hybrid = provider === 'claude_code'
-                && useSettingsStore().isClaudeHybridEnabled
-                && useSettingsStore().isClaudeHybridDefault
             this._saveDraftToIndexedDB(sessionId)
         },
 
@@ -4976,13 +4931,11 @@ export const useDataStore = defineStore('data', {
             // queued_command record into a user_message line (a slash command
             // or an empty prompt stays a debug-only system line), but that line
             // only appears when the agent takes the message, at the end of its
-            // current step. The flag predates that change (hybrid CLI sessions,
-            // which always wrote a line, are excluded) and stays: it keeps the
-            // audit from flagging these sends as undelivered, and it only
+            // current step. The flag predates that change and stays: it keeps
+            // the audit from flagging these sends as undelivered, and it only
             // matters until the backend send_ack confirms them.
             const session = this.getSession(sessionId)
             const noLineExpected = (session?.provider === 'claude_code'
-                && !session?.hybrid
                 && state === PROCESS_STATE.ASSISTANT_TURN)
             // Send order kept (never re-sorted by position); no preview URL.
             const sentAttachments = snapshotAttachments(attachments || [])
@@ -5127,7 +5080,6 @@ export const useDataStore = defineStore('data', {
                 message,
                 messageKey,
                 ...(moveSend ? { moveSend: true } : {}),
-                ...(entry.switchToHybrid ? { switchToHybrid: true } : {}),
                 messageParams,
                 ui_message: info.ui_message || info.error_ui_message || null,
                 sentAt: entry.sentAt || failedAt,
@@ -5395,22 +5347,6 @@ export const useDataStore = defineStore('data', {
                 console.warn('Failed to delete in-flight send snapshot:', err)
             )
             this.recomputeVisualItems(sessionId)
-        },
-
-        /**
-         * Stage or un-stage a pending hybrid switch for an existing SDK session.
-         * Local + volatile (never persisted): the switch is only committed via
-         * ``set_session_hybrid`` on the next Send/Apply. Re-clicking the toggle
-         * un-stages it silently.
-         * @param {string} sessionId
-         * @param {boolean} staged
-         */
-        setStagedHybrid(sessionId, staged) {
-            if (staged) {
-                this.localState.stagedHybrid[sessionId] = true
-            } else {
-                delete this.localState.stagedHybrid[sessionId]
-            }
         },
 
         /**
@@ -6765,10 +6701,6 @@ export const useDataStore = defineStore('data', {
                     active_crons: extra.active_crons || null,
                     session_title: extra.session_title || null,
                     project_name: extra.project_name || null,
-                    // Provider/mode-specific live bag (e.g. hybrid's
-                    // {mode, terminal_blocked}). The options arg is itself
-                    // named ``extra``; ``extra.extra`` is the serialized field.
-                    extra: extra.extra || null,
                     tools: Array.isArray(extra.active_tools) ? extra.active_tools
                         : sameTurn ? this.processStates[sessionId]?.tools || [] : [],
                     lastStartedToolId: Object.hasOwn(extra, 'last_started_tool_id') ? extra.last_started_tool_id || null
@@ -6917,10 +6849,6 @@ export const useDataStore = defineStore('data', {
                         active_crons: p.active_crons || null,
                         session_title: p.session_title || null,
                         project_name: p.project_name || null,
-                        // Provider/mode-specific live bag (hybrid's
-                        // {mode, terminal_blocked}) — kept in the initial
-                        // snapshot so a late-opened client sees it too.
-                        extra: p.extra || null,
                         tools: Array.isArray(p.active_tools) ? p.active_tools : [],
                         lastStartedToolId: p.last_started_tool_id || null,
                         // Restore an in-flight stop from the snapshot so the
@@ -7963,7 +7891,7 @@ export const useDataStore = defineStore('data', {
             const session = this.sessions[sessionId]
             if (!session?.draft) return
 
-            // Mirror the title in-memory, then snapshot the whole draft (settings, hybrid, layout) so a
+            // Mirror the title in-memory, then snapshot the whole draft (settings, layout) so a
             // rename doesn't drop the other fields from the IndexedDB record. Fire and forget.
             session.title = title
             this._saveDraftToIndexedDB(sessionId)
@@ -8057,10 +7985,6 @@ export const useDataStore = defineStore('data', {
                         // Explicit: a record stored by an older version can lack the
                         // flag. Any other stored field (an old `ephemeral` flag) is ignored.
                         draft: true,
-                        // Gated by the server hybrid feature flag: a persisted
-                        // hybrid draft hydrates as a normal (sendable) draft while
-                        // hybrid mode is off, rather than a stuck hybrid one.
-                        hybrid: !!draft.hybrid && useSettingsStore().isClaudeHybridEnabled,
                         // Restore the persisted dockable layout (frozen at creation, then kept in sync
                         // with the user's edits). Undefined for legacy drafts → ensureSessionLayout
                         // seeds an empty (single-pane) intention.

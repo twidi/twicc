@@ -2115,7 +2115,6 @@
     "session.events.errors.timeout": "La requête des événements de session a expiré",
     "session.failedSend.attachmentsLost": "Ses pièces jointes étaient trop volumineuses pour être conservées — seul le texte peut être renvoyé ou modifié.",
     "session.failedSend.attachmentsOnlyLost": "Ses pièces jointes étaient trop volumineuses pour être conservées et il ne contenait pas de texte — il ne reste rien à renvoyer.",
-    "session.failedSend.readyAgain": "Le terminal de la CLI Claude était bloqué et est de nouveau prêt — réessayez pour envoyer votre message.",
     "session.failedSend.restoreFailed": "Impossible de restaurer le message. Votre message reste disponible pour récupération.",
     "session.failedSend.retrySaveFailed": "Impossible d'enregistrer la nouvelle tentative. Votre message reste disponible pour récupération.",
     "session.git.branchCopied": "Branche copiée dans le presse-papiers",

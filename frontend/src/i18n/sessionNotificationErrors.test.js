@@ -57,7 +57,7 @@ test('failed-send messages retain external parameters and follow locale changes'
     const composer = createAppI18n('en').global
     const failedSend = Vue.ref({ messageKey: 'session.notifications.invalidTitleDetail', messageParams: { error: 'External title detail' }, message: 'Legacy fallback' })
     const { values } = calculations('session/detail/items/FailedSendBanner.vue', ['displayMessage'], {
-        failedSend, composerReadyAgain: Vue.ref(false), t: composer.t, te: composer.te,
+        failedSend, t: composer.t, te: composer.te,
         localUiMessage, remoteUiMessage, resolveUiMessage: value => resolveUiMessageWithComposer(value, composer),
     })
     assert.match(values.displayMessage.value, /External title detail/)

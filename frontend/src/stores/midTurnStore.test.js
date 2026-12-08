@@ -259,15 +259,14 @@ test('an idle send keeps the idle bubble path', () => {
 
 test('noLineExpected is set only for a Claude SDK send during an assistant turn', () => {
     const cases = [
-        { name: 'Claude SDK in turn', provider: 'claude_code', hybrid: false, state: PROCESS_STATE.ASSISTANT_TURN, expected: true },
-        { name: 'Claude hybrid in turn', provider: 'claude_code', hybrid: true, state: PROCESS_STATE.ASSISTANT_TURN, expected: false },
-        { name: 'Codex in turn', provider: 'codex', hybrid: false, state: PROCESS_STATE.ASSISTANT_TURN, expected: false },
-        { name: 'Claude SDK idle', provider: 'claude_code', hybrid: false, state: PROCESS_STATE.USER_TURN, expected: false },
-        { name: 'Claude SDK without process', provider: 'claude_code', hybrid: false, state: null, expected: false },
+        { name: 'Claude SDK in turn', provider: 'claude_code', state: PROCESS_STATE.ASSISTANT_TURN, expected: true },
+        { name: 'Codex in turn', provider: 'codex', state: PROCESS_STATE.ASSISTANT_TURN, expected: false },
+        { name: 'Claude SDK idle', provider: 'claude_code', state: PROCESS_STATE.USER_TURN, expected: false },
+        { name: 'Claude SDK without process', provider: 'claude_code', state: null, expected: false },
     ]
-    for (const { name, provider, hybrid, state, expected } of cases) {
+    for (const { name, provider, state, expected } of cases) {
         const f = fixture({ state })
-        Object.assign(f.store.sessions.s, { provider, hybrid })
+        Object.assign(f.store.sessions.s, { provider })
         f.store.registerOutgoingSend('s', 'p', 'r1', { text: 'hello' })
         assert.equal(f.inflightSends.get('r1').noLineExpected, expected, name)
     }

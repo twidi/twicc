@@ -655,7 +655,7 @@ export function useSessionAgentSettings(sessionIdSource) {
 
     // Drafts have no "Apply" step — every popover change is live. Mirror each selection onto the draft's
     // session fields and persist them to IndexedDB so they survive a reload (real sessions instead commit
-    // on Send/Apply via the WS payload, and a draft's provider/hybrid persist through their own actions).
+    // on Send/Apply via the WS payload, and a draft's provider persists through its own action).
     // NOT immediate: the baseline is the just-synced session values, so opening a draft writes nothing;
     // only a genuine change (user edit, or the consistency watcher correcting a value) persists. Writing
     // the same values back via the store is idempotent — the session→ref watchers above don't re-loop.

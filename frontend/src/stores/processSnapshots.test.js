@@ -31,18 +31,18 @@ const useSnapshots = defineStore('process-snapshot-tests', {
 const fixture = () => useSnapshots(createPinia())
 const extra = { provider: 'claude_code', started_at: 100, state_changed_at: 110, memory: 1000,
     pending_requests: [{ request_id: 'r', tool_input: { value: 1 } }],
-    active_crons: [{ id: 'cron', next_fire: 200 }], extra: { mode: 'hybrid' },
+    active_crons: [{ id: 'cron', next_fire: 200 }],
     spawn_ancestors: ['root'], background_work_in_progress: { shells: 1 } }
 const copy = value => structuredClone(value)
 
 test('equivalent process snapshots retain the record and all equivalent nested values', () => {
     const s = fixture(); s.setProcessState('s', 'p', 'assistant_turn', copy(extra))
     const before = s.processStates.s, requests = before.pending_requests, crons = before.active_crons
-    const work = before.background_work_in_progress, bag = before.extra, ancestors = before.spawn_ancestors
+    const work = before.background_work_in_progress, ancestors = before.spawn_ancestors
     s.setProcessState('s', 'p', 'assistant_turn', copy(extra))
     assert.strictEqual(s.processStates.s, before)
     assert.strictEqual(before.pending_requests, requests); assert.strictEqual(before.active_crons, crons)
-    assert.strictEqual(before.background_work_in_progress, work); assert.strictEqual(before.extra, bag)
+    assert.strictEqual(before.background_work_in_progress, work)
     assert.strictEqual(before.spawn_ancestors, ancestors)
 })
 
@@ -91,7 +91,7 @@ test('changed pending request details and removed snapshot values reach their co
     s.setProcessState('s', 'p', 'assistant_turn', changed)
     assert.equal(before.pending_requests[0].tool_input.value, 2)
     s.setProcessState('s', 'p', 'assistant_turn', { provider: 'claude_code' })
-    assert.equal(before.memory, null); assert.equal(before.extra, null)
+    assert.equal(before.memory, null)
     assert.deepEqual(before.pending_requests, []); assert.equal(before.active_crons, null)
 })
 
@@ -204,4 +204,21 @@ test('snapshot without the session schedules the orphan check', () => {
     s.setProcessState('idle', 'p', 'user_turn', copy(extra))
     s.setActiveProcesses([])
     assert.deepEqual(s.orphanChecks, ['s'])
+})
+
+// D5 of the hybrid removal: the process `extra` field is gone. A frame from an
+// older backend may still carry it; the store keeps no copy.
+
+test('a process_state frame with an extra field stores no extra', () => {
+    const s = fixture()
+    s.setProcessState('s', 'p', 'assistant_turn', { ...copy(extra), extra: { mode: 'hybrid', terminal_blocked: true } })
+    assert.equal('extra' in s.processStates.s, false)
+})
+
+test('an active_processes snapshot with an extra field stores no extra', () => {
+    const s = fixture()
+    s.setActiveProcesses([{ session_id: 's', project_id: 'p', state: 'user_turn', ...copy(extra),
+        extra: { mode: 'hybrid', terminal_blocked: false } }])
+    assert.equal(s.processStates.s.state, 'user_turn')
+    assert.equal('extra' in s.processStates.s, false)
 })

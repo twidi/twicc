@@ -49,3 +49,11 @@ test('the composer takes no hybrid terminal props and emits no open-terminal', (
     assert.doesNotMatch(script, /\bterminalVisible\b/)
     assert.doesNotMatch(source, /open-terminal/)
 })
+
+test('the send path reads no hybrid state and sends no hybrid frame', () => {
+    for (const name of ['isHybrid', 'isHybridCommitted', 'isHybridStaged', 'hasStagedHybrid', 'setStagedHybrid', 'switchToHybrid']) {
+        assert.doesNotMatch(script, new RegExp(`\\b${name}\\b`), name)
+    }
+    assert.doesNotMatch(script, /set_session_hybrid/)
+    assert.doesNotMatch(script, /switch_to_hybrid/)
+})

@@ -14,7 +14,7 @@ export function isLaunchedEphemeralRecord(record) {
 export function serializeDraftSession(session) {
     const record = {
         draft: true, projectId: session.project_id, title: session.title,
-        provider: session.provider, hybrid: session.hybrid, layout: session.layout,
+        provider: session.provider, layout: session.layout,
         peerMessageIds: session.peerMessageIds,
     }
     for (const key of ['selected_model', 'permission_mode', 'effort', 'thinking_enabled', 'claude_in_chrome', 'fast_mode', 'context_max']) record[key] = session[key] ?? null

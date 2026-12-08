@@ -180,6 +180,19 @@ test('a launched entry and all its keyed records are purged at hydration', async
     assert.deepEqual([...store._purgedLaunchedIds].sort(), ids)
 })
 
+test('a stored draft with a hybrid flag hydrates as a normal draft without the flag', async () => {
+    // Spec 2026-12-08 D4 (browser side): a record saved before the hybrid removal keeps `hybrid: true`.
+    const stored = { projectId: 'p', provider: 'claude_code', draft: true, hybrid: true, title: 'Old draft', selected_model: null }
+    const { store, calls } = fixture({ drafts: { old: stored } })
+    await store.hydrateDraftSessions()
+    const draft = store.sessions.old
+    assert.ok(draft, 'the draft is kept')
+    assert.equal(draft.draft, true)
+    assert.equal(draft.title, 'Old draft')
+    assert.equal('hybrid' in draft, false)
+    assert.deepEqual(calls.deleteDraftSession, [])
+})
+
 test('an entry with only a phase or only draft: false is a launched entry too', async () => {
     const { store, calls } = fixture({
         drafts: {
@@ -311,7 +324,7 @@ test('a kept draft keeps its flagged failed send', async () => {
     // Retry from the bubble: the creation frame of the draft carries no ephemeral flag.
     const payload = store.applyCreationSendMode({ type: 'send_message', session_id: 'kept', text: bubble.text, request_id: 'retry' })
     assert.equal('ephemeral' in payload, false)
-    assert.equal(payload.hybrid, false)
+    assert.equal('hybrid' in payload, false)
 })
 
 test('an in-flight record of a purged entry is deleted', async () => {

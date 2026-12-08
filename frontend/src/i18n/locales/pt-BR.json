@@ -2115,7 +2115,6 @@
     "session.events.errors.timeout": "A solicitação dos eventos da sessão excedeu o tempo limite",
     "session.failedSend.attachmentsLost": "Os anexos eram grandes demais para preservar — apenas o texto pode ser reenviado ou editado.",
     "session.failedSend.attachmentsOnlyLost": "Os anexos eram grandes demais para preservar e a mensagem não tinha texto — não resta nada para reenviar.",
-    "session.failedSend.readyAgain": "O terminal da CLI do Claude estava bloqueado e está pronto novamente — tente enviar sua mensagem de novo.",
     "session.failedSend.restoreFailed": "Falha ao restaurar a mensagem. Sua mensagem permanece disponível para recuperação.",
     "session.failedSend.retrySaveFailed": "Falha ao salvar a nova tentativa. Sua mensagem permanece disponível para recuperação.",
     "session.git.branchCopied": "Branch copiado para a área de transferência",

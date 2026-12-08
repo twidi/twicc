@@ -30,20 +30,27 @@ test('a creation frame keeps the folder of a projectless draft', () => {
     assert.equal('projectless_folder' in store.applyCreationSendMode({ session_id: 'draft' }), false)
 })
 
-test('a creation frame carries the hybrid flag, the layout and the title of the draft', () => {
+test('a creation frame carries the layout and the title of the draft, and never a hybrid flag', () => {
     const { store } = fixture()
+    // A draft held in memory before the hybrid removal can still carry `hybrid: true`.
     Object.assign(store.sessions.draft, { provider: 'claude_code', hybrid: true, title: 'Original title', layout: { panes: 2 } })
     const payload = store.applyCreationSendMode({ session_id: 'draft' })
-    assert.equal(payload.hybrid, true)
+    assert.equal('hybrid' in payload, false)
     assert.equal(payload.title, 'Original title')
     assert.deepEqual(payload.layout, { panes: 2 })
 
-    // No hybrid flag means `false`; no title leaves the payload without one.
+    // No title leaves the payload without one.
     store.sessions.plain = { id: 'plain', project_id: 'p', provider: 'claude_code', draft: true }
     const plain = store.applyCreationSendMode({ session_id: 'plain' })
-    assert.equal(plain.hybrid, false)
+    assert.equal('hybrid' in plain, false)
     assert.equal('title' in plain, false)
     assert.deepEqual(plain.layout, {})
+})
+
+test('the store keeps no staged hybrid switch, draft hybrid flag or hybrid send snapshot', () => {
+    for (const name of ['stagedHybrid', 'isHybridStaged', 'setStagedHybrid', 'setDraftHybrid', 'switchToHybrid', 'isClaudeHybridEnabled']) {
+        assert.doesNotMatch(source, new RegExp(`\\b${name}\\b`), name)
+    }
 })
 
 test('a frame for a session that is not a draft stays unchanged', () => {

@@ -129,7 +129,6 @@ function implementInNewSession() {
         claude_in_chrome: current.claude_in_chrome ?? null,
         fast_mode: current.fast_mode ?? null,
         context_max: current.context_max ?? null,
-        hybrid: false,
         layout: dataStore.getSession(draftId)?.layout || {},
         // Projectless only: the folder to join; null (no folder yet) gives a new one.
         projectless_folder: current.projectless_folder ?? null,

@@ -2115,7 +2115,6 @@
     "session.events.errors.timeout": "Session event request timed out",
     "session.failedSend.attachmentsLost": "Its attachments were too large to preserve — only the text can be retried or edited.",
     "session.failedSend.attachmentsOnlyLost": "Its attachments were too large to preserve, and it carried no text — nothing is left to retry.",
-    "session.failedSend.readyAgain": "The Claude CLI terminal was blocked and is ready again — retry to send your message.",
     "session.failedSend.restoreFailed": "Failed to restore the message. Your message remains available for recovery.",
     "session.failedSend.retrySaveFailed": "Failed to save the retry. Your message remains available for recovery.",
     "session.git.branchCopied": "Branch copied to clipboard",

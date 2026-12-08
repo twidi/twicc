@@ -23,24 +23,23 @@ function member(name) {
 
 const { moveDraftToProject } = runInNewContext(`({ ${member('moveDraftToProject')} })`, {})
 
-/** A store whose new-draft fields for any project are Claude Code in hybrid mode. */
+/** A store whose new-draft fields for any project are Claude Code. */
 function makeStore(session) {
     const saved = []
     return {
         saved,
         sessions: { d1: session },
-        _resolveDraftFields: () => ({ provider: 'claude_code', hybrid: true, layout: {}, model: 'opus' }),
+        _resolveDraftFields: () => ({ provider: 'claude_code', layout: {}, model: 'opus' }),
         _saveDraftToIndexedDB(id) { saved.push(id) },
         moveDraftToProject,
     }
 }
 
 test('a moved draft takes the new project fields and is saved', () => {
-    const store = makeStore({ id: 'd1', draft: true, project_id: '-a', provider: 'codex', hybrid: false })
+    const store = makeStore({ id: 'd1', draft: true, project_id: '-a', provider: 'codex' })
     store.moveDraftToProject('d1', '-b')
     assert.equal(store.sessions.d1.project_id, '-b')
     assert.equal(store.sessions.d1.provider, 'claude_code')
-    assert.equal(store.sessions.d1.hybrid, true)
     assert.deepEqual(store.saved, ['d1'])
 })
 

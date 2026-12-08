@@ -321,7 +321,7 @@ it('correlated uncertain failure stays locked while a definite failure releases 
     assert.equal(h.state.getFailedSend('s', 'old').rawText, outgoing().rawText)
 })
 
-it('production composer sends answer-only after a staged hybrid change and keeps post-send typing and new attachments', async () => {
+it('production composer sends answers and attachment refs in one frame and keeps post-send typing and new attachments', async () => {
     const source = readFileSync(new URL('../components/message/MessageInput.vue', import.meta.url), 'utf8')
     const start = source.indexOf('async function handleSend()')
     const end = source.indexOf('\n/**', start)
@@ -329,7 +329,7 @@ it('production composer sends answer-only after a staged hybrid change and keeps
     const ref = value => ({ value })
     const messageText = ref('')
     const store = {
-        localState: { attachmentRuntime: {} }, setStagedHybrid() {}, getPendingAsyncQuestionIds: () => [], getAttachmentPreviewUrl: () => null,
+        localState: { attachmentRuntime: {} }, getPendingAsyncQuestionIds: () => [], getAttachmentPreviewUrl: () => null,
         reserveAsyncQuestionSend: () => true,
         applyCreationSendMode() {},
         async sendAsyncQuestionMessage(s, p, id, payload, send, options) {
@@ -356,7 +356,7 @@ it('production composer sends answer-only after a staged hybrid change and keeps
     }
     const deps = { i18n, t: i18n.global.t, props: { sessionId: 's', projectId: 'p', sendingLocked: false }, messageText,
         asyncQuestionSendClassification: ref({ hasAnswers: true, canSend: true, commandBlocked: false, settingsOnly: false }),
-        canSendAttachmentsOnly: ref(true), isHybridStaged: ref(true), isDisabled: ref(false), isDraft: ref(false),
+        canSendAttachmentsOnly: ref(true), isDisabled: ref(false), isDraft: ref(false),
         isComposerCommand: ref(false), asyncQuestionSnapshot: ref(ready()), asyncQuestionDraft: ref(choices()),
         prepareAsyncQuestionSend: questions.prepareAsyncQuestionSend, store, session: ref({ provider: 'codex' }),
         isContextMaxForced: ref(false), attachmentCount: ref(1), settings: { providerStore: ref({ defaultModel: 'model' }) },
@@ -372,7 +372,6 @@ it('production composer sends answer-only after a staged hybrid change and keeps
     await send()
     assert.equal(frames.length, 1)
     assert.equal(frames[0].type, 'send_message')
-    assert.equal(frames[0].switch_to_hybrid, true)
     assert.equal(messageText.value, 'New typing')
     assert.deepEqual(forgotten, [['original']], 'Only the sent record is forgotten; the attachment added meanwhile stays')
     assert.deepEqual(emitted, [['sent', { sessionId: 's', projectId: 'p' }]])
@@ -383,7 +382,7 @@ it('a failed question dispatch keeps the attachment records and releases nothing
     const start = source.indexOf('async function handleSend()'), end = source.indexOf('\n/**', start)
     const ref = value => ({ value }), forgotten = []
     const store = {
-        localState: { attachmentRuntime: {} }, setStagedHybrid() {}, getPendingAsyncQuestionIds: () => [], getAttachmentPreviewUrl: () => null,
+        localState: { attachmentRuntime: {} }, getPendingAsyncQuestionIds: () => [], getAttachmentPreviewUrl: () => null,
         reserveAsyncQuestionSend: () => true, applyCreationSendMode() {},
         sendAsyncQuestionMessage: async () => false,
         forgetAttachments: async (s, { ids }) => forgotten.push(ids),
@@ -392,7 +391,7 @@ it('a failed question dispatch keeps the attachment records and releases nothing
     }
     const deps = { i18n, t: i18n.global.t, props: { sessionId: 's', projectId: 'p', sendingLocked: false }, messageText: ref('  Extra text  '),
         asyncQuestionSendClassification: ref({ hasAnswers: true, canSend: true, commandBlocked: false, settingsOnly: false }),
-        canSendAttachmentsOnly: ref(true), isHybridStaged: ref(false), isDisabled: ref(false), isDraft: ref(false),
+        canSendAttachmentsOnly: ref(true), isDisabled: ref(false), isDraft: ref(false),
         isComposerCommand: ref(false), asyncQuestionSnapshot: ref(ready()), asyncQuestionDraft: ref(choices()),
         prepareAsyncQuestionSend: questions.prepareAsyncQuestionSend, store, session: ref({ provider: 'codex' }),
         isContextMaxForced: ref(false), attachmentCount: ref(1), settings: { providerStore: ref({ defaultModel: 'model' }) },
@@ -477,7 +476,7 @@ function delayedComposer({ sendWsMessage, ...overrides } = {}) {
     const deps = { i18n, t: i18n.global.t, props: { sessionId: 's', projectId: 'p', sendingLocked: false },
         messageText: { get value() { return messageText.value }, set value(value) { h.state.localState.draftMessages.s = { message: value } } },
         asyncQuestionSendClassification: ref({ hasAnswers: true, canSend: true, commandBlocked: false, settingsOnly: false }),
-        canSendAttachmentsOnly: ref(true), isHybridStaged: ref(false), isDisabled: ref(false), isDraft: ref(false),
+        canSendAttachmentsOnly: ref(true), isDisabled: ref(false), isDraft: ref(false),
         isComposerCommand: ref(false), asyncQuestionSnapshot: computed(() => h.state.localState.asyncQuestionSnapshots.s),
         asyncQuestionDraft: computed(() => h.state.localState.asyncQuestionDrafts.s),
         prepareAsyncQuestionSend: questions.prepareAsyncQuestionSend, store: h.state, session: ref({ provider: 'codex' }),

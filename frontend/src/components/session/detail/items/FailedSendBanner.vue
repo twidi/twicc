@@ -42,26 +42,11 @@ const retryState = computed(() => asyncQuestionRetryState(getEntry() || {}, stor
 const uncertain = computed(() => getEntry()?.code === 'send_uncertain')
 const failedSend = computed(() => props.content?.failedSend || null)
 
-// A hybrid send rejected because the CLI composer was busy (a TUI dialog was
-// open, or the user had text typed) carries a now-or-never reason. The backend
-// polls every 2.5s and clears ``terminal_blocked`` once the composer is ready
-// again — at which point the original "resolve the dialog" wording is stale and
-// confusing. Detect that positive unblock (strict ``=== false``: a hybrid agent
-// always reports the flag, so this is real knowledge, not "no state") and swap
-// the message for a ready-to-retry one. Purely presentational; the user still
-// drives the actual resend with Retry.
-const composerReadyAgain = computed(() =>
-    failedSend.value?.code === 'hybrid_composer_busy'
-    && store.getProcessState(props.sessionId)?.extra?.terminal_blocked === false
-)
-
 const displayMessage = computed(() =>
-    composerReadyAgain.value
-        ? t('session.failedSend.readyAgain')
-        : resolveUiMessage(remoteUiMessage(failedSend.value,
-            failedSend.value?.messageKey && te(failedSend.value.messageKey)
-                ? localUiMessage(failedSend.value.messageKey, failedSend.value.messageParams || {})
-                : failedSend.value?.message || ''))
+    resolveUiMessage(remoteUiMessage(failedSend.value,
+        failedSend.value?.messageKey && te(failedSend.value.messageKey)
+            ? localUiMessage(failedSend.value.messageKey, failedSend.value.messageParams || {})
+            : failedSend.value?.message || ''))
 )
 
 // A message made only of attachments whose attachments could not be preserved
@@ -139,7 +124,6 @@ async function retry() {
             context_max: session?.context_max ?? null,
             request_id: requestId,
         }
-        if (entry.switchToHybrid) payload.switch_to_hybrid = true
         if (retryState.value.asyncQuestions) payload.async_questions = retryState.value.asyncQuestions
         if (refs.length) payload.attachments = refs
         if (images.length) payload.images = images
@@ -163,7 +147,6 @@ async function retry() {
         store.registerOutgoingSend(props.sessionId, props.projectId, requestId, {
             text: entry.text,
             ...(entry.moveSend ? { moveSend: true } : {}),
-            ...(entry.switchToHybrid ? { switchToHybrid: true } : {}),
             attachments: entry.attachments || [],
             medias: refs.length ? [] : (entry.medias || []),
             images,
@@ -186,7 +169,6 @@ async function edit() {
         } else {
             insertTextAtCursor(entry.text)
         }
-        if (entry.switchToHybrid) store.setStagedHybrid(props.sessionId, true)
         // insertTextAtCursor only focuses when the composer is already expanded; a
         // collapsed composer just gets the text appended to its draft and stays put
         // (so reading + commenting never pops it open). But Edit is an explicit "I

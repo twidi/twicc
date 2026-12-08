@@ -1664,7 +1664,6 @@ export function useWebSocket() {
                     active_crons: msg.active_crons,
                     session_title: msg.session_title,
                     project_name: msg.project_name,
-                    extra: msg.extra,
                     stopping: msg.stopping,
                     label: msg.label,
                     label_ui_message: msg.label_ui_message,

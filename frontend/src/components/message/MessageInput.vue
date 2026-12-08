@@ -241,16 +241,6 @@ function onAsyncQuestionKeydown(event) {
     handleSend()
 }
 
-// ── Hybrid state ────────────────────────────────────────────────────────────
-// The hybrid CLI mode is removed: the composer offers no control to choose it
-// or to stage a switch. The send path still reads these flags for a session
-// row or a staged switch left from that mode.
-const isHybrid = computed(() => session.value?.hybrid === true)
-const isHybridCommitted = computed(() => !isDraft.value && isHybrid.value)
-// Staged is meaningless once committed (a committed session is never stagable),
-// so hide any leftover local flag behind the committed state.
-const isHybridStaged = computed(() => !isHybridCommitted.value && store.isHybridStaged(props.sessionId))
-
 // Activation chars the current provider exposes for its command picker
 // (e.g. ``['/']`` for Claude Code; ``['/', '$']`` for Codex when both
 // land). Drives both the typed-trigger detection in ``onInput`` and the
@@ -403,10 +393,8 @@ const canSendAttachmentsOnly = computed(() => !isDraft.value && attachmentCount.
 // Button label based on process state and settings changes
 // On drafts, the button is always "Send" since there's no process to apply settings to.
 // Whether the (non-draft) session has unapplied changes that "Apply settings"
-// would commit: a staged agent-settings change and/or a staged hybrid switch.
-const hasUnappliedChanges = computed(() =>
-    !isDraft.value && (hasSettingsChanged.value || isHybridStaged.value)
-)
+// would commit: a staged agent-settings change.
+const hasUnappliedChanges = computed(() => !isDraft.value && hasSettingsChanged.value)
 // Attachments count as a message, so they keep the button on "Send" even when
 // settings are staged (the send applies them on the way, like a text message).
 const isComposerCommand = computed(() => messageText.value.trim().startsWith('/')
@@ -1509,14 +1497,9 @@ async function handleSend() {
             toast.warning(t('composer.errors.commandWithAnswers'))
             return
         }
-        // Attachments alone make a real message, so they take precedence over the
-        // settings-only interpretation of an empty composer.
-        const attachmentsOnly = !text && canSendAttachmentsOnly.value
-        // A staged hybrid switch is an unapplied change too — committed below.
-        const hasStagedHybrid = isHybridStaged.value
         const isSettingsOnlyUpdate = classification.settingsOnly
 
-        // Need text, attachments, a settings change, or a staged hybrid switch
+        // Need text, attachments, or a settings change
         if (!classification.canSend || isDisabled.value) return
         // A message with attachments waits for every upload (D6): never queued.
         if (!isSettingsOnlyUpdate && !attachmentsReady.value) return
@@ -1548,15 +1531,6 @@ async function handleSend() {
         const records = isSettingsOnlyUpdate ? [] : [...composerRecords.value]
         const legacyCount = isSettingsOnlyUpdate ? 0 : legacyAttachmentCount.value
         if (!composerAttachmentsReady(records, store.localState.attachmentRuntime, legacyCount)) return
-
-        // A message and its staged switch must share one move ticket and recovery snapshot.
-        // Apply without a message still uses the standalone control.
-        if (hasStagedHybrid && !text && !attachmentsOnly && !classification.hasAnswers) {
-            if (sendWsMessage({ type: 'set_session_hybrid', session_id: props.sessionId })) {
-                store.setStagedHybrid(props.sessionId, false)
-            }
-            return
-        }
 
         const outgoing = prepareAsyncQuestionSend({
             snapshot: isSettingsOnlyUpdate || isComposerCommand.value
@@ -1590,7 +1564,6 @@ async function handleSend() {
                 : selectedContextMax.value,
         }
 
-        if (hasStagedHybrid) payload.switch_to_hybrid = true
         if (questionSend) payload.async_questions = outgoing.asyncQuestions
 
         // For draft sessions with a title, include it
@@ -1631,7 +1604,7 @@ async function handleSend() {
         if (questionSend) {
             try {
                 success = await store.sendAsyncQuestionMessage(props.sessionId, props.projectId, requestId, payload, {
-                    ...outgoing, ...(hasStagedHybrid ? { switchToHybrid: true } : {}), attachments: sentAttachments, medias: [],
+                    ...outgoing, attachments: sentAttachments, medias: [],
                 }, {
                     // Forgotten as soon as the staging commits (like the plain path's synchronous
                     // forget): a second Send or a reload in the dispatch window cannot re-send them.
@@ -1654,8 +1627,7 @@ async function handleSend() {
                 previewUrlFor: id => store.getAttachmentPreviewUrl(id),
                 register: isSettingsOnlyUpdate ? null : attachments => {
                     store.registerOutgoingSend(props.sessionId, props.projectId, requestId, {
-                        text, ...(hasStagedHybrid ? { switchToHybrid: true } : {}),
-                        attachments,
+                        text, attachments,
                     })
                 },
                 forget: forgetSent,
@@ -1666,7 +1638,6 @@ async function handleSend() {
         }
 
         if (success) {
-            if (hasStagedHybrid) store.setStagedHybrid(props.sessionId, false)
             selectionCommentSendController.cancel()
             // Sync active values to match what was just sent to the backend.
             // This makes the "Update..." button disappear immediately.

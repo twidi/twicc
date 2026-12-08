@@ -2115,7 +2115,6 @@
     "session.events.errors.timeout": "Zeitüberschreitung bei der Anfrage der Sitzungsereignisse",
     "session.failedSend.attachmentsLost": "Die Anhänge waren zu groß für die Speicherung – nur der Text kann erneut gesendet oder bearbeitet werden.",
     "session.failedSend.attachmentsOnlyLost": "Die Anhänge waren zu groß für die Speicherung und es gab keinen Text – es bleibt nichts zum erneuten Senden übrig.",
-    "session.failedSend.readyAgain": "Das Claude-CLI-Terminal war blockiert und ist wieder bereit – versuche es erneut, um deine Nachricht zu senden.",
     "session.failedSend.restoreFailed": "Die Nachricht konnte nicht wiederhergestellt werden. Deine Nachricht bleibt zur Wiederherstellung erhalten.",
     "session.failedSend.retrySaveFailed": "Der erneute Versuch konnte nicht gespeichert werden. Deine Nachricht bleibt zur Wiederherstellung erhalten.",
     "session.git.branchCopied": "Branch in die Zwischenablage kopiert",

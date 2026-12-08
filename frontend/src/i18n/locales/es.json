@@ -2115,7 +2115,6 @@
     "session.events.errors.timeout": "Se agotó el tiempo de espera de la solicitud de eventos de la sesión",
     "session.failedSend.attachmentsLost": "Sus adjuntos eran demasiado grandes para conservarlos: solo se puede reintentar o editar el texto.",
     "session.failedSend.attachmentsOnlyLost": "Sus adjuntos eran demasiado grandes para conservarlos y no incluía texto: no queda nada que reintentar.",
-    "session.failedSend.readyAgain": "La terminal de Claude CLI estaba bloqueada y vuelve a estar lista: reintenta para enviar tu mensaje.",
     "session.failedSend.restoreFailed": "No se pudo restaurar el mensaje. Tu mensaje sigue disponible para recuperarlo.",
     "session.failedSend.retrySaveFailed": "No se pudo guardar el reintento. Tu mensaje sigue disponible para recuperarlo.",
     "session.git.branchCopied": "Rama copiada al portapapeles",

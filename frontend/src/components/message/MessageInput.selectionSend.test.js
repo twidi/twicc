@@ -35,7 +35,7 @@ function fixture({ collapsed = false, text = 'draft ', connected = true, overrid
         deleteDraftSession: () => {}, getDraftMessage: () => null,
         getPendingAsyncQuestionIds: () => [], reserveAsyncQuestionSend: () => true,
     }
-    for (const name of ['isStarting', 'isDraft', 'isProjectless', 'isHybridStaged', 'isContextMaxForced', 'isComposerCommand']) values[name] = ref(false)
+    for (const name of ['isStarting', 'isDraft', 'isProjectless', 'isContextMaxForced', 'isComposerCommand']) values[name] = ref(false)
     for (const name of ['selectedModel', 'selectedPermissionMode', 'selectedEffort', 'selectedThinking', 'selectedClaudeInChrome', 'selectedFastMode', 'selectedContextMax',
         'activeModel', 'activePermissionMode', 'activeEffort', 'activeThinking', 'activeClaudeInChrome', 'activeFastMode', 'activeContextMax', 'asyncQuestionSnapshot', 'asyncQuestionDraft']) values[name] = ref(null)
     const inner = { selectionStart: 6, selectionEnd: 6, value: text, setSelectionRange() {} }
