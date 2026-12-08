@@ -15,7 +15,7 @@ from __future__ import annotations
 import fcntl
 import logging
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from pathlib import Path
 
 import orjson
@@ -116,10 +116,29 @@ def clear_trust(directory: str) -> None:
 def _mutate_trust(changes: dict[str, bool | None]) -> list[str]:
     """Set (bool) or remove (``None``) the trust flag of each directory, atomically; return the changed ones.
 
-    Preserves every other key. Idempotent: no write when nothing changes.
+    Read-modify-write (temp + ``os.replace``) under an advisory sidecar lock,
+    re-reading the file *inside* the lock to minimize the lost-update window
+    versus the Claude CLI. Preserves every other key. Refuses to write (rather
+    than clobber) a file it cannot parse as a JSON object. Idempotent: no write
+    when nothing changes.
     """
+    path = _config_path()
+    lock_path = path.with_name(path.name + ".twicc.lock")
+    lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        try:
+            raw = path.read_bytes()
+            data = orjson.loads(raw) if raw.strip() else {}
+        except FileNotFoundError:
+            data = {}
+        except (orjson.JSONDecodeError, ValueError) as exc:
+            logger.error("Refusing to write %s: not valid JSON (%s)", path, exc)
+            return []
+        if not isinstance(data, dict):
+            logger.error("Refusing to write %s: top-level is not an object", path)
+            return []
 
-    def mutate(data: dict) -> list[tuple[str, bool | None]]:
         changed = []
         for directory, value in changes.items():
             projects = data.get("projects")
@@ -139,41 +158,6 @@ def _mutate_trust(changes: dict[str, bool | None]) -> list[str]:
                     continue  # idempotent
                 entry["hasTrustDialogAccepted"] = value
             changed.append((directory, value))
-        return changed
-
-    changed = _update_config(mutate)
-    for directory, value in changed:
-        logger.info("Claude trust for %s -> %s", directory, value)
-    return [directory for directory, _ in changed]
-
-
-def _update_config[T](mutate: Callable[[dict], list[T]]) -> list[T]:
-    """Apply *mutate* to the config object and write it when it returns changes; return them.
-
-    Read-modify-write (temp + ``os.replace``) under an advisory sidecar lock,
-    re-reading the file *inside* the lock to minimize the lost-update window
-    versus the Claude CLI. *mutate* edits the object in place and returns the
-    list of its changes: an empty list writes nothing. Refuses to write
-    (rather than clobber) a file it cannot parse as a JSON object.
-    """
-    path = _config_path()
-    lock_path = path.with_name(path.name + ".twicc.lock")
-    lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
-        try:
-            raw = path.read_bytes()
-            data = orjson.loads(raw) if raw.strip() else {}
-        except FileNotFoundError:
-            data = {}
-        except (orjson.JSONDecodeError, ValueError) as exc:
-            logger.error("Refusing to write %s: not valid JSON (%s)", path, exc)
-            return []
-        if not isinstance(data, dict):
-            logger.error("Refusing to write %s: top-level is not an object", path)
-            return []
-
-        changed = mutate(data)
         if not changed:
             return []
 
@@ -183,7 +167,9 @@ def _update_config[T](mutate: Callable[[dict], list[T]]) -> list[T]:
             os.replace(str(tmp), str(path))
         finally:
             tmp.unlink(missing_ok=True)
-        return changed
+        for directory, value in changed:
+            logger.info("Claude trust for %s -> %s", directory, value)
+        return [directory for directory, _ in changed]
     finally:
         fcntl.flock(lock_fd, fcntl.LOCK_UN)
         os.close(lock_fd)
