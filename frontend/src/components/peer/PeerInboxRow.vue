@@ -47,6 +47,10 @@ const props = defineProps({
     // Pending rows sit under a "Pending messages" heading — the tag would only
     // repeat it.
     showStatus: { type: Boolean, default: true },
+    // The routing lines ("In reply to…", "Sent from session…", "in <project>").
+    // Off in the home's module: its rows keep the peer, the status, the title
+    // and the message.
+    showRoutes: { type: Boolean, default: true },
 })
 
 const peersStore = usePeersStore()
@@ -226,7 +230,7 @@ const timestampSeconds = computed(() =>
         <span class="pir__message quote-card">{{ message.text_preview }}</span>
 
         <!-- Routing — one labelled line per fact. -->
-        <span v-for="route in routes" :key="route.key" class="pir__route">
+        <span v-for="route in (showRoutes ? routes : [])" :key="route.key" class="pir__route">
             <span class="pir__route-label">{{ route.label }}</span>
             <span v-if="route.display" class="pir__route-title" :title="route.title">“{{ route.display }}”</span>
             <template v-if="route.projectId">

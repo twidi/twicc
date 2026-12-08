@@ -37,7 +37,7 @@ function openAll() {
     <div v-if="visible" class="shares-module">
         <HomeModuleHeader :label="t('home.modules.shares.label')" />
         <div class="shares-module-body">
-            <ShareLinksContent :group-limit="GROUP_LIMIT">
+            <ShareLinksContent :group-limit="GROUP_LIMIT" actions-menu>
                 <template #more>
                     <HomeViewAllLink :navigate="openAll">{{ t('home.modules.shares.viewAll') }}</HomeViewAllLink>
                 </template>
@@ -47,12 +47,14 @@ function openAll() {
 </template>
 
 <style scoped>
-/* The home cards' look. As high as its content, up to the box of the list
-   modules (600px): past it, the body scrolls. */
+/* No frame around the list: each shared object's card sits on the home's
+   background, with the home cards' look. As high as its content, up to the
+   box of the list modules (600px): past it, the body scrolls. */
 .shares-module-body {
     max-height: 600px;
     overflow-y: auto;
-    padding: var(--wa-space-s);
+}
+.shares-module-body :deep(.sm-group) {
     background-color: var(--block-card-bg);
     border: var(--wa-panel-border-width) var(--wa-panel-border-style) var(--block-card-border);
     border-radius: var(--wa-panel-border-radius);

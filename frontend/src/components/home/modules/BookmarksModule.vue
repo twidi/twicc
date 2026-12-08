@@ -1,6 +1,7 @@
 <script setup>
 // Home module: every bookmarked artifact, in the sidebar's own artifacts list
-// (ArtifactBookmarkList, embedded): its rows, actions menu and compact mode.
+// (ArtifactBookmarkList, embedded): its rows and actions menu, always in compact
+// rows (a home card has no room for the full rows).
 // The home has no project context, so the scope does not filter: the bookmarks
 // are grouped by the scope they name (everywhere, a workspace, a project; see
 // utils/homeArtifactGroups.js), the groups ordered by their newest bookmark.
@@ -13,7 +14,6 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useDataStore } from '../../../stores/data'
-import { useSettingsStore } from '../../../stores/settings'
 import { useWorkspacesStore } from '../../../stores/workspaces'
 import { artifactBookmarkRouteLocation } from '../../../utils/artifactBookmark'
 import { groupHomeBookmarks } from '../../../utils/homeArtifactGroups.js'
@@ -24,7 +24,6 @@ const { t } = useI18n()
 const router = useRouter()
 const route = useRoute()
 const store = useDataStore()
-const settingsStore = useSettingsStore()
 const workspacesStore = useWorkspacesStore()
 
 // Called inside the list's computed: the projects, workspaces and locale it reads are tracked there.
@@ -56,7 +55,7 @@ function openBookmark(bookmark) {
                 ref="listRef"
                 embedded
                 :bookmark-groups="bookmarkGroups"
-                :compact-view="settingsStore.isCompactSessionList"
+                :compact-view="true"
                 @select="openBookmark"
             />
         </div>

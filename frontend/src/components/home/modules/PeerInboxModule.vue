@@ -3,7 +3,9 @@
 // (PeerInboxContent): its pending requests, the messages awaiting review and
 // the history. A change to the inbox reaches both places. No filters here, and
 // a section alone shows no title: the titles only tell the sections apart,
-// one step smaller than in the dialog.
+// one step smaller than in the dialog. The rows drop their routing lines
+// ("In reply to…", "Sent from session…", "in <project>"): the peer, the
+// status, the title and the message's start are enough here.
 //
 // The pending requests and the messages awaiting review all show: they are the
 // actions. The history keeps its HISTORY_LIMIT newest rows (a row is tall: it
@@ -75,7 +77,7 @@ function composeNew() {
         </HomeModuleHeader>
         <div class="peer-inbox-module-body">
             <PeerInboxContent
-                active :filters="false" :solo-title="false" :history-limit="HISTORY_LIMIT"
+                active :filters="false" :solo-title="false" :routes="false" :history-limit="HISTORY_LIMIT"
                 @review="review" @open-manager="openManager"
             >
                 <template #history-more>

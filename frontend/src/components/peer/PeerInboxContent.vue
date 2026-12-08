@@ -52,6 +52,8 @@ const props = defineProps({
     soloTitle: { type: Boolean, default: true },
     // The history rows shown, at most. Null: all of them.
     historyLimit: { type: Number, default: null },
+    // The rows' routing lines (see PeerInboxRow's showRoutes).
+    routes: { type: Boolean, default: true },
 })
 const emit = defineEmits(['review', 'open-manager'])
 
@@ -286,7 +288,7 @@ defineExpose({ selectedPeerId })
                 <h4 v-if="showTitles" class="pi-section-title">{{ $t('peer.inbox.awaitingReview') }}</h4>
                 <PeerInboxRow
                     v-for="message in receivedMessages" :key="message.id"
-                    :message="message" :show-status="false"
+                    :message="message" :show-status="false" :show-routes="routes"
                     @click="emit('review', message.id)"
                 />
             </template>
@@ -297,7 +299,7 @@ defineExpose({ selectedPeerId })
                      one can be routed again (wrong session picked, draft cleared). -->
                 <PeerInboxRow
                     v-for="message in shownHistory" :key="message.id"
-                    :message="message"
+                    :message="message" :show-routes="routes"
                     @click="emit('review', message.id)"
                 />
                 <slot v-if="historyCut" name="history-more" />

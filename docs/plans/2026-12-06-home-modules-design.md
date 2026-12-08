@@ -133,8 +133,10 @@ home cannot collide with a home a user already created.
 ### Session modules
 
 - One base, `HomeSessionListModule`: the sidebar's own list component,
-  `SessionList`, for "All projects" (or one project: `projectId`), with the sidebar's list settings (compact
-  rows, "Show as tree", provider icons; no archived session or project). Rows,
+  `SessionList`, for "All projects" (or one project: `projectId`), always in
+  compact rows (a home card has no room for the full rows), with the sidebar's
+  other list settings ("Show as tree", provider icons; no archived session or
+  project). Rows,
   sections, date separators, tree, title scrolling and the row look are the
   sidebar's: nothing is redrawn. A module only gives `sessionFilter`
   (`utils/homeSessionRows.js`): given the sidebar's natural block, in its
@@ -184,7 +186,7 @@ home cannot collide with a home a user already created.
 
 - The list is the sidebar's own artifacts list, `ArtifactBookmarkList`,
   `embedded` (no count published to the sidebar, no empty state): its rows,
-  actions menu and compact mode (the sidebar's "compact" setting). A click
+  actions menu, always in compact rows (as the session modules). A click
   opens the bookmark in its project's artifacts page. The title leads to the
   "All projects" artifacts page.
 - The home has no project context, so the scope does not filter: every
@@ -221,7 +223,10 @@ home cannot collide with a home a user already created.
 - The module turns off two options of the content:
   - `filters`: no filter row (peer, project, text), so no search;
   - `soloTitle`: a section alone shows no title. With several sections, each
-    shows its title, one step smaller than in the dialog (size m, not l).
+    shows its title, one step smaller than in the dialog (size m, not l);
+  - `routes`: the rows drop their routing lines ("In reply to…", "Sent from
+    session…", "in <project>"). A row keeps the peer, the status, the title and
+    the message's start.
 - The header's actions are the dialog footer's: "New message" (with an active
   peer; no recipient preset) and the peers manager.
 - A message row opens its review dialog without the inbox chain: closing it
@@ -244,13 +249,17 @@ home cannot collide with a home a user already created.
   grouped by the object they share (a session or an artifact), each group with
   its kind, title, project (`ProjectBadge`) and links (`ShareListPanel`: copy,
   edit, revoke, delete). `ShareManagerDialog` keeps only its title and footer.
+- `actionsMenu`: each link's actions are one vertical "⋮" menu (`LazyRowMenu`)
+  at the end of the link's line, not a row of icons. The line stays one line:
+  only the label gives way. The delete confirmation takes the menu's place.
 - The newest 5 objects show (`groupLimit`; a group keeps all its links). When
   the list is cut, the content's `more` slot holds a `HomeViewAllLink` that
   opens the full dialog (no URL: a button running `navigate`).
 - Shown only when a share host is configured (the command palette's condition
   for this screen) and at least one link exists: links are created from a
   session or an artifact, so an empty module has nothing to offer.
-- Card look, up to 600px, then the body scrolls. No load: the links are in the
+- No frame around the list: each object's card sits on the home's background,
+  with the home cards' look. Up to 600px, then the body scrolls. No load: the links are in the
   store from the websocket connection.
 
 ### Quota modules

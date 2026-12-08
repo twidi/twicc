@@ -32,6 +32,8 @@ import AppTooltip from '../ui/AppTooltip.vue'
 const props = defineProps({
     // The groups shown, at most. Null: all of them.
     groupLimit: { type: Number, default: null },
+    // Each link's actions in one "⋮" menu (see ShareListPanel's actionsMenu).
+    actionsMenu: { type: Boolean, default: false },
 })
 
 const { t } = useI18n()
@@ -82,7 +84,7 @@ function groupTitle(g) {
     <div class="share-links-content">
         <p v-if="!groups.length" class="sm-empty muted">{{ $t('sharing.links.empty') }}</p>
         <div v-if="shownGroups.length" class="sm-groups">
-            <ShareListPanel v-for="g in shownGroups" :key="g.key" class="sm-group" :shares="g.shares" @edit="editing = $event">
+            <ShareListPanel v-for="g in shownGroups" :key="g.key" class="sm-group" :shares="g.shares" :actions-menu="actionsMenu" @edit="editing = $event">
                 <template #header>
                     <div class="sm-group__header">
                         <wa-icon :id="`${uid}-${g.kind}-${g.objectId}-kind`" :name="g.icon" class="sm-group__icon"></wa-icon>

@@ -9,9 +9,15 @@ import { shareCreatorBadge } from '../../utils/shareCreatorBadge'
 import { isShareOutdated } from '../../utils/shareStatus'
 import { toast } from '../../composables/useToast'
 import AppTooltip from '../ui/AppTooltip.vue'
+import LazyRowMenu from '../ui/LazyRowMenu.vue'
 import AccessLogList from './AccessLogList.vue'
 
-const props = defineProps({ shares: { type: Array, required: true } })
+const props = defineProps({
+    shares: { type: Array, required: true },
+    // One "⋮" menu at the end of each row instead of the action icons (the
+    // home's module: a narrow card). The row then stays on one line.
+    actionsMenu: { type: Boolean, default: false },
+})
 const emit = defineEmits(['edit'])
 const store = useSharesStore()
 
@@ -67,6 +73,16 @@ async function confirmDelete(s) {
         deleteConfirmId.value = null
     }
 }
+// The "⋮" menu's actions (actionsMenu): the same as the icons.
+function onMenuSelect(s, event) {
+    const action = event.detail?.item?.value
+    if (action === 'copy') copy(s)
+    else if (action === 'push') store.propagateShare(s.id)
+    else if (action === 'edit') emit('edit', s)
+    else if (action === 'revoke') store.revokeShare(s.id, true)
+    else if (action === 'unrevoke') store.revokeShare(s.id, false)
+    else if (action === 'delete') deleteConfirmId.value = s.id
+}
 async function toggleViews(s) {
     if (s.id in accesses.value) { delete accesses.value[s.id]; return }
     accesses.value[s.id] = null
@@ -100,7 +116,7 @@ async function toggleViews(s) {
         <div v-for="s in shares" :key="s.id" class="share-row" :class="`share-row--${s.status}`">
             <!-- One line: status dot, label, badges, views, then the actions
                  (they wrap under the label when the width runs out). -->
-            <div class="share-row-main">
+            <div class="share-row-main" :class="{ 'share-row-main--menu': actionsMenu && deleteConfirmId !== s.id }">
                 <span :id="`${uid}-status-${s.id}`" class="share-status" :class="`share-status--${s.status}`"
                       role="img" :aria-label="statusLabel(s.status)"></span>
                 <AppTooltip :for="`${uid}-status-${s.id}`">{{ statusLabel(s.status) }}</AppTooltip>
@@ -123,6 +139,33 @@ async function toggleViews(s) {
                         <wa-button :id="`${uid}-del-no-${s.id}`" size="small" appearance="plain" :disabled="deleting" @click="deleteConfirmId = null"><wa-icon name="xmark"></wa-icon></wa-button>
                         <AppTooltip :for="`${uid}-del-no-${s.id}`">{{ $t('sharing.links.cancelDelete') }}</AppTooltip>
                     </template>
+                    <LazyRowMenu
+                        v-else-if="actionsMenu"
+                        :trigger-id="`${uid}-menu-${s.id}`"
+                        :label="$t('sharing.links.actionsLabel')"
+                        menu-class="share-row-menu"
+                        deferred-tooltip
+                        @select="onMenuSelect(s, $event)"
+                    >
+                        <wa-dropdown-item value="copy">
+                            <wa-icon slot="icon" name="copy"></wa-icon>{{ $t('sharing.links.copyUrl') }}
+                        </wa-dropdown-item>
+                        <wa-dropdown-item v-if="isShareOutdated(s)" value="push">
+                            <wa-icon slot="icon" name="arrow-up-from-bracket"></wa-icon>{{ $t('sharing.links.pushUpdate') }}
+                        </wa-dropdown-item>
+                        <wa-dropdown-item value="edit">
+                            <wa-icon slot="icon" name="pen"></wa-icon>{{ $t('sharing.links.edit') }}
+                        </wa-dropdown-item>
+                        <wa-dropdown-item v-if="s.status === 'revoked'" value="unrevoke">
+                            <wa-icon slot="icon" name="rotate-left"></wa-icon>{{ $t('sharing.links.unrevoke') }}
+                        </wa-dropdown-item>
+                        <wa-dropdown-item v-else value="revoke">
+                            <wa-icon slot="icon" name="ban"></wa-icon>{{ $t('sharing.links.revoke') }}
+                        </wa-dropdown-item>
+                        <wa-dropdown-item value="delete" variant="danger">
+                            <wa-icon slot="icon" name="trash"></wa-icon>{{ $t('common.actions.delete') }}
+                        </wa-dropdown-item>
+                    </LazyRowMenu>
                     <template v-else>
                         <wa-button :id="`${uid}-copy-${s.id}`" size="small" appearance="plain" @click="copy(s)"><wa-icon name="copy"></wa-icon></wa-button>
                         <AppTooltip :for="`${uid}-copy-${s.id}`">{{ $t('sharing.links.copyUrl') }}</AppTooltip>
@@ -186,6 +229,13 @@ async function toggleViews(s) {
     text-decoration: line-through;
 }
 .share-agent-badge { flex-shrink: 0; }
+/* Menu mode: one line, only the label gives way. */
+.share-row-main--menu { flex-wrap: nowrap; }
+.share-row-main--menu > :not(.share-label) { flex-shrink: 0; }
+/* LazyRowMenu's shared class pins the menu at the top right of a sidebar row:
+   here it sits in the row's flow, at its end. */
+.share-row-actions :deep(.share-row-menu) { position: static; }
+.share-row:hover :deep(.share-row-menu .sidebar-row-menu-trigger) { opacity: 0.6; }
 .share-agent-badge a { color: inherit; }
 /* WA's native.css sizes bare <button>s like form controls: reset to inline text. */
 .share-views {
