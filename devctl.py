@@ -174,20 +174,13 @@ def tmux_socket_suffix() -> str:
     return "-" + hashlib.sha256(str(data_dir).encode()).hexdigest()[:8]
 
 
-def hybrid_enabled() -> bool:
-    """Whether hybrid Claude CLI mode is on — mirrors ``settings.CLAUDE_HYBRID_ENABLED``.
-
-    Same truthy values as the backend, and the same precedence: the data dir's
-    ``.env`` wins over the inherited environment. While off, the hybrid socket
-    is never used, so devctl neither names it nor kills it.
-    """
-    key = "TWICC_CLAUDE_HYBRID_ENABLED"
-    value = load_env_file().get(key, os.environ.get(key, ""))
-    return value.strip().lower() in ("1", "true", "yes")
-
-
 def tmux_socket_names() -> tuple[str, str]:
-    """``(terminal socket, hybrid socket)`` of this instance (``terminal.py`` constants)."""
+    """``(terminal socket, legacy socket)`` of this instance.
+
+    The terminal socket mirrors ``terminal.TMUX_SOCKET_NAME``. The legacy socket
+    is the one of the removed hybrid CLI mode; it mirrors
+    ``twicc.legacy_hybrid.legacy_hybrid_tmux_socket_name`` (a test pins both).
+    """
     suffix = tmux_socket_suffix()
     return "twicc" + suffix, "twicc-hybrid" + suffix
 
@@ -195,10 +188,12 @@ def tmux_socket_names() -> tuple[str, str]:
 def kill_tmux() -> None:
     """``tmux -L <name> kill-server`` on the sockets this instance uses.
 
-    A suffixed tmux server outlives a deleted worktree (its terminals, any
-    surviving hybrid CLI): this is the cleanup. Refuses on the default data
-    dir, and is deliberately NOT part of ``stop`` — a tmux server must survive
-    a backend restart by design.
+    A suffixed tmux server outlives a deleted worktree (its terminals): this
+    is the cleanup. It also always kills the legacy socket of the removed
+    hybrid CLI mode, which a data dir created before the upgrade may still
+    run; with no server there, the call is a cheap no-op. Refuses on the
+    default data dir, and is deliberately NOT part of ``stop`` — a tmux server
+    must survive a backend restart by design.
     """
     if tmux_socket_suffix() == "":
         print("Error: kill-tmux refuses to run on the default data dir (~/.twicc): "
@@ -208,8 +203,7 @@ def kill_tmux() -> None:
     if tmux is None:
         print("tmux is not installed, nothing to kill")
         return
-    terminal_socket, hybrid_socket = tmux_socket_names()
-    for socket_name in [terminal_socket] + ([hybrid_socket] if hybrid_enabled() else []):
+    for socket_name in tmux_socket_names():
         result = subprocess.run([tmux, "-L", socket_name, "kill-server"], capture_output=True)
         outcome = "killed" if result.returncode == 0 else "no server running"
         print(f"  tmux -L {socket_name} kill-server: {outcome}")
@@ -729,9 +723,9 @@ def main_instance_claude_config() -> Path:
 def seed_fresh_claude_config(claude_home: Path) -> None:
     """Give a fresh Claude home the config that skips the CLI's first-run screens.
 
-    Without a ``.claude.json``, the interactive CLI (hybrid mode) opens on its
-    onboarding (the theme picker) and nobody answers it in tmux: the start times
-    out. ``hasCompletedOnboarding`` alone reaches the composer (verified on CLI
+    Without a ``.claude.json``, the interactive CLI that a user runs by hand
+    in a terminal of this instance opens on its onboarding (the theme picker).
+    ``hasCompletedOnboarding`` alone reaches the composer (verified on CLI
     2.1.332); the main instance's ``theme`` comes along so the TUI looks the
     same. Nothing else: project trust stays the human decision TwiCC writes, and
     the login is shared (see :func:`setup_fresh_provider_homes`). An existing
@@ -783,8 +777,8 @@ def setup_fresh_provider_homes() -> None:
       login and config files are copied.
 
     The fresh Claude home gets a minimal ``.claude.json``
-    (:func:`seed_fresh_claude_config`), else the interactive CLI of hybrid mode
-    stops on its first-run screens.
+    (:func:`seed_fresh_claude_config`), else the interactive CLI run by hand in
+    a terminal of this instance stops on its first-run screens.
 
     Idempotent and conservative: a ``.env`` that already configures any
     provider home is left untouched, so a manual value always wins.
@@ -1267,11 +1261,8 @@ def status(processes: dict):
     print()
     print_provider_homes()
     print()
-    terminal_socket, hybrid_socket = tmux_socket_names()
-    if hybrid_enabled():
-        print(f"tmux sockets: terminals -L {terminal_socket}, hybrid CLIs -L {hybrid_socket}")
-    else:
-        print(f"tmux socket: terminals -L {terminal_socket}")
+    terminal_socket, _ = tmux_socket_names()
+    print(f"tmux socket: terminals -L {terminal_socket}")
     print()
     print("Process status:")
     for key, config in processes.items():

@@ -150,34 +150,46 @@ def _kill_tmux_calls(devctl, monkeypatch):
     return calls
 
 
-def test_kill_tmux_targets_the_terminals_socket_while_hybrid_is_off(devctl, monkeypatch):
-    """Hybrid mode is gated off by default, and an unused socket has no server."""
-    monkeypatch.delenv("TWICC_CLAUDE_HYBRID_ENABLED", raising=False)
+@pytest.mark.parametrize("env_line", [None, "TWICC_CLAUDE_HYBRID_ENABLED=0", "TWICC_CLAUDE_HYBRID_ENABLED=1"])
+@pytest.mark.parametrize("inherited", [None, "0", "1"])
+def test_kill_tmux_always_targets_both_suffixed_sockets(devctl, monkeypatch, env_line, inherited):
+    """The terminal socket and the legacy socket of the removed hybrid mode, whatever the flag says.
 
-    calls = _kill_tmux_calls(devctl, monkeypatch)
-
-    terminal_socket, _ = devctl.tmux_socket_names()
-    assert terminal_socket != "twicc"
-    assert calls == [["/usr/bin/tmux", "-L", terminal_socket, "kill-server"]]
-
-
-def test_kill_tmux_targets_both_suffixed_sockets_when_hybrid_is_on(devctl, monkeypatch):
-    """Both sockets are suffixed per data dir, so neither can reach another instance.
-
-    The flag is read from the data dir's ``.env``, which wins over the
-    inherited environment — hence the hostile value in the environment here.
+    Both sockets are suffixed per data dir, so neither can reach another
+    instance. A leftover hybrid flag, in the ``.env`` or inherited, is ignored.
     """
-    monkeypatch.setenv("TWICC_CLAUDE_HYBRID_ENABLED", "0")
-    devctl.ENV_FILE.write_text("TWICC_CLAUDE_HYBRID_ENABLED=1\n")
+    if inherited is None:
+        monkeypatch.delenv("TWICC_CLAUDE_HYBRID_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("TWICC_CLAUDE_HYBRID_ENABLED", inherited)
+    if env_line is not None:
+        devctl.ENV_FILE.write_text(env_line + "\n")
 
     calls = _kill_tmux_calls(devctl, monkeypatch)
 
-    terminal_socket, hybrid_socket = devctl.tmux_socket_names()
+    terminal_socket, legacy_socket = devctl.tmux_socket_names()
     assert terminal_socket != "twicc"
+    assert legacy_socket == "twicc-hybrid" + devctl.tmux_socket_suffix() != "twicc-hybrid"
     assert calls == [
         ["/usr/bin/tmux", "-L", terminal_socket, "kill-server"],
-        ["/usr/bin/tmux", "-L", hybrid_socket, "kill-server"],
+        ["/usr/bin/tmux", "-L", legacy_socket, "kill-server"],
     ]
+
+
+def test_status_prints_the_terminal_socket_only(devctl, monkeypatch, capsys):
+    """A leftover hybrid flag in the ``.env`` changes nothing: the legacy socket is never printed."""
+    devctl.ENV_FILE.write_text("TWICC_CLAUDE_HYBRID_ENABLED=1\n")
+    monkeypatch.setattr(devctl, "print_provider_homes", lambda: None)
+    monkeypatch.setattr(devctl, "is_running", lambda key, processes: (False, None))
+    processes = {"back": {"name": "Backend", "port": 1}, "front": {"name": "Frontend", "port": 2}}
+
+    devctl.status(processes)
+
+    out = capsys.readouterr().out
+    terminal_socket, _ = devctl.tmux_socket_names()
+    assert f"tmux socket: terminals -L {terminal_socket}\n" in out
+    assert "twicc-hybrid" not in out
+    assert "hybrid" not in out.lower()
 
 
 # --fresh-providers: the fresh Claude home skips the CLI's first-run screens

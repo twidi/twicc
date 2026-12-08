@@ -68,6 +68,21 @@ def test_devctl_mirror_matches_the_backend(monkeypatch, tmp_path, devctl, defaul
     assert devctl.tmux_socket_names() == ("twicc", "twicc-hybrid")
 
 
+def test_the_legacy_hybrid_socket_name_matches_devctl(monkeypatch, tmp_path, devctl, default_data_dir):
+    """The D4 startup cleanup and ``devctl.py kill-tmux`` target the same legacy socket."""
+    from twicc import legacy_hybrid
+
+    monkeypatch.setenv("TWICC_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(devctl, "DATA_DIR", tmp_path)
+    suffix = paths.tmux_socket_suffix()
+    assert suffix != ""
+    assert legacy_hybrid.legacy_hybrid_tmux_socket_name() == devctl.tmux_socket_names()[1] == "twicc-hybrid" + suffix
+
+    monkeypatch.delenv("TWICC_DATA_DIR")
+    monkeypatch.setattr(devctl, "DATA_DIR", devctl.DEFAULT_DATA_DIR)
+    assert legacy_hybrid.legacy_hybrid_tmux_socket_name() == devctl.tmux_socket_names()[1] == "twicc-hybrid"
+
+
 def test_terminal_constants_derive_from_the_suffix():
     from twicc import terminal
 

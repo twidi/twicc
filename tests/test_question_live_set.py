@@ -245,6 +245,7 @@ def record_startup_calls(monkeypatch, *, load_error: Exception | None = None) ->
         monkeypatch.setattr(name, noop)
     monkeypatch.setattr("twicc.providers.state.apply_auto_enable_providers_bootstrap", lambda: None)
     monkeypatch.setattr("twicc.telemetry.state.apply_telemetry_settings_bootstrap", lambda: None)
+    monkeypatch.setattr("twicc.legacy_hybrid.cleanup_legacy_hybrid_state", lambda: None)
     monkeypatch.setattr(
         "twicc.inline_artifacts.share_exports.get_inline_export_coordinator",
         lambda: SimpleNamespace(start=noop, stop=noop),

@@ -290,12 +290,12 @@ logs/
 twicc.heartbeat
 drop-requests/
 
-# Hybrid CLI mode runtime files (live in <data_dir>; anchored to the repo
-# root so the src/twicc/providers/claude_code/agent/hybrid/ package — and
-# any other source dir named "hybrid" — is NOT matched):
-#   - /hybrid/: per-session runtime dir (addendum file, attachments)
-#   - /hybrid-hooks/: drop directory for hybrid CLI hook event files
-#     (see src/twicc/providers/claude_code/agent/hybrid/).
+# Legacy of the removed hybrid CLI mode (live in <data_dir>; anchored to the
+# repo root so a source dir named "hybrid" is NOT matched). Worktree data dirs
+# created before the removal may still hold them:
+#   - /hybrid/: per-session dir with copies of attached files (user data, kept)
+#   - /hybrid-hooks/: hook event drop dir, removed at backend startup
+#     (see src/twicc/legacy_hybrid.py).
 /hybrid/
 /hybrid-hooks/
 
