@@ -2,7 +2,7 @@
 
 ``kind`` is ``image``, ``PDF``, ``text``, ``video``, ``audio`` or ``other``.
 ``mode`` is ``inline`` or ``file``. ``provider`` and ``platform`` are literal strings.
-``UserTextSlot.format`` is ``claude``, ``codex_response``, ``codex_canonical`` or ``hybrid``.
+``UserTextSlot.format`` is ``claude``, ``codex_response``, ``codex_canonical`` or ``string``.
 """
 
 from pathlib import Path
@@ -18,7 +18,6 @@ class AttachmentRef(NamedTuple):
 
 class PlanTarget(NamedTuple):
     provider: str
-    hybrid: bool
     model: str
     context_1m: bool
     platform: str
@@ -102,8 +101,10 @@ class AttachmentContent(NamedTuple):
 class ParsedManifest(NamedTuple):
     entries: tuple[ManifestEntry, ...]
     directory: str | None
-    hybrid_paths: tuple[str | None, ...]
-    hybrid: bool
+    # Legacy read side (old CLI transcripts): the ``@`` reference of each inline entry
+    # (``None`` for the others); ``has_references`` when the block uses that header.
+    reference_paths: tuple[str | None, ...]
+    has_references: bool
 
 
 class UserTextSlot(NamedTuple):

@@ -115,11 +115,10 @@ AGENT_SETTINGS_CHOICES: dict[str, list] = {
 
 # Native delivery of web composer attachments (design 2026-10-03 §6.3). Codex has no
 # document input: only images are native. 1,500 images is the public API's per-request
-# limit; there is no per-image byte limit. Codex has no hybrid mode nor platform switch,
-# so the hybrid and third-party values repeat the plain ones.
+# limit; there is no per-image byte limit. Codex has no platform switch, so the
+# third-party values repeat the plain ones.
 ATTACHMENT_POLICY = AttachmentPolicy(
     native_kinds=frozenset({"image"}),
-    hybrid_native_kinds=frozenset({"image"}),
     pdf_native_max_bytes=None,
     text_native_max_bytes=None,
     max_native_items=1500,

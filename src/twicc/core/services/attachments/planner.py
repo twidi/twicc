@@ -44,7 +44,6 @@ __all__ = [
     "describe_attachment_error",
     "detect_kind",
     "detect_kind_from_head",
-    "is_hybrid_command",
     "is_utf8_text",
     "plan_attachments",
     "plan_attachments_off_loop",
@@ -159,23 +158,15 @@ def _policy(target: PlanTarget):
 
 
 def _is_refused_command(target: PlanTarget, text: str) -> bool:
-    """True when *text* is a command whose path cannot carry attachments (spec §6.6)."""
+    """True when *text* is a command whose path cannot carry attachments (spec §6.6).
+
+    Only Codex refuses: its hardcoded commands never reach the model. Claude never refuses.
+    """
     if target.provider == PROVIDER_CODEX:
         from twicc.providers.codex.agent.hardcoded_commands import parse_hardcoded_command
 
         return parse_hardcoded_command(text) is not None
-    return target.hybrid and is_hybrid_command(text)
-
-
-def is_hybrid_command(text: str) -> bool:
-    """True when the hybrid TUI would read *text* as a command (spec §6.6).
-
-    A leading ``/`` makes the pasted text a slash command, whose arguments would swallow the
-    manifest. A leading ``!`` switches the TUI input to bash mode: the bundled CLI (2.1.286) turns
-    a paste starting with ``!`` into an empty composer into a shell command. Leading whitespace is
-    ignored for both, as the planner and the hybrid agent share this one check.
-    """
-    return text.lstrip().startswith(("/", "!"))
+    return False
 
 
 def _read_exact(path: Path, size: int) -> bytes | None:
@@ -234,7 +225,7 @@ def plan_attachments(refs: tuple[AttachmentRef, ...], target: PlanTarget, *, tex
 
     policy = _policy(target)
     third_party = target.platform == PLATFORM_THIRD_PARTY
-    native_kinds = policy.hybrid_native_kinds if target.hybrid else policy.native_kinds
+    native_kinds = policy.native_kinds
     remaining_items = policy.max_native_items_1m if target.context_1m else policy.max_native_items
     remaining_budget = policy.volume_budget_third_party if third_party else policy.volume_budget
     max_bytes = {KIND_PDF: policy.pdf_native_max_bytes, KIND_TEXT: policy.text_native_max_bytes}

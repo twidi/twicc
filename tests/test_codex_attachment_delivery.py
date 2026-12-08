@@ -53,7 +53,7 @@ from tests.test_composer_attachment_commit import (  # noqa: F401 - fixture
 
 PNG = b"\x89PNG\r\n\x1a\nfirst"
 JPEG = b"\xff\xd8\xff\xe0second"
-TARGET = PlanTarget("codex", False, "gpt-terra", False, "first_party")
+TARGET = PlanTarget(provider="codex", model="gpt-terra", context_1m=False, platform="first_party")
 
 
 def _content(user_text: str = "hello") -> AttachmentContent:

@@ -1664,7 +1664,6 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
         """
         try:
             target = await resolve_existing_session_plan_target(
-                session_id=session_id,
                 provider=provider.value,
                 effective_settings=effective_settings,
                 directory=cwd,

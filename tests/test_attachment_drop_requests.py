@@ -42,7 +42,7 @@ ID_1 = "6f1c1f0e-8a8e-4c55-9d1e-0b0c8f6c1a01"
 ID_2 = "6f1c1f0e-8a8e-4c55-9d1e-0b0c8f6c1a02"
 REFS = (AttachmentRef("cli-bucket", ID_1), AttachmentRef("cli-bucket", ID_2))
 WIRE_REFS = [ref._asdict() for ref in REFS]
-TARGET = PlanTarget("claude_code", False, "opus", False, "first_party")
+TARGET = PlanTarget(provider="claude_code", model="opus", context_1m=False, platform="first_party")
 SESSION_ID = "drop-session"
 PROJECT_ID = "-tmp-drop"
 # Captured before any fixture replaces it: the "real planner" tests restore it.
@@ -109,7 +109,7 @@ def drop(monkeypatch, transactional_db):
 
     async def resolve_plan_target(**kwargs):
         h.target_calls.append(kwargs)
-        return TARGET._replace(hybrid=kwargs["hybrid"])
+        return TARGET
 
     def plan_attachments(refs, target, *, text):
         h.plan_calls.append((refs, target, text))
@@ -214,7 +214,8 @@ def test_refs_are_planned_then_released_once_delivered(drop):
     assert drop.plan_calls == [(REFS, TARGET, "look")]
     target_call = drop.target_calls[0]
     assert "ephemeral" not in target_call
-    assert (target_call["live_agent"], target_call["hybrid"]) == (None, False)
+    assert "hybrid" not in target_call
+    assert target_call["live_agent"] is None
     assert target_call["directory"] == "/tmp/drop"
     assert drop.released == [REFS]
 
@@ -385,7 +386,7 @@ def real_plan(drop, monkeypatch, tmp_path):
 
     async def resolve_plan_target(**kwargs):
         drop.target_calls.append(kwargs)
-        return PlanTarget(kwargs["provider"], kwargs["hybrid"], "opus", False, "first_party")
+        return PlanTarget(provider=kwargs["provider"], model="opus", context_1m=False, platform="first_party")
 
     monkeypatch.setattr(target_module, "resolve_plan_target", resolve_plan_target)
     return drop
@@ -395,30 +396,24 @@ def _staged(name: str, data: bytes) -> dict:
     return staging.stage_bytes(data, name, bucket=staging.new_bucket("cli"), origin="cli")._asdict()
 
 
-@pytest.mark.parametrize(("provider", "hybrid", "modes"), [
-    ("claude_code", False, ["inline", "inline", "file"]),
-    ("claude_code", True, ["inline", "file", "file"]),
-    ("codex", False, ["inline", "file", "file"]),
+@pytest.mark.parametrize(("provider", "modes"), [
+    ("claude_code", ["inline", "inline", "file"]),
+    ("codex", ["inline", "file", "file"]),
 ])
-def test_refs_are_planned_for_the_session_provider(real_plan, provider, hybrid, modes):
-    Session.objects.filter(id=SESSION_ID).update(provider=provider, hybrid=hybrid)
+def test_refs_are_planned_for_the_session_provider(real_plan, provider, modes):
+    Session.objects.filter(id=SESSION_ID).update(provider=provider)
     attachments = [_staged("shot.png", _png()), _staged("notes.txt", b"hello"), _staged("clip.mp4", b"\x00\x01")]
     status = _send(attachments=attachments)
     assert status["status"] == "sent", status
     plan = real_plan.manager.calls[0].kwargs["attachment_plan"]
     assert [entry.name for entry in plan.entries] == ["shot.png", "notes.txt", "clip.mp4"]
-    # Hybrid: the text document is a file entry, never lost (phase 1 D18).
+    # Codex: the text document is a file entry, never lost (phase 1 D18).
     assert [entry.mode for entry in plan.entries] == modes
 
 
-@pytest.mark.parametrize(("provider", "hybrid", "text"), [
-    ("claude_code", True, "/help"),
-    ("claude_code", True, "!ls"),
-    ("codex", False, "/compact"),
-])
-def test_a_command_carrying_files_is_refused(real_plan, provider, hybrid, text):
-    Session.objects.filter(id=SESSION_ID).update(provider=provider, hybrid=hybrid)
-    status = _send(text=text, attachments=[_staged("notes.txt", b"x")])
+def test_a_command_carrying_files_is_refused(real_plan):
+    Session.objects.filter(id=SESSION_ID).update(provider="codex")
+    status = _send(text="/compact", attachments=[_staged("notes.txt", b"x")])
     assert status["errors"][0]["code"] == "attachments_with_command"
     assert status["errors"][0]["field"] == "attachments"
     assert real_plan.manager.calls == []

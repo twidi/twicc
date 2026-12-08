@@ -18,7 +18,7 @@ from twicc.providers.history_facts import (
     iter_history_items,
     iter_resolver_items,
 )
-from twicc.views import _hybrid_attachment_image
+from twicc.views import _legacy_attachment_image
 
 pytestmark = pytest.mark.django_db
 
@@ -95,9 +95,9 @@ def test_attachment_first_five_matching_rows_within_500_lines(owner, content_row
     raw = orjson.dumps({'attachment': {'type': 'file', 'filename': '/' + ref,
         'content': {'type': 'image', 'file': {'type': 'image/png', 'base64': base64.b64encode(b'image').decode()}}}}).decode()
     put(owner, 6, raw, content_row_factory, 'zstd')
-    assert _hybrid_attachment_image(owner, 1, ref) == ('image/png', b'image')
+    assert _legacy_attachment_image(owner, 1, ref) == ('image/png', b'image')
     put(owner, 1, orjson.dumps({'mention': '/' + ref, 'early': True}).decode(), content_row_factory, 'plain')
-    assert _hybrid_attachment_image(owner, 0, ref) is None
+    assert _legacy_attachment_image(owner, 0, ref) is None
 
 
 @pytest.mark.parametrize('kind', [HistoryFactKind.TURN_START, HistoryFactKind.AGENT_SPAWN])

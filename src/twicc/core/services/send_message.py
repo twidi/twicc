@@ -282,7 +282,6 @@ async def _send(payload: dict, *, retain_refs: Callable[[], None],
     if refs:
         try:
             target = await plan_target.resolve_existing_session_plan_target(
-                session_id=session_id,
                 provider=provider.value,
                 effective_settings=effective,
                 directory=directory,

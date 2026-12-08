@@ -105,8 +105,6 @@ class AttachmentPolicy(NamedTuple):
     Design: docs/plans/2026-10-03-composer-attachments-any-file-design.md §6.3.
     """
     native_kinds: frozenset[str]
-    # Native kinds when the message goes to a hybrid (TUI) agent.
-    hybrid_native_kinds: frozenset[str]
     pdf_native_max_bytes: int | None
     text_native_max_bytes: int | None
     max_native_items: int

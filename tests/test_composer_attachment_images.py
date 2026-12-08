@@ -28,10 +28,9 @@ HEAD = 64 * 1024
 # asserting the production limits, while real Pillow codecs and resampling run.
 ABOVE_TARGET = (260, 130)
 
-claude = PlanTarget("claude_code", False, "opus", False, "first_party")
-claude_third_party = PlanTarget("claude_code", False, "opus", False, "third_party")
-claude_hybrid = PlanTarget("claude_code", True, "opus", False, "first_party")
-codex = PlanTarget("codex", False, "gpt", False, "first_party")
+claude = PlanTarget(provider="claude_code", model="opus", context_1m=False, platform="first_party")
+claude_third_party = PlanTarget(provider="claude_code", model="opus", context_1m=False, platform="third_party")
+codex = PlanTarget(provider="codex", model="gpt", context_1m=False, platform="first_party")
 
 
 def b64_len(n: int) -> int:
@@ -205,7 +204,7 @@ def test_small_png_is_sent_unchanged(small_png):
         ("WEBP", "image/webp", {"lossless": True}),
     ],
 )
-@pytest.mark.parametrize("target", [claude, claude_third_party, claude_hybrid, codex], ids=lambda t: t.platform)
+@pytest.mark.parametrize("target", [claude, claude_third_party, codex], ids=lambda t: t.platform)
 def test_within_target_images_keep_their_bytes(tmp_path, fmt, media_type, options, target):
     path = write(tmp_path, "img", encode(gradient((64, 48)), fmt, **options))
     part = normalize_image(path, target=target, remaining_budget=BUDGET)
@@ -389,7 +388,6 @@ def test_mpo_above_target_sends_the_resized_primary_frame(tmp_path, resize_limit
 def test_cmyk_jpeg_depends_on_the_provider(tmp_path):
     path = write(tmp_path, "cmyk.jpg", encode(Image.new("CMYK", (32, 32), (0, 50, 100, 0)), "JPEG"))
     assert normalize_image(path, target=claude, remaining_budget=BUDGET) is None
-    assert normalize_image(path, target=claude_hybrid, remaining_budget=BUDGET) is None
     assert normalize_image(path, target=codex, remaining_budget=BUDGET).data == path.read_bytes()
 
 
@@ -508,11 +506,9 @@ def test_budget_equality_fits(small_png):
 
 def test_per_image_limits():
     assert images.per_image_limit(claude) == 10_485_760
-    assert images.per_image_limit(claude_hybrid) == 10_485_760
     assert images.per_image_limit(claude_third_party) == 5_242_880
     assert images.per_image_limit(codex) is None
     assert images.long_edge(claude) == 2000
-    assert images.long_edge(claude_hybrid) == 2000
     assert images.long_edge(codex) == 2576
 
 

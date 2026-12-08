@@ -194,9 +194,11 @@ ATTACHMENTS_BLOCK_MARKER = OPEN_TAG
 _ATTACHMENTS_BLOCK_RE = re.compile(
     rf"{re.escape(OPEN_TAG)}\n.*?\n{re.escape(CLOSE_TAG)}", re.DOTALL,
 )
-# Suffixes only: a worktree and the main instance ingest the same provider
-# JSONL with different data dirs.
-_HYBRID_REFERENCE_RE = re.compile(r"/hybrid/([^/]+)/(att_[0-9a-f]{12}(?:\.[A-Za-z0-9]+)?)$")
+# Legacy read side: the ``@`` reference that the former hybrid CLI mode wrote at
+# the end of an inline entry, a copy under ``<data>/hybrid/<owner>/``. Suffixes
+# only: a worktree and the main instance ingest the same provider JSONL with
+# different data dirs.
+_LEGACY_CLI_REFERENCE_RE = re.compile(r"/hybrid/([^/]+)/(att_[0-9a-f]{12}(?:\.[A-Za-z0-9]+)?)$")
 _FILE_DIRECTORY_RE = re.compile(r"/artifacts/([^/]+)/attachments/$")
 # The wrapper the bundled Claude CLI puts around a whole multi-line paste (the whole
 # string, apart from surrounding whitespace; the id is optional and repeated on the closing tag).
@@ -213,7 +215,9 @@ _ARRAY_SLOT_TYPES: dict[str, tuple[str, frozenset[str]]] = {
     "codex_response": ("input_text", frozenset({"input_image"})),
     "codex_canonical": ("text", frozenset({"image", "local_image"})),
 }
-_HYBRID_FORMAT = "hybrid"
+# A user message stored as a plain string (not a content array): the CLI's own
+# lines, incl. those of the former hybrid CLI mode (legacy read side).
+_STRING_FORMAT = "string"
 
 
 class _LocatedBlock(NamedTuple):
@@ -224,14 +228,14 @@ class _LocatedBlock(NamedTuple):
     # Array slots: index of the block entry, and media slots before it.
     index: int | None
     media_count: int
-    # Hybrid slots: the string once the block and its blank line are removed.
+    # String slots: the string once the block and its blank line are removed.
     remaining: str | None
 
 
 def _slot_texts(slot: UserTextSlot) -> list[str]:
-    """The text a slot carries: the hybrid string, or its array's text entries."""
+    """The text a slot carries: the string, or its array's text entries."""
     value = slot.parent.get(slot.key)
-    if slot.format == _HYBRID_FORMAT:
+    if slot.format == _STRING_FORMAT:
         return [value] if isinstance(value, str) else []
     text_type = _ARRAY_SLOT_TYPES[slot.format][0]
     if not isinstance(value, list):
@@ -275,18 +279,20 @@ def _locate_in_array(slot: UserTextSlot) -> _LocatedBlock | None:
 
 
 def unwrap_cli_paste_in_slots(slots: tuple[UserTextSlot, ...]) -> bool:
-    """Drop the CLI's paste wrapper from the hybrid string slots, in place. ``True`` when one changed.
+    """Drop the CLI's paste wrapper from the string slots, in place. ``True`` when one changed.
 
-    TwiCC pastes a hybrid message in one go and the bundled CLI stores a multi-line paste as
-    ``\\n\\n<pasted_content id="…">\\n<pasted text>\\n</pasted_content id="…">\\n`` (observed on
-    2.1.286, the closing tag repeats the id). That wrapper is the CLI's own bookkeeping: for
-    TwiCC the message is the pasted text, with or without attachments. Only a wrapper that is
-    the whole string, apart from surrounding whitespace, is removed (typed text around it means
-    a different message).
+    The bundled CLI stores a multi-line paste as
+    ``\\n\\n<pasted_content id="…">\\n<pasted text>\\n</pasted_content id="…">\\n``
+    (observed on 2.1.286, the closing tag repeats the id). That wrapper is the CLI's own
+    bookkeeping: for TwiCC the message is the pasted text, with or without attachments. Only a
+    wrapper that is the whole string, apart from surrounding whitespace, is removed (typed text
+    around it means a different message). It covers the lines of the former hybrid CLI mode
+    (TwiCC pasted each message in one go) and the pastes of a plain ``claude`` CLI run outside
+    TwiCC.
     """
     changed = False
     for slot in slots:
-        if slot.format != _HYBRID_FORMAT:
+        if slot.format != _STRING_FORMAT:
             continue
         value = slot.parent.get(slot.key)
         if not isinstance(value, str):
@@ -326,15 +332,16 @@ def extract_attachments_block(
     """Extract the ``<twicc:attachments>`` block of one record, only when every check holds.
 
     ``slots`` are the record's user-message containers (provider hook
-    ``user_text_slots``): a whole hybrid string, or a whole content array with
+    ``user_text_slots``): a whole string, or a whole content array with
     its media entries. The block must sit where TwiCC writes it — right after
-    the native media entries of an array, or at the end of a hybrid string —
-    parse with the shared parser, match the media count (arrays) or carry
-    accepted ``@`` references (hybrid), and name an accepted owner in its
-    ``file =`` line. A record holds at most one block: a second complete block
-    anywhere in its slots rejects both.
+    the native media entries of an array, or at the end of a string (legacy
+    read side: the former hybrid CLI mode wrote such strings) — parse with the
+    shared parser, match the media count (arrays) or carry accepted ``@``
+    references (strings), and name an accepted owner in its ``file =`` line. A
+    record holds at most one block: a second complete block anywhere in its
+    slots rejects both.
 
-    On success the block (and, for hybrid, its blank line; for an array, its
+    On success the block (and, for a string, its blank line; for an array, its
     entry) is removed in place and ``{owner, entries}`` is returned. On any
     failure nothing is modified and ``None`` is returned. The stored owner is
     the ``file =`` owner, else the first ``@`` reference owner, else
@@ -345,7 +352,7 @@ def extract_attachments_block(
         return None
     located = None
     for slot in slots:
-        locate = _locate_in_string if slot.format == _HYBRID_FORMAT else _locate_in_array
+        locate = _locate_in_string if slot.format == _STRING_FORMAT else _locate_in_array
         located = locate(slot)
         if located is not None:
             break
@@ -356,26 +363,26 @@ def extract_attachments_block(
         return None
 
     inline_paths = [
-        path for entry, path in zip(manifest.entries, manifest.hybrid_paths) if entry.mode == "inline"
+        path for entry, path in zip(manifest.entries, manifest.reference_paths) if entry.mode == "inline"
     ]
-    hybrid_owner = None
-    # Basename of each inline entry's ``@`` reference, by entry index (hybrid only):
+    reference_owner = None
+    # Basename of each inline entry's ``@`` reference, by entry index (string slots only):
     # the client uses it to find the CLI's own record of that file. Never a path.
     references: dict[int, str] = {}
-    if located.slot.format == _HYBRID_FORMAT:
+    if located.slot.format == _STRING_FORMAT:
         # Every inline line needs an accepted ``@`` reference; an all-file
-        # block has none and parses without the hybrid header.
-        for index, (entry, path) in enumerate(zip(manifest.entries, manifest.hybrid_paths)):
+        # block has none and parses without the reference header.
+        for index, (entry, path) in enumerate(zip(manifest.entries, manifest.reference_paths)):
             if entry.mode != "inline":
                 continue
-            match = _HYBRID_REFERENCE_RE.search(path) if path else None
+            match = _LEGACY_CLI_REFERENCE_RE.search(path) if path else None
             owner = _accepted_owner(match, accepted_owners)
             if owner is None:
                 return None
             references[index] = match.group(2)
-            hybrid_owner = hybrid_owner or owner
+            reference_owner = reference_owner or owner
     else:
-        if manifest.hybrid or len(inline_paths) != located.media_count:
+        if manifest.has_references or len(inline_paths) != located.media_count:
             return None
 
     directory_owner = None
@@ -389,7 +396,7 @@ def extract_attachments_block(
     else:
         located.slot.parent[located.slot.key] = located.remaining
     return {
-        "owner": directory_owner or hybrid_owner or session_id,
+        "owner": directory_owner or reference_owner or session_id,
         "entries": [
             {**entry._asdict(), "reference": references[index]} if index in references else entry._asdict()
             for index, entry in enumerate(manifest.entries)

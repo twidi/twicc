@@ -110,12 +110,11 @@ AGENT_SETTINGS_CHOICES: dict[str, list] = {
 
 
 # Native delivery of web composer attachments (design 2026-10-03 §6.3). The SDK target
-# sends images, PDFs and texts natively; the hybrid TUI only images. The item quotas are
+# sends images, PDFs and texts natively. The item quotas are
 # the CLI's own eviction targets (580 media with a 1M context, otherwise 80); the
 # third-party per-image limit is the CLI's ``maxBase64Size``.
 ATTACHMENT_POLICY = AttachmentPolicy(
     native_kinds=frozenset({"image", "PDF", "text"}),
-    hybrid_native_kinds=frozenset({"image"}),
     pdf_native_max_bytes=512 * 1024,
     text_native_max_bytes=50 * 1024,
     max_native_items=80,

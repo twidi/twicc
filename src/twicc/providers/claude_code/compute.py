@@ -904,7 +904,8 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
     def user_text_slots(self, parsed: dict) -> tuple[UserTextSlot, ...]:
         # The user's own message (design §10.1): a ``user`` record that is
         # neither sidechain, meta, nor a compact summary — its whole message
-        # content (a string in hybrid, an array in SDK; an array holding a
+        # content (an array in SDK; a string in the CLI's own lines, incl. those
+        # of the former hybrid CLI mode, legacy read side; an array holding a
         # tool_result is not a user message) — and the prompt of a
         # ``queued_command`` attachment with ``commandMode: "prompt"`` (how an
         # SDK send accepted mid-turn is recorded). Never ``last-prompt``,
@@ -932,7 +933,7 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
             return ()
         value = container.get(key)
         if isinstance(value, str):
-            return (UserTextSlot(container, key, 'hybrid'),)
+            return (UserTextSlot(container, key, 'string'),)
         if isinstance(value, list) and not any(
             isinstance(item, dict) and item.get('type') == 'tool_result' for item in value
         ):
@@ -1544,8 +1545,8 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
         """The Monitor tool_use id of ``task_id``: the map, else (live only) the stored Monitor starts.
 
         Batch replays the whole session, so its map is complete. Live, the map
-        is empty for a Monitor started before a backend restart (an adopted
-        hybrid CLI, a CLI outside TwiCC, lines written while TwiCC was down):
+        is empty for a Monitor started before a backend restart (a CLI outside
+        TwiCC, lines written while TwiCC was down):
         its start is read back from the session's Monitor links, newest first.
         A task id found nowhere is remembered, so its later ticks cost nothing,
         but only once the session's links are complete (computed at the current

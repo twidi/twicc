@@ -47,10 +47,9 @@ REF_1 = AttachmentRef("draft-bucket", ID_1)
 REF_2 = AttachmentRef("draft-bucket", ID_2)
 REFS = (REF_1, REF_2)
 WIRE_REFS = [{"bucket": "draft-bucket", "id": ID_1}, {"bucket": "draft-bucket", "id": ID_2}]
-TARGET = PlanTarget("claude_code", False, "opus", False, "first_party")
+TARGET = PlanTarget(provider="claude_code", model="opus", context_1m=False, platform="first_party")
 REQUEST_ID = "req-1"
 SESSION_ID = "session-id"
-_REAL_RESOLVER = asgi.resolve_existing_session_plan_target
 
 
 def _plan(refs=REFS, target=TARGET) -> AttachmentPlan:
@@ -338,8 +337,7 @@ def test_settings_are_resolved_and_enforced_before_an_off_loop_plan(ws):
     assert ws.plan_threads[0] != threading.get_ident()
     effective = AgentSettings(selected_model="opus", effort="high")
     assert ws.target_calls == [{
-        "session_id": SESSION_ID, "provider": "claude_code", "effective_settings": effective,
-        "directory": "/project", "live_agent": None,
+        "provider": "claude_code", "effective_settings": effective, "directory": "/project", "live_agent": None,
     }]
     assert ws.plan_calls == [(REFS, TARGET, "look")]
     assert ws.manager.calls[0].settings == effective
@@ -479,26 +477,6 @@ def test_a_named_plan_error_lists_the_file_names(ws):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_the_session_hybrid_flag_reaches_the_plan_target(ws, monkeypatch):
-    """The real resolver: a session flagged hybrid makes the plan target the hybrid CLI."""
-    from twicc.core.services.attachments import target as plan_target
-
-    seen = []
-
-    async def resolve_plan_target(**kwargs):
-        seen.append(kwargs)
-        return TARGET._replace(hybrid=kwargs["hybrid"])
-
-    monkeypatch.setattr("twicc.asgi.resolve_existing_session_plan_target", _REAL_RESOLVER)
-    monkeypatch.setattr(plan_target, "resolve_plan_target", resolve_plan_target)
-    monkeypatch.setattr(plan_target, "_read_session_hybrid", AsyncMock(return_value=True))
-    asyncio.run(ws.send(ws.frame()))
-
-    assert seen[0]["hybrid"] is True
-    assert ws.plan_calls[0][1].hybrid is True
-
-
-@pytest.mark.django_db(transaction=True)
 def test_closed_socket_never_blocks_the_error_log_nor_the_admission_settle(ws, monkeypatch):
     settled = []
     original_settle = creation_claims.settle
@@ -609,7 +587,7 @@ def creation(monkeypatch, tmp_path):
 
     async def resolve_plan_target(**kwargs):
         h.target_calls.append(kwargs)
-        return TARGET._replace(hybrid=kwargs["hybrid"])
+        return TARGET
 
     def plan_attachments(refs, target, *, text):
         h.plan_threads.append(threading.get_ident())
@@ -662,7 +640,7 @@ def test_creation_plans_before_every_stash_and_hands_the_plan_over(creation):
     assert creation.manager.create_session.await_args.kwargs["attachment_plan"] == _plan()
     assert set(creation.stashes()) == {"title", "settings", "attributes"}
     target_call = creation.target_calls[0]
-    assert target_call["hybrid"] is False
+    assert "hybrid" not in target_call
     assert "ephemeral" not in target_call
     assert target_call["live_agent"] is None
     assert target_call["directory"] == creation.directory

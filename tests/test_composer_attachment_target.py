@@ -8,6 +8,7 @@ import pytest
 
 from twicc import asgi, provider_homes, synced_settings
 from twicc.core.models import Project
+from twicc.core.services.attachments import target as target_module
 from twicc.core.services.attachments.target import (
     PLATFORM_FLAGS,
     resolve_existing_session_plan_target,
@@ -81,14 +82,12 @@ def claude(model="opus", context_max=TWO_HUNDRED_K) -> AgentSettings:
     return AgentSettings(selected_model=model, context_max=context_max, effort="medium", permission_mode="default")
 
 
-def resolve(*, provider="claude_code", settings=None, directory="/nonexistent", hybrid=False,
-            live_agent=None) -> PlanTarget:
+def resolve(*, provider="claude_code", settings=None, directory="/nonexistent", live_agent=None) -> PlanTarget:
     return asyncio.run(
         resolve_plan_target(
             provider=provider,
             effective_settings=settings if settings is not None else claude(),
             directory=str(directory),
-            hybrid=hybrid,
             live_agent=live_agent,
         )
     )
@@ -110,15 +109,31 @@ def test_asgi_uses_the_shared_plan_target_resolver():
     assert asgi.resolve_existing_session_plan_target is resolve_existing_session_plan_target
 
 
-def test_claude_target_fields():
-    target = resolve(settings=claude("sonnet"), hybrid=True)
-    assert target == PlanTarget("claude_code", True, "sonnet", False, "first_party")
+def test_existing_session_target_has_no_hybrid_field(monkeypatch):
+    """The target of a message to an existing session: no ``hybrid`` argument, no ``hybrid`` field."""
+    calls = []
+    real = target_module.resolve_plan_target
+
+    async def recording(**kwargs):
+        calls.append(kwargs)
+        return await real(**kwargs)
+
+    monkeypatch.setattr(target_module, "resolve_plan_target", recording)
+    target = asyncio.run(
+        resolve_existing_session_plan_target(
+            provider="claude_code", effective_settings=claude("sonnet"), directory="/nonexistent", live_agent=None,
+        )
+    )
+
+    assert [sorted(call) for call in calls] == [["directory", "effective_settings", "live_agent", "provider"]]
+    assert PlanTarget._fields == ("provider", "model", "context_1m", "platform")
+    assert target == PlanTarget(provider="claude_code", model="sonnet", context_1m=False, platform="first_party")
 
 
 def test_codex_target_fields():
     settings = AgentSettings(selected_model="gpt-sol", context_max=272_000, effort="medium", fast_mode=False)
     target = resolve(provider="codex", settings=settings)
-    assert target == PlanTarget("codex", False, "gpt-sol", False, "first_party")
+    assert target == PlanTarget(provider="codex", model="gpt-sol", context_1m=False, platform="first_party")
 
 
 def test_requested_settings_are_resolved_and_enforced_before_the_target():

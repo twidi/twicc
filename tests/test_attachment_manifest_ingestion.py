@@ -6,7 +6,9 @@ only in validated user-message slots, at the exact position TwiCC writes it.
 Every other record, and every block that fails a check, stays untouched.
 
 Manifests are built with the shared builder (§7.4) and wrapped in the record
-shapes the providers really write (Claude Code 2.1.286, Codex 0.160).
+shapes the providers really write (Claude Code 2.1.286, Codex 0.160). The legacy
+blocks of the former hybrid CLI mode (string slots, ``@`` references) are written
+as literal text: nothing builds them any more.
 """
 
 from __future__ import annotations
@@ -71,6 +73,22 @@ def hybrid_path(owner: str, hex12: str = "0123456789ab", ext: str = ".png") -> s
     return f"{DATA}/hybrid/{owner}/att_{hex12}{ext}"
 
 
+def legacy_reference_manifest(manifest: AttachmentManifest, paths: tuple[str | None, ...]) -> str:
+    """The literal block the former hybrid CLI mode wrote: each inline entry ends with its ``@`` reference."""
+    lines = [
+        "<twicc:attachments>",
+        "Files the user attached to this message, in the order they attached them.",
+        "inline = attached to this message through the @ reference at the end of its line.",
+    ]
+    if manifest.directory is not None:
+        lines.append(f"file = {manifest.directory.as_posix()}/")
+    for e, path in zip(manifest.entries, paths):
+        line = f"{e.n}. {e.artifact_name or e.name} ({e.kind} {e.rank} of {e.of}, {e.mode})"
+        lines.append(f"{line}: @{path}" if e.mode == "inline" else line)
+    lines.append("</twicc:attachments>")
+    return "\n".join(lines)
+
+
 def sdk_block(owner: str, *entries: ManifestEntry) -> str:
     has_file = any(e.mode == "file" for e in entries)
     return build_manifest(AttachmentManifest(owner, directory(owner) if has_file else None, entries))
@@ -83,8 +101,8 @@ def hybrid_block(owner: str, *entries: ManifestEntry, paths=None) -> str:
                       for index, e in enumerate(entries))
     if not any(e.mode == "inline" for e in entries):
         return build_manifest(AttachmentManifest(owner, directory(owner), entries))
-    return build_manifest(
-        AttachmentManifest(owner, directory(owner) if has_file else None, entries), hybrid_paths=tuple(paths),
+    return legacy_reference_manifest(
+        AttachmentManifest(owner, directory(owner) if has_file else None, entries), tuple(paths),
     )
 
 
@@ -415,7 +433,7 @@ def test_hybrid_owner_comes_from_the_reference_when_no_file_line():
     message = {"content": f"x\n\n{hybrid_block(FORK_PARENT, *entries)}"}
 
     result = extract_attachments_block(
-        (UserTextSlot(message, "content", "hybrid"),), {CODEX_SID, FORK_PARENT}, session_id=CODEX_SID,
+        (UserTextSlot(message, "content", "string"),), {CODEX_SID, FORK_PARENT}, session_id=CODEX_SID,
     )
 
     assert result == {"owner": FORK_PARENT, "entries": expected_hybrid_entries(*entries)}
@@ -426,7 +444,7 @@ def test_hybrid_reference_keeps_the_basename_only():
     paths = (hybrid_path(CLAUDE_SID, "aaaaaaaaaaaa"), hybrid_path(CLAUDE_SID, "bbbbbbbbbbbb", ""))
     message = {"content": f"x\n\n{hybrid_block(CLAUDE_SID, *entries, paths=paths)}"}
 
-    result = extract_attachments_block((UserTextSlot(message, "content", "hybrid"),), {CLAUDE_SID}, session_id=CLAUDE_SID)
+    result = extract_attachments_block((UserTextSlot(message, "content", "string"),), {CLAUDE_SID}, session_id=CLAUDE_SID)
 
     assert [e["reference"] for e in result["entries"]] == ["att_aaaaaaaaaaaa.png", "att_bbbbbbbbbbbb"]
 
@@ -436,14 +454,14 @@ def test_file_directory_owner_wins_over_the_hybrid_reference_owner():
         entry(1, "shot.png", "image", 1, 1, "inline"),
         entry(2, "movie.mp4", "video", 1, 1, "file", "movie.mp4"),
     )
-    block = build_manifest(
+    block = legacy_reference_manifest(
         AttachmentManifest(FORK_PARENT, directory(FORK_PARENT), entries),
-        hybrid_paths=(hybrid_path(CODEX_SID), None),
+        (hybrid_path(CODEX_SID), None),
     )
     message = {"content": block}
 
     result = extract_attachments_block(
-        (UserTextSlot(message, "content", "hybrid"),), {CODEX_SID, FORK_PARENT}, session_id=CODEX_SID,
+        (UserTextSlot(message, "content", "string"),), {CODEX_SID, FORK_PARENT}, session_id=CODEX_SID,
     )
 
     assert result["owner"] == FORK_PARENT
@@ -891,3 +909,99 @@ def test_user_text_readers_never_see_the_block(tmp_path, settings, provider):
     response = asyncio.run(AsyncClient().get(f"/api/projects/{project.id}/sessions/{session_id}/user-messages/"))
     assert response.status_code == 200
     assert [message["text"] for message in orjson.loads(response.content)["messages"]] == ["Please review"]
+
+
+
+# ---------------------------------------------------------------------------
+# Legacy CLI lines: the re-ingest result is pinned (spec D2)
+# ---------------------------------------------------------------------------
+
+# A real transcript of the former hybrid CLI mode (bundled CLI 2.1.332): its user prompt is a string.
+LEGACY_CLI_TRANSCRIPT = Path(__file__).parent / "fixtures" / "claude_code_mode" / "hybrid_session.jsonl"
+LEGACY_CLI_SID = "507f6c57-de52-445d-a87d-0ec63278eadf"
+
+# Manifests as the former hybrid CLI mode wrote them, in literal text: inline entries end with an
+# ``@`` reference into ``<data>/hybrid/<owner>/``.
+LEGACY_REFERENCE_MANIFEST = (
+    "<twicc:attachments>\n"
+    "Files the user attached to this message, in the order they attached them.\n"
+    "inline = attached to this message through the @ reference at the end of its line.\n"
+    f"file = {DATA}/artifacts/{LEGACY_CLI_SID}/attachments/\n"
+    f"1. login.png (image 1 of 1, inline): @{DATA}/hybrid/{LEGACY_CLI_SID}/att_0123456789ab.png\n"
+    "2. movie.mp4 (video 1 of 1, file)\n"
+    f"3. scan (image 2 of 2, inline): @{DATA}/hybrid/{LEGACY_CLI_SID}/att_abcdef012345\n"
+    "</twicc:attachments>"
+)
+LEGACY_INLINE_ONLY_MANIFEST = (
+    "<twicc:attachments>\n"
+    "Files the user attached to this message, in the order they attached them.\n"
+    "inline = attached to this message through the @ reference at the end of its line.\n"
+    f"1. shot.png (image 1 of 1, inline): @{DATA}/hybrid/{LEGACY_CLI_SID}/att_00000000000f.png\n"
+    "</twicc:attachments>"
+)
+_LEGACY_CLI_FIELDS = {"session_id": LEGACY_CLI_SID, "entrypoint": "cli", "version": "2.1.332"}
+LEGACY_CLI_LINES = (
+    claude_user(cli_paste_wrapper(f"Look at this\n\n{LEGACY_REFERENCE_MANIFEST}"), **_LEGACY_CLI_FIELDS),
+    claude_user(LEGACY_INLINE_ONLY_MANIFEST, **_LEGACY_CLI_FIELDS),
+    claude_user(cli_paste_wrapper("line one\nline two", "a1b2"), **_LEGACY_CLI_FIELDS),
+)
+
+
+# The stored content of each appended legacy line, byte for byte (captured before the D2 renames).
+_COMMON_HEAD = (
+    '{"parentUuid":"9d1d884d-175b-4ae5-b8c5-b4b16abe9866","isSidechain":false,'
+    '"promptId":"b0a1c2d3-e4f5-4a6b-8c7d-9e0f1a2b3c4d","type":"user","message":{"role":"user","content":'
+)
+_COMMON_TAIL = (
+    ',"uuid":"41facacc-b8b1-45df-a3ea-62eaf3aae76f","timestamp":"2026-10-04T11:13:19.093Z","userType":"external",'
+    '"entrypoint":"cli","cwd":"/home/u/project","sessionId":"507f6c57-de52-445d-a87d-0ec63278eadf",'
+    '"version":"2.1.332","gitBranch":"main"'
+)
+LEGACY_CLI_STORED = (
+    _COMMON_HEAD + '"Look at this"}' + _COMMON_TAIL
+    + ',"twicc_attachments":{"owner":"507f6c57-de52-445d-a87d-0ec63278eadf","entries":['
+    '{"n":1,"name":"login.png","kind":"image","rank":1,"of":1,"mode":"inline","artifact_name":null,'
+    '"reference":"att_0123456789ab.png"},'
+    '{"n":2,"name":"movie.mp4","kind":"video","rank":1,"of":1,"mode":"file","artifact_name":"movie.mp4"},'
+    '{"n":3,"name":"scan","kind":"image","rank":2,"of":2,"mode":"inline","artifact_name":null,'
+    '"reference":"att_abcdef012345"}]}}',
+    _COMMON_HEAD + '""}' + _COMMON_TAIL
+    + ',"twicc_attachments":{"owner":"507f6c57-de52-445d-a87d-0ec63278eadf","entries":['
+    '{"n":1,"name":"shot.png","kind":"image","rank":1,"of":1,"mode":"inline","artifact_name":null,'
+    '"reference":"att_00000000000f.png"}]}}',
+    _COMMON_HEAD + '"line one\\nline two"}' + _COMMON_TAIL + '}',
+)
+
+
+@pytest.mark.django_db
+def test_legacy_cli_lines_reingest_to_the_same_stored_content():
+    """A DB rebuild of a former hybrid transcript stores what it stored before the D2 renames.
+
+    The transcript's string user lines stay byte-identical to the raw JSONL; the appended
+    legacy lines lose their paste wrapper and manifest, and keep each ``reference`` key.
+    """
+    raw_lines = LEGACY_CLI_TRANSCRIPT.read_text(encoding="utf-8").splitlines()
+    first_appended = len(raw_lines) + 1
+    raw_lines += [orjson.dumps(record).decode() for record in LEGACY_CLI_LINES]
+    project = Project.objects.create(id="-tmp-legacy-cli-transcript")
+    session = Session.objects.create(id=LEGACY_CLI_SID, project=project, provider=Provider.CLAUDE_CODE)
+    for line_num, raw in enumerate(raw_lines, start=1):
+        SessionItem.objects.create(session=session, line_num=line_num, content=raw)
+    compute = ClaudeCodeSessionCompute()
+    result_queue = queue.Queue()
+
+    compute.compute_session_metadata(LEGACY_CLI_SID, result_queue, run_id=0)
+    _drain(result_queue, compute)
+
+    string_user_lines = [
+        line_num for line_num, raw in enumerate(raw_lines[:first_appended - 1], start=1)
+        if orjson.loads(raw).get("type") == "user" and isinstance(orjson.loads(raw)["message"]["content"], str)
+    ]
+    assert string_user_lines == [7, 50]
+    for line_num in string_user_lines:
+        assert read_current(SessionItem.objects.get(session=session, line_num=line_num)) == raw_lines[line_num - 1]
+    stored = [
+        read_current(SessionItem.objects.get(session=session, line_num=line_num))
+        for line_num in range(first_appended, len(raw_lines) + 1)
+    ]
+    assert stored == list(LEGACY_CLI_STORED)

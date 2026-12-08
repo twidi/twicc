@@ -26,12 +26,11 @@ from tests.test_composer_attachments_staging import make_entry, root, write_prom
 KIB = 1024
 MIB = 1024 * KIB
 
-CLAUDE = PlanTarget("claude_code", False, "opus", False, "first_party")
-CLAUDE_1M = PlanTarget("claude_code", False, "opus", True, "first_party")
-CLAUDE_THIRD_PARTY = PlanTarget("claude_code", False, "opus", False, "third_party")
-CLAUDE_HYBRID = PlanTarget("claude_code", True, "opus", False, "first_party")
-CODEX = PlanTarget("codex", False, "gpt-sol", False, "first_party")
-ALL_TARGETS = [CLAUDE, CLAUDE_1M, CLAUDE_THIRD_PARTY, CLAUDE_HYBRID, CODEX]
+CLAUDE = PlanTarget(provider="claude_code", model="opus", context_1m=False, platform="first_party")
+CLAUDE_1M = PlanTarget(provider="claude_code", model="opus", context_1m=True, platform="first_party")
+CLAUDE_THIRD_PARTY = PlanTarget(provider="claude_code", model="opus", context_1m=False, platform="third_party")
+CODEX = PlanTarget(provider="codex", model="gpt-sol", context_1m=False, platform="first_party")
+ALL_TARGETS = [CLAUDE, CLAUDE_1M, CLAUDE_THIRD_PARTY, CODEX]
 CLAUDE_SDK_TARGETS = [CLAUDE, CLAUDE_1M, CLAUDE_THIRD_PARTY]
 
 
@@ -129,7 +128,6 @@ def source_path(root, ref) -> Path:  # noqa: F811 - fixture name
 def test_provider_policies_hold_the_exact_limits():
     claude = claude_helpers.ATTACHMENT_POLICY
     assert claude.native_kinds == frozenset({"image", "PDF", "text"})
-    assert claude.hybrid_native_kinds == frozenset({"image"})
     assert claude.pdf_native_max_bytes == 512 * KIB
     assert claude.text_native_max_bytes == 50 * KIB
     assert (claude.max_native_items, claude.max_native_items_1m) == (80, 580)
@@ -139,7 +137,6 @@ def test_provider_policies_hold_the_exact_limits():
 
     codex = codex_helpers.ATTACHMENT_POLICY
     assert codex.native_kinds == frozenset({"image"})
-    assert codex.hybrid_native_kinds == frozenset({"image"})
     assert (codex.max_native_items, codex.max_native_items_1m) == (1500, 1500)
     assert (codex.volume_budget, codex.volume_budget_third_party) == (16 * MIB, 16 * MIB)
     assert codex.image_long_edge == 2576
@@ -233,7 +230,6 @@ EXPECTED_INLINE = {
     CLAUDE: {"image", "PDF", "text"},
     CLAUDE_1M: {"image", "PDF", "text"},
     CLAUDE_THIRD_PARTY: {"image", "PDF", "text"},
-    CLAUDE_HYBRID: {"image"},
     CODEX: {"image"},
 }
 
@@ -283,7 +279,6 @@ COUNT_CASES = [
     (CLAUDE, 80, "t.txt", text(1)),
     (CLAUDE_1M, 580, "t.txt", text(1)),
     (CLAUDE_THIRD_PARTY, 80, "t.txt", text(1)),
-    (CLAUDE_HYBRID, 80, "p.png", png()),
     (CODEX, 1500, "p.png", png()),
 ]
 
@@ -389,7 +384,7 @@ def test_codex_budget(root, size, mode):  # noqa: F811
 
 @pytest.mark.parametrize(
     ("target", "limit"),
-    [(CLAUDE, 10_485_760), (CLAUDE_HYBRID, 10_485_760), (CLAUDE_THIRD_PARTY, 5_242_880)],
+    [(CLAUDE, 10_485_760), (CLAUDE_THIRD_PARTY, 5_242_880)],
 )
 @pytest.mark.parametrize("extra", [0, 1])
 def test_claude_per_image_limit(root, target, limit, extra):  # noqa: F811
@@ -454,26 +449,16 @@ def test_promoted_entry_with_a_missing_artifact_is_attachment_missing(root, tmp_
 # ── Commands ──
 
 
-@pytest.mark.parametrize("message", ["/model sonnet", "   /compact", "\n\t/foo bar"])
-def test_hybrid_slash_command_with_attachments_is_refused(root, message):  # noqa: F811
-    ref = stage(root, "a.png", png())
-    with pytest.raises(AttachmentPlanError) as exc:
-        plan_attachments((ref,), CLAUDE_HYBRID, text=message)
-    assert exc.value.code == "attachments_with_command"
-
-
 def test_command_is_refused_before_any_entry_is_loaded():
     missing = AttachmentRef("b1", "00000000-0000-4000-8000-000000000000")
     with pytest.raises(AttachmentPlanError) as exc:
-        plan_attachments((missing,), CLAUDE_HYBRID, text="/model")
+        plan_attachments((missing,), CODEX, text="/compact")
     assert exc.value.code == "attachments_with_command"
 
 
-def test_slash_text_is_allowed_for_claude_sdk_and_without_attachments(root):  # noqa: F811
+def test_slash_text_is_allowed_for_claude_sdk(root):  # noqa: F811
     ref = stage(root, "a.png", png())
     assert plan_attachments((ref,), CLAUDE, text="/review").entries[0].mode == "inline"
-    assert plan_attachments((), CLAUDE_HYBRID, text="/model").entries == ()
-    assert plan_attachments((ref,), CLAUDE_HYBRID, text="see a/b").entries[0].mode == "inline"
 
 
 def test_sdk_bang_text_with_attachments_is_not_a_command():

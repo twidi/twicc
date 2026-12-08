@@ -449,8 +449,7 @@ async def _create_session_from_payload(
     if attachment_refs:
         try:
             target = await plan_target.resolve_plan_target(
-                provider=provider.value, effective_settings=effective, directory=cwd,
-                hybrid=False, live_agent=None,
+                provider=provider.value, effective_settings=effective, directory=cwd, live_agent=None,
             )
             attachment_plan = await attachment_planner.plan_attachments_off_loop(attachment_refs, target, text=text)
         except AttachmentError as e:

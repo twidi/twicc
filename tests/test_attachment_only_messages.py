@@ -182,7 +182,7 @@ def test_claude_manager_starts_a_resume_for_a_file_only_composer_message(
     monkeypatch.setattr(manager, "_start_agent", start)
     # Only ``ref`` is read from an entry once the commit is faked (the parked-send release).
     entry = SimpleNamespace(ref=AttachmentRef("bucket", "6f1c1f0e-8a8e-4c55-9d1e-0b0c8f6c1a01"))
-    plan = AttachmentPlan(PlanTarget("claude_code", False, "opus", False, "first_party"), (entry,))
+    plan = AttachmentPlan(PlanTarget(provider="claude_code", model="opus", context_1m=False, platform="first_party"), (entry,))
 
     delivered = asyncio.run(manager.send_to_session(
         "session-id", "project-id", "/tmp", "", AgentSettings(), attachment_plan=plan,

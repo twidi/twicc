@@ -251,7 +251,7 @@ def test_start_uses_the_content(monkeypatch):
 # ----------------------------------------------------------------------
 
 
-TARGET = PlanTarget("claude_code", False, "opus", False, "first_party")
+TARGET = PlanTarget(provider="claude_code", model="opus", context_1m=False, platform="first_party")
 
 
 def _plan() -> AttachmentPlan:

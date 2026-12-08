@@ -9,7 +9,16 @@ DIRECTORY = Path("/home/u/.twicc/artifacts/dc41829c-21fa-4714-b397-3123404319c6/
 DIR_LINE = "file = /home/u/.twicc/artifacts/dc41829c-21fa-4714-b397-3123404319c6/attachments/"
 INTRO = "Files the user attached to this message, in the order they attached them."
 SDK_INLINE = "inline = sent to you with this message; the inline files appear above, in this same order."
-HYBRID_INLINE = "inline = attached to this message through the @ reference at the end of its line."
+# Legacy read side: the inline header of the blocks the former hybrid CLI mode wrote.
+REFERENCE_INLINE = "inline = attached to this message through the @ reference at the end of its line."
+# A legacy block with one inline entry and its ``@`` reference, as literal text (nothing builds it any more).
+LEGACY_ONE_INLINE = (
+    "<twicc:attachments>\n"
+    f"{INTRO}\n"
+    f"{REFERENCE_INLINE}\n"
+    "1. a.png (image 1 of 1, inline): @/d/hybrid/s/att_0123456789ab.png\n"
+    "</twicc:attachments>"
+)
 
 TRICKY_NAMES = [
     "plain.png",
@@ -85,17 +94,11 @@ def test_mixed_snapshot_uses_final_name_for_files():
     assert block.count("</twicc:attachments>") == 1
 
 
-def test_hybrid_snapshot():
-    m = manifest(
-        entry(1, "a.png", "image", 1, 1, "inline"),
-        entry(2, "d.zip", "other", 1, 1, "file", "d.zip"),
-        entry(3, "n.txt", "text", 1, 1, "inline"),
-    )
-    block = build_manifest(m, hybrid_paths=("/d/hybrid/s/att_0123456789ab.png", None, "/d/hybrid/s/att_abcdef012345"))
-    assert block == (
+def test_parse_reads_a_legacy_reference_block():
+    block = (
         "<twicc:attachments>\n"
         f"{INTRO}\n"
-        f"{HYBRID_INLINE}\n"
+        f"{REFERENCE_INLINE}\n"
         f"{DIR_LINE}\n"
         "1. a.png (image 1 of 1, inline): @/d/hybrid/s/att_0123456789ab.png\n"
         "2. d.zip (other 1 of 1, file)\n"
@@ -103,8 +106,8 @@ def test_hybrid_snapshot():
         "</twicc:attachments>"
     )
     parsed = parse_manifest(block)
-    assert parsed.hybrid is True
-    assert parsed.hybrid_paths == ("/d/hybrid/s/att_0123456789ab.png", None, "/d/hybrid/s/att_abcdef012345")
+    assert parsed.has_references is True
+    assert parsed.reference_paths == ("/d/hybrid/s/att_0123456789ab.png", None, "/d/hybrid/s/att_abcdef012345")
 
 
 def test_escaping_literal():
@@ -114,30 +117,40 @@ def test_escaping_literal():
     assert parse_manifest(block).entries[0].name == "a&#64;@<>.png"
 
 
+def _with_reference(block: str, path: str) -> str:
+    """*block* (one inline entry, then file entries) in the legacy shape: reference header, ``@`` reference."""
+    lines = block.split("\n")
+    assert lines[2] == SDK_INLINE and lines[4].endswith(", inline)")
+    lines[2] = REFERENCE_INLINE
+    lines[4] = f"{lines[4]}: @{path}"
+    return "\n".join(lines)
+
+
 @pytest.mark.parametrize("name", TRICKY_NAMES)
-@pytest.mark.parametrize("hybrid", [False, True])
-def test_round_trip_tricky_names(name, hybrid):
+@pytest.mark.parametrize("references", [False, True])
+def test_round_trip_tricky_names(name, references):
     m = manifest(
         entry(1, name, "image", 1, 1, "inline"),
         entry(2, name, "text", 1, 1, "file", name),
     )
-    paths = ("/d/hybrid/s/att_0123456789ab.png", None) if hybrid else None
-    parsed = parse_manifest(build_manifest(m, hybrid_paths=paths))
+    block = build_manifest(m)
+    paths = ("/d/hybrid/s/att_0123456789ab.png", None) if references else (None, None)
+    parsed = parse_manifest(_with_reference(block, paths[0]) if references else block)
     assert parsed is not None
     assert parsed.entries == (
         entry(1, name, "image", 1, 1, "inline"),
         entry(2, name, "text", 1, 1, "file", name),
     )
     assert parsed.directory == DIR_LINE.removeprefix("file = ")
-    assert parsed.hybrid is hybrid
-    assert parsed.hybrid_paths == (paths if hybrid else (None, None))
+    assert parsed.has_references is references
+    assert parsed.reference_paths == paths
 
 
 def test_parse_all_inline_has_no_directory():
     parsed = parse_manifest(build_manifest(manifest(entry(1, "a.png", "image", 1, 1, "inline"), directory=None)))
     assert parsed.directory is None
-    assert parsed.hybrid is False
-    assert parsed.hybrid_paths == (None,)
+    assert parsed.has_references is False
+    assert parsed.reference_paths == (None,)
 
 
 def test_parse_tolerates_surrounding_whitespace():
@@ -233,10 +246,8 @@ def test_parse_rejects_unicode_digits_and_leading_zeros(old, new):
     assert parse_manifest(good.replace(old, new)) is None
 
 
-def test_parse_keeps_unicode_whitespace_out_of_hybrid_paths():
-    m = manifest(entry(1, "a.png", "image", 1, 1, "inline"), directory=None)
-    hybrid = build_manifest(m, hybrid_paths=("/d/hybrid/s/att_0123456789ab.png",))
-    assert parse_manifest(hybrid.replace("att_", "att ")) is None
+def test_parse_keeps_unicode_whitespace_out_of_reference_paths():
+    assert parse_manifest(LEGACY_ONE_INLINE.replace("att_", "att ")) is None
 
 
 def test_round_trip_multi_digit_numbers():
@@ -246,29 +257,15 @@ def test_round_trip_multi_digit_numbers():
     assert parsed.entries == tuple(entries)
 
 
-def test_parse_rejects_hybrid_inconsistencies():
-    m = manifest(entry(1, "a.png", "image", 1, 1, "inline"), directory=None)
-    hybrid = build_manifest(m, hybrid_paths=("/d/hybrid/s/att_0123456789ab.png",))
-    assert parse_manifest(hybrid) is not None
-    # hybrid header but inline entry without reference
-    assert parse_manifest(hybrid.replace(": @/d/hybrid/s/att_0123456789ab.png", "")) is None
+def test_parse_rejects_reference_inconsistencies():
+    assert parse_manifest(LEGACY_ONE_INLINE) is not None
+    # reference header but inline entry without reference
+    assert parse_manifest(LEGACY_ONE_INLINE.replace(": @/d/hybrid/s/att_0123456789ab.png", "")) is None
     # sdk header but reference present
-    assert parse_manifest(hybrid.replace(HYBRID_INLINE, SDK_INLINE)) is None
+    assert parse_manifest(LEGACY_ONE_INLINE.replace(REFERENCE_INLINE, SDK_INLINE)) is None
     # reference on a file entry
     file_block = build_manifest(manifest(entry(1, "b.mp4", "video", 1, 1, "file", "b.mp4")))
     assert parse_manifest(file_block.replace("file)", "file): @/x/y")) is None
-
-
-def test_builder_rejects_inconsistent_hybrid_paths():
-    m = manifest(entry(1, "a.png", "image", 1, 1, "inline"), entry(2, "b.mp4", "video", 1, 1, "file", "b.mp4"))
-    with pytest.raises(ValueError):
-        build_manifest(m, hybrid_paths=("/p/att_0123456789ab",))  # wrong length
-    with pytest.raises(ValueError):
-        build_manifest(m, hybrid_paths=(None, None))  # inline entry without path
-    with pytest.raises(ValueError):
-        build_manifest(m, hybrid_paths=("/p/att_0123456789ab", "/p/x"))  # file entry with path
-    with pytest.raises(ValueError):
-        build_manifest(m, hybrid_paths=("/p/with space/att_0123456789ab", None))
 
 
 def test_builder_rejects_missing_directory_for_file_entry_and_empty():

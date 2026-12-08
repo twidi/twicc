@@ -40,8 +40,8 @@ from tests.test_composer_attachments_staging import make_entry, root  # noqa: F4
 
 FIXTURE = Path(__file__).parent / "fixtures" / "attachment_roundtrip_records.json"
 
-CLAUDE = PlanTarget("claude_code", False, "opus", False, "first_party")
-CODEX = PlanTarget("codex", False, "gpt-sol", False, "first_party")
+CLAUDE = PlanTarget(provider="claude_code", model="opus", context_1m=False, platform="first_party")
+CODEX = PlanTarget(provider="codex", model="gpt-sol", context_1m=False, platform="first_party")
 
 MIB = 1024 * 1024
 # A "large" video: well over every native threshold, deterministic bytes.

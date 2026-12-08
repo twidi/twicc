@@ -1294,7 +1294,7 @@ class BaseSessionCompute:
     ) -> bool:
         """Move a validated ``<twicc:attachments>`` block into ``twicc_attachments``.
 
-        First, the hybrid string slots lose the CLI's paste wrapper
+        First, the string slots lose the CLI's paste wrapper
         (:func:`unwrap_cli_paste_in_slots`), attachments or not. Only the
         provider's user-message slots are inspected. An existing key is
         never replaced nor removed: a recompute runs on the already-cleaned
@@ -1321,7 +1321,7 @@ class BaseSessionCompute:
     def user_text_slots(self, parsed: dict) -> tuple[UserTextSlot, ...]:
         """The containers holding the user's own message in this record (design §10.1).
 
-        Each slot is a whole string (hybrid) or a whole content array, never a
+        Each slot is a whole string or a whole content array, never a
         recursive walk. Tool results, assistant content and system records
         return no slot. Default: no slot.
         """
