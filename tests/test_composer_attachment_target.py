@@ -6,9 +6,13 @@ from pathlib import Path
 import orjson
 import pytest
 
-from twicc import provider_homes, synced_settings
+from twicc import asgi, provider_homes, synced_settings
 from twicc.core.models import Project
-from twicc.core.services.attachments.target import PLATFORM_FLAGS, resolve_plan_target
+from twicc.core.services.attachments.target import (
+    PLATFORM_FLAGS,
+    resolve_existing_session_plan_target,
+    resolve_plan_target,
+)
 from twicc.core.services.attachments.types import PlanTarget
 from twicc.providers.helpers import AgentSettings
 
@@ -100,6 +104,10 @@ def write_settings(path: Path, env) -> None:
 
 def test_the_six_platform_flags():
     assert tuple(PLATFORM_FLAGS) == SIX_FLAGS
+
+
+def test_asgi_uses_the_shared_plan_target_resolver():
+    assert asgi.resolve_existing_session_plan_target is resolve_existing_session_plan_target
 
 
 def test_claude_target_fields():

@@ -476,6 +476,10 @@ def test_slash_text_is_allowed_for_claude_sdk_and_without_attachments(root):  # 
     assert plan_attachments((ref,), CLAUDE_HYBRID, text="see a/b").entries[0].mode == "inline"
 
 
+def test_sdk_bang_text_with_attachments_is_not_a_command():
+    assert planner._is_refused_command(CLAUDE, "!important") is False
+
+
 @pytest.mark.parametrize("message", ["/compact", "  /goal ship it", "/plan"])
 def test_codex_hardcoded_command_with_attachments_is_refused(root, message):  # noqa: F811
     ref = stage(root, "a.png", png())

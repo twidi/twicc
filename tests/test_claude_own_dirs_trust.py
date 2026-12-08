@@ -144,6 +144,33 @@ def test_write_trust_follows_each_human_decision(config):
         assert _projects(config)["/projects/a"] == {"hasTrustDialogAccepted": value}
 
 
+def test_write_trust_keeps_every_other_key_of_the_user_config(config):
+    config.write_bytes(orjson.dumps({
+        "hasCompletedOnboarding": True,
+        "projects": {"/work": {"hasTrustDialogAccepted": True, "allowedTools": ["Bash"]}, "/projects/b": {"x": 1}},
+    }))
+
+    claude_trust.write_trust("/projects/b", True)
+    claude_trust.write_trust("/projects/a", False)
+
+    data = orjson.loads(config.read_bytes())
+    assert data["hasCompletedOnboarding"] is True
+    assert data["projects"]["/work"] == {"hasTrustDialogAccepted": True, "allowedTools": ["Bash"]}
+    assert data["projects"]["/projects/b"] == {"x": 1, "hasTrustDialogAccepted": True}
+    assert data["projects"]["/projects/a"] == {"hasTrustDialogAccepted": False}
+
+
+@pytest.mark.parametrize("change", [
+    lambda: claude_trust.write_trust("/projects/a", True),
+    lambda: claude_trust.write_trust("/projects/a", False),
+    lambda: claude_trust.clear_trust("/projects/a"),
+], ids=["trust", "untrust", "clear"])
+def test_an_unparseable_config_is_never_rewritten(config, change):
+    config.write_bytes(b"{not json")
+    change()
+    assert config.read_bytes() == b"{not json"
+
+
 def test_an_unchanged_decision_rewrites_nothing(config):
     claude_trust.write_trust("/projects/a", True)
     before = config.stat()
