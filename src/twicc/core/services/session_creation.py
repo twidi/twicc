@@ -27,7 +27,7 @@ import orjson
 from asgiref.sync import sync_to_async
 
 from twicc.agent.system_prompt import compose_addendum
-from twicc.agent import ephemeral as ephemeral_runs
+from twicc.agent import creation_claims
 from twicc.agent.exceptions import AgentStartError, SendDeliveryError
 from twicc.agent.send_lanes import send_lane
 from twicc.core.services.attachments import drop as attachment_drop
@@ -106,7 +106,7 @@ async def create_session_from_drop_payload(payload: dict) -> SessionCreationResu
 
 async def create_session_from_payload(
     payload: dict, *, allow_hybrid: bool = False,
-    ephemeral_admission=None, release_refs_on_outcome: bool = False,
+    admission=None, release_refs_on_outcome: bool = False,
     validated_attachment_refs: tuple[AttachmentRef, ...] | None = None,
 ) -> SessionCreationResult:
     """Create a session; with ``release_refs_on_outcome`` (drop-request callers), release the refs.
@@ -122,7 +122,7 @@ async def create_session_from_payload(
     try:
         return await _admit_and_create(
             payload, allow_hybrid=allow_hybrid,
-            ephemeral_admission=ephemeral_admission, validated_attachment_refs=validated_attachment_refs,
+            admission=admission, validated_attachment_refs=validated_attachment_refs,
         )
     finally:
         if owned_refs:
@@ -130,7 +130,7 @@ async def create_session_from_payload(
 
 
 async def _admit_and_create(
-    payload: dict, *, allow_hybrid: bool, ephemeral_admission,
+    payload: dict, *, allow_hybrid: bool, admission,
     validated_attachment_refs: tuple[AttachmentRef, ...] | None,
 ) -> SessionCreationResult:
     """Claim the creation id before any asynchronous operation or buffer write.
@@ -148,26 +148,25 @@ async def _admit_and_create(
         )])
     session_id = payload.get("session_id")
     try:
-        ephemeral_runs.check_readonly(session_id, ephemeral_admission, creation=True)
+        creation_claims.check_claim(session_id, admission, creation=True)
     except SendDeliveryError as exc:
         return SessionCreationResult(False, None, None, None, [SessionCreationError("session", exc.code, attachment_drop.message_with_names(exc))])
-    if ephemeral_admission is None and isinstance(session_id, str) and session_id:
-        ephemeral_admission = ephemeral_runs.reserve(
-            session_id, str(payload.get("provider") or ""), str(payload.get("project_id") or ""), ephemeral=False,
+    if admission is None and isinstance(session_id, str) and session_id:
+        admission = creation_claims.reserve(
+            session_id, str(payload.get("provider") or ""), str(payload.get("project_id") or ""),
         )
-    result = None
     try:
-        result = await _create_session_from_payload(
-            payload, allow_hybrid=allow_hybrid, ephemeral_admission=ephemeral_admission,
+        return await _create_session_from_payload(
+            payload, allow_hybrid=allow_hybrid, admission=admission,
             attachment_refs=validated_attachment_refs,
         )
-        return result
     finally:
-        await ephemeral_runs.finish(ephemeral_admission, failed=result is None or not result.success)
+        if admission is not None:
+            creation_claims.settle(admission)
 
 
 async def _create_session_from_payload(
-    payload: dict, *, allow_hybrid: bool = False, ephemeral_admission=None,
+    payload: dict, *, allow_hybrid: bool = False, admission=None,
     attachment_refs: tuple[AttachmentRef, ...] | None,
 ) -> SessionCreationResult:
     """Create a new session from a normalised payload.
@@ -573,7 +572,7 @@ async def _create_session_from_payload(
         canonical_id = await manager.create_session(
             session_id, project_id, cwd, text,
             settings=effective, images=images, documents=documents,
-            ephemeral_admission=ephemeral_admission,
+            admission=admission,
             completion_token=completion_token, completion_cursor=0,
             **({"attachment_plan": attachment_plan} if attachment_plan is not None else {}),
         )

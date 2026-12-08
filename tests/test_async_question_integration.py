@@ -155,7 +155,7 @@ def harness(tmp_path, monkeypatch, settings):
     agent.apply_agent_settings = AsyncMock()
     manager = CodexAgentManager()
     manager._agents[session.id] = agent
-    monkeypatch.setattr(manager, "_check_ephemeral_readonly", lambda *_: None)
+    monkeypatch.setattr(manager, "_check_creation_claim", lambda *_: None)
     settings.TWICC_PASSWORD_HASH = "integration-password-hash"
     settings.TWICC_DEV_LOCAL_BYPASS = False
 

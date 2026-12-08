@@ -343,7 +343,7 @@ def commit_spy(monkeypatch):
 def _manager(events: list) -> ClaudeCodeAgentManager:
     manager = ClaudeCodeAgentManager()
     manager._lock = RecordingLock(events)
-    manager._check_ephemeral_readonly = lambda *args: None
+    manager._check_creation_claim = lambda *args: None
     manager._check_session_writable = AsyncMock(return_value=None)  # no DB here: availability is tested elsewhere
     return manager
 
@@ -589,14 +589,15 @@ def test_pending_settings_restart_keeps_the_legacy_parked_shape(monkeypatch):
     assert start.await_args.kwargs["images"] is None
 
 
-def test_ephemeral_readonly_refusal_happens_before_any_commit(commit_spy):
+def test_claim_refusal_happens_before_any_commit(commit_spy):
     events = commit_spy.events
     manager = _manager(events)
 
     def refuse(*args):
-        raise SendDeliveryError("read only", code="ephemeral_readonly")
+        raise SendDeliveryError("A session already owns this creation id.", code="agent_starting")
 
-    manager._check_ephemeral_readonly = refuse
-    with pytest.raises(SendDeliveryError):
+    manager._check_creation_claim = refuse
+    with pytest.raises(SendDeliveryError) as error:
         _send(manager, "x")
+    assert error.value.code == "agent_starting"
     assert events == []

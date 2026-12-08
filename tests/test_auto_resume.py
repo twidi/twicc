@@ -620,7 +620,7 @@ def test_a_content_send_cancels_and_a_settings_only_send_does_not(monkeypatch):
     def stop(*args, **kwargs):
         raise Stop
 
-    manager._check_ephemeral_readonly = stop
+    manager._check_creation_claim = stop
 
     for text, keep in (("hello", False), ("", False), ("hello", True)):
         with pytest.raises(Stop):

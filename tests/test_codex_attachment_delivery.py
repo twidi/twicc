@@ -531,16 +531,17 @@ def test_document_warning_only_on_legacy_documents(commit_spy, monkeypatch):
     assert "1 document attachment(s)" in warnings[0]
 
 
-def test_ephemeral_readonly_refusal_happens_before_any_commit(commit_spy):
+def test_claim_refusal_happens_before_any_commit(commit_spy):
     events = commit_spy.events
     manager = _manager(events)
 
     def refuse(*args):
-        raise SendDeliveryError("read only", code="ephemeral_readonly")
+        raise SendDeliveryError("A session already owns this creation id.", code="agent_starting")
 
-    manager._check_ephemeral_readonly = refuse
-    with pytest.raises(SendDeliveryError):
+    manager._check_creation_claim = refuse
+    with pytest.raises(SendDeliveryError) as error:
         _send(manager, "x")
+    assert error.value.code == "agent_starting"
     assert events == []
 
 

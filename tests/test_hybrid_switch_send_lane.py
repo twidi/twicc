@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from twicc import asgi
-from twicc.agent import ephemeral, send_lanes
+from twicc.agent import creation_claims, send_lanes
 from twicc.core.services import send_message as send_message_module
 from twicc.core.services.attachments import lifecycle, planner
 from twicc.core.services.attachments import target as plan_target
@@ -38,10 +38,10 @@ REF = AttachmentRef("draft-bucket", "6f1c1f0e-8a8e-4c55-9d1e-0b0c8f6c1a01")
 
 @pytest.fixture(autouse=True)
 def _clean_state():
-    ephemeral.clear()
+    creation_claims.clear()
     send_lanes._reset_for_tests()
     yield
-    ephemeral.clear()
+    creation_claims.clear()
     send_lanes._reset_for_tests()
     asgi._DETACHED_TASKS.clear()
 

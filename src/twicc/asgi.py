@@ -51,7 +51,7 @@ from twicc.core.services.attachments.types import AttachmentRef
 from twicc.core.services.projectless_folders import project_read_only_message
 from twicc.core.services.session_creation import create_session_from_payload
 from twicc.core.services.title_suggestion import requested_title_model, suggest_title
-from twicc.agent import ephemeral as ephemeral_runs
+from twicc.agent import creation_claims
 from twicc.agent.exceptions import AgentStartError, SendDeliveryError, SessionUnavailableError
 from twicc.core.session_availability import (
     SESSION_UNAVAILABLE,
@@ -1292,11 +1292,10 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
         """Reserve the creation claim before the first asynchronous lookup."""
         admission = None
         try:
-            ephemeral_runs.check_readonly(session_id)
-            if not ephemeral_runs.is_active_normal(session_id):
-                admission = ephemeral_runs.reserve(
+            creation_claims.check_claim(session_id)
+            if not creation_claims.is_active(session_id):
+                admission = creation_claims.reserve(
                     session_id, str(content.get("provider") or ""), str(content.get("project_id") or ""),
-                    ephemeral=False,
                 )
         except SendDeliveryError as exc:
             await self.send_json({
@@ -1304,14 +1303,14 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                 "session_id": session_id, "request_id": content.get("request_id"),
             })
             return
-        delivered = False
         try:
-            delivered = await self._handle_send_message_admitted(content, attachment_refs, ephemeral_admission=admission)
+            await self._handle_send_message_admitted(content, attachment_refs, admission=admission)
         finally:
-            await ephemeral_runs.finish(admission, failed=not delivered)
+            if admission is not None:
+                creation_claims.settle(admission)
 
     async def _handle_send_message_admitted(
-        self, content: dict, attachment_refs: tuple[AttachmentRef, ...], *, ephemeral_admission=None,
+        self, content: dict, attachment_refs: tuple[AttachmentRef, ...], *, admission=None,
     ) -> bool | None:
         """Handle send_message request from client.
 
@@ -1383,8 +1382,8 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                                              {"session_id": session_id}), code="session_not_found")
             return
         if exists:
-            if ephemeral_admission is not None:
-                ephemeral_runs.release(ephemeral_admission)
+            if admission is not None:
+                creation_claims.release(admission)
             existing_provider, project_id = session_row
             if switch_to_hybrid and release_project and project_id != release_project:
                 await send_error(ui_message_text("The session location changed.", "backend.sessionMove.changed"),
@@ -1628,7 +1627,7 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
 
                 result = await create_session_from_payload(
                     payload, allow_hybrid=True,
-                    ephemeral_admission=ephemeral_admission, validated_attachment_refs=attachment_refs,
+                    admission=admission, validated_attachment_refs=attachment_refs,
                 )
                 if not result.success:
                     # Translate the first error to the WS-specific error frame shape.

@@ -21,7 +21,7 @@ import pytest
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 
 from twicc import asgi
-from twicc.agent import AgentState, SendDeliveryError, ephemeral, send_lanes
+from twicc.agent import AgentState, SendDeliveryError, creation_claims, send_lanes
 from twicc.asgi import WSConsumer
 from twicc.core.services.attachments import lifecycle, planner
 from twicc.core.services.attachments.planner import AttachmentPlanError
@@ -69,10 +69,10 @@ def _content() -> AttachmentContent:
 
 @pytest.fixture(autouse=True)
 def _clean_state():
-    ephemeral.clear()
+    creation_claims.clear()
     send_lanes._reset_for_tests()
     yield
-    ephemeral.clear()
+    creation_claims.clear()
     send_lanes._reset_for_tests()
     asgi._DETACHED_TASKS.clear()
 
@@ -196,7 +196,6 @@ def test_inline_shape_error_answers_at_once_and_spawns_nothing():
         assert frame["code"] == "invalid_attachments"
         assert frame["request_id"] == REQUEST_ID
         assert frame["session_id"] == SESSION_ID
-        assert ephemeral.pending_snapshot() == []
 
     asyncio.run(scenario())
 
@@ -500,15 +499,15 @@ def test_the_session_hybrid_flag_reaches_the_plan_target(ws, monkeypatch):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_closed_socket_never_blocks_the_error_log_nor_the_admission_finish(ws, monkeypatch):
-    finished = []
-    original_finish = ephemeral.finish
+def test_closed_socket_never_blocks_the_error_log_nor_the_admission_settle(ws, monkeypatch):
+    settled = []
+    original_settle = creation_claims.settle
 
-    async def finish(admission, *, failed=False):
-        finished.append((admission, failed))
-        await original_finish(admission, failed=failed)
+    def settle(admission):
+        settled.append(admission)
+        return original_settle(admission)
 
-    monkeypatch.setattr(ephemeral, "finish", finish)
+    monkeypatch.setattr(creation_claims, "settle", settle)
 
     async def raising(frame, close=False):
         raise ConnectionResetError("gone")
@@ -518,7 +517,7 @@ def test_closed_socket_never_blocks_the_error_log_nor_the_admission_finish(ws, m
     with _logs("twicc.asgi") as records:
         asyncio.run(ws.send(ws.frame()))
     assert "disk full" in _text(records)
-    assert len(finished) == 1
+    assert len(settled) == 1
     assert ws.released == []
 
 
@@ -840,7 +839,7 @@ def parked(monkeypatch, released):
     monkeypatch.setattr(committer, "discard_prepared", lambda prepared: None)
     manager = ClaudeCodeAgentManager()
     manager._lock = Lock(events)
-    manager._check_ephemeral_readonly = lambda *args: None
+    manager._check_creation_claim = lambda *args: None
     manager._check_session_writable = AsyncMock(return_value=None)  # no DB here: availability is tested elsewhere
     return SimpleNamespace(manager=manager, events=events, released=released)
 

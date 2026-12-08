@@ -345,14 +345,14 @@ class CodexAgentManager(BaseAgentManager):
             completion_kwargs = {"completion_token": completion_token, "completion_cursor": completion_cursor,
                                  "_completion_admission": input_admission}
             if staged_agent is not None and staged_agent.state != AgentState.DEAD:
-                self._check_ephemeral_readonly(session_id)
+                self._check_creation_claim(session_id)
                 if completion_cursor is not None:
                     staged_agent._completion_source_floor = completion_cursor
                 staged_agent._completion_input_pending(completion_token, staged=True)
         if completion_admission is not None and parse_hardcoded_command(text) is not None:
             completion_kwargs["_completion_admission"] = completion_admission
         try:
-            self._check_ephemeral_readonly(session_id)
+            self._check_creation_claim(session_id)
             content = None
             if attachment_plan is not None and attachment_plan.entries:
                 self._refuse_attachments_with_command(text)
@@ -656,7 +656,7 @@ class CodexAgentManager(BaseAgentManager):
         command = parse_hardcoded_command(text)
 
         async with self._lock:
-            self._check_ephemeral_readonly(session_id)
+            self._check_creation_claim(session_id)
             if command is None and completion_cursor is None and completion_kwargs:
                 completion_cursor = await self._completion_admission_cursor(session_id)
                 completion_kwargs["completion_cursor"] = completion_cursor
@@ -958,7 +958,7 @@ class CodexAgentManager(BaseAgentManager):
         *,
         images: list[dict] | None = None,
         documents: list[dict] | None = None,
-        ephemeral_admission=None,
+        admission=None,
         attachment_plan: AttachmentPlan | None = None,
         completion_token: str | None = None,
         completion_cursor: int | None = None,
@@ -1001,20 +1001,20 @@ class CodexAgentManager(BaseAgentManager):
         if attachment_plan is None or not attachment_plan.entries:
             return await self._create_session_locked(
                 session_id, project_id, cwd, text, settings, command,
-                images=images, ephemeral_admission=ephemeral_admission,
+                images=images, admission=admission,
                 **completion_kwargs,
             )
 
         self._refuse_attachments_with_command(text)
-        # Refuse a read-only ephemeral target before preparing anything.
-        self._check_ephemeral_readonly(session_id, ephemeral_admission)
+        # Refuse a creation id that is already claimed before preparing anything.
+        self._check_creation_claim(session_id, admission)
         from twicc.core.services.attachments import committer
 
         prepared = await self._prepare_attachment_plan(attachment_plan, session_id=None)
         try:
             return await self._create_session_locked(
                 session_id, project_id, cwd, text, settings, command,
-                images=images, ephemeral_admission=ephemeral_admission,
+                images=images, admission=admission,
                 **completion_kwargs,
                 prepared_attachments=prepared,
             )
@@ -1031,7 +1031,7 @@ class CodexAgentManager(BaseAgentManager):
         command: HardcodedCommand | None,
         *,
         images: list[dict] | None,
-        ephemeral_admission,
+        admission,
         prepared_attachments: PreparedAttachments | None = None,
         completion_token: str | None = None,
         completion_cursor: int | None = None,
@@ -1042,7 +1042,7 @@ class CodexAgentManager(BaseAgentManager):
             completion_kwargs = {"completion_token": completion_token, "completion_cursor": completion_cursor}
         attachment_kwargs = {} if prepared_attachments is None else {"prepared_attachments": prepared_attachments}
         async with self._lock:
-            self._check_ephemeral_readonly(session_id, ephemeral_admission)
+            self._check_creation_claim(session_id, admission)
             # No "session already exists" guard: by construction the draft id
             # is fresh per attempt; even if the frontend reuses one, Codex
             # mints a new canonical id and the (now-orphan) draft-keyed entry
@@ -1055,12 +1055,12 @@ class CodexAgentManager(BaseAgentManager):
                 # resume flag differs (``False`` here: a brand-new thread).
                 return await self._start_agent(
                     session_id, project_id, cwd, "", resume=False,
-                    settings=settings, command=command, ephemeral_admission=ephemeral_admission,
+                    settings=settings, command=command, admission=admission,
                 )
             return await self._start_agent(
                 session_id, project_id, cwd, text, resume=False,
                 settings=settings, images=images,
-                ephemeral_admission=ephemeral_admission,
+                admission=admission,
                 **attachment_kwargs, **completion_kwargs,
             )
 

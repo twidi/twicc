@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from twicc import asgi
-from twicc.agent import ephemeral as ephemeral_runs
+from twicc.agent import creation_claims
 from twicc.asgi import WSConsumer
 from twicc.core.enums import Provider
 from twicc.core.models import Project, ProjectlessFolder
@@ -61,13 +61,13 @@ def provider_writes(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def clean_stashes():
-    ephemeral_runs.clear()
+    creation_claims.clear()
     yield
     for session_id in (SESSION_ID,):
         pop_pending_title(session_id)
         pop_pending_agent_settings(session_id)
         pop_pending_session_attributes(session_id)
-    ephemeral_runs.clear()
+    creation_claims.clear()
 
 
 @pytest.fixture
@@ -331,7 +331,7 @@ def record_reservations(monkeypatch):
     from twicc.core.services import session_creation
 
     claims, reserved = [], []
-    real_reserve = ephemeral_runs.reserve
+    real_reserve = creation_claims.reserve
     real_folder = session_creation.reserve_session_folder
 
     def reserve(*args, **kwargs):
@@ -342,7 +342,7 @@ def record_reservations(monkeypatch):
         reserved.append(True)
         return real_folder()
 
-    monkeypatch.setattr(ephemeral_runs, "reserve", reserve)
+    monkeypatch.setattr(creation_claims, "reserve", reserve)
     monkeypatch.setattr(session_creation, "reserve_session_folder", reserve_folder)
     return claims, reserved
 
@@ -361,7 +361,7 @@ def test_drop_create_with_ephemeral_is_refused_before_any_reservation(manager, m
     assert (error.field, error.code, error.message) == ("ephemeral", "ephemeral_removed", EPHEMERAL_REMOVED_MESSAGE)
     assert error.message.ui_message == {"key": "backend.sessions.ephemeral_removed", "params": {}}
     assert (claims, reserved) == ([], [])
-    assert ephemeral_runs._claims == {}
+    assert creation_claims._claims == {}
     assert root_children() == []
     assert not Session.objects.filter(pk=SESSION_ID).exists()
     assert_nothing_created(manager)
@@ -395,7 +395,7 @@ def test_ws_ephemeral_send_is_refused_before_any_reservation(monkeypatch):
     assert (claims, reserved) == ([], [])
     lookup.assert_not_awaited()
     service.assert_not_awaited()
-    assert ephemeral_runs._claims == {}
+    assert creation_claims._claims == {}
     assert get_pending_session_attributes(SESSION_ID) is None
     assert root_children() == []
 

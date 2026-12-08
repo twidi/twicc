@@ -20,7 +20,7 @@ import pytest
 from channels.testing import WebsocketCommunicator
 
 from twicc import asgi
-from twicc.agent import ephemeral as ephemeral_runs
+from twicc.agent import creation_claims
 from twicc.agent.base_agent import BaseAgent
 from twicc.agent.base_manager import BaseAgentManager
 from twicc.agent.exceptions import SendDeliveryError
@@ -34,14 +34,14 @@ from twicc.providers.helpers import AgentSettings
 
 @pytest.fixture(autouse=True)
 def clean_claims():
-    ephemeral_runs.clear()
+    creation_claims.clear()
     yield
-    ephemeral_runs.clear()
+    creation_claims.clear()
 
 
 def claim(session_id, provider="codex", project_id="p"):
     """Reserve a normal creation claim."""
-    return ephemeral_runs.reserve(session_id, provider, project_id, ephemeral=False)
+    return creation_claims.reserve(session_id, provider, project_id)
 
 
 def assert_refused(error):
@@ -84,74 +84,74 @@ def test_registry_claims_a_creation_id_until_it_settles():
         claim("draft", "claude_code")
     assert_refused(error)
     # The owner passes its own check; a send on the pending id is refused.
-    ephemeral_runs.check_readonly("draft", admission)
+    creation_claims.check_claim("draft", admission)
     with pytest.raises(SendDeliveryError) as error:
-        ephemeral_runs.check_readonly("draft")
+        creation_claims.check_claim("draft")
     assert_refused(error)
 
-    ephemeral_runs.bind(admission, "canonical")
+    creation_claims.bind(admission, "canonical")
     # The canonical id is claimed too: another pending creation cannot bind it.
     other = claim("other-draft")
     with pytest.raises(SendDeliveryError) as error:
-        ephemeral_runs.bind(other, "canonical")
+        creation_claims.bind(other, "canonical")
     assert_refused(error)
-    ephemeral_runs.release(other)
+    creation_claims.release(other)
 
     # Settled with no registered agent: both ids are free again.
-    assert ephemeral_runs.settle(admission)
-    assert ephemeral_runs._claims == {}
+    assert creation_claims.settle(admission)
+    assert creation_claims._claims == {}
     claim("draft")
     claim("canonical")
 
 
-def test_reserve_defaults_to_a_normal_claim():
-    admission = ephemeral_runs.reserve("x", "codex", "p")
+def test_settle_without_a_registered_agent_releases_the_claim():
+    admission = creation_claims.reserve("x", "codex", "p")
 
     # Settled with no registered agent: the claim is released, the id can be reserved again.
-    assert ephemeral_runs.settle(admission)
-    assert ephemeral_runs._claims == {}
-    ephemeral_runs.reserve("x", "codex", "p")
+    assert creation_claims.settle(admission)
+    assert creation_claims._claims == {}
+    creation_claims.reserve("x", "codex", "p")
 
 
 def test_release_of_a_provisional_collision_frees_both_ids():
     admission = claim("draft")
-    ephemeral_runs.bind(admission, "canonical")
+    creation_claims.bind(admission, "canonical")
 
-    ephemeral_runs.release(admission)
+    creation_claims.release(admission)
 
-    assert ephemeral_runs._claims == {}
+    assert creation_claims._claims == {}
     claim("draft")
     claim("canonical")
 
 
 def test_a_running_claim_blocks_creation_but_allows_followup_until_dead():
     admission = claim("normal", "claude_code")
-    ephemeral_runs.bind(admission, "canonical-normal")
-    ephemeral_runs.mark_registered("canonical-normal")
-    ephemeral_runs.settle(admission)
+    creation_claims.bind(admission, "canonical-normal")
+    creation_claims.mark_registered("canonical-normal")
+    creation_claims.settle(admission)
     for sid in ("normal", "canonical-normal"):
-        ephemeral_runs.check_readonly(sid)  # A send to the registered agent passes.
+        creation_claims.check_claim(sid)  # A send to the registered agent passes.
         with pytest.raises(SendDeliveryError) as error:
             claim(sid)
         assert_refused(error)
 
-    ephemeral_runs.agent_ended("canonical-normal")
+    creation_claims.agent_ended("canonical-normal")
 
-    assert ephemeral_runs._claims == {}
+    assert creation_claims._claims == {}
     claim("normal")
 
 
 def test_shutdown_clears_only_the_claims_of_its_provider():
     async def scenario():
         own = claim("shutdown", "claude_code")
-        ephemeral_runs.mark_registered("shutdown")
-        ephemeral_runs.settle(own)  # Registered: the claim outlives its admission.
+        creation_claims.mark_registered("shutdown")
+        creation_claims.settle(own)  # Registered: the claim outlives its admission.
         claim("other", "codex")
         manager = Manager()
 
         await manager.shutdown(timeout=1)
 
-        assert set(ephemeral_runs._claims) == {"other"}
+        assert set(creation_claims._claims) == {"other"}
 
     asyncio.run(scenario())
 
@@ -177,7 +177,7 @@ def test_a_start_failure_frees_the_claim(stage):
         with pytest.raises((SendDeliveryError, asyncio.CancelledError)):
             await manager._start_agent("draft", "p", "/tmp", "prompt", False, settings=AgentSettings())
         assert not manager._agents
-        assert ephemeral_runs._claims == {}
+        assert creation_claims._claims == {}
         # The draft can be sent again.
         claim("draft")
 
@@ -211,7 +211,7 @@ def test_a_pending_factory_claim_blocks_a_start_on_another_provider():
         other._create_agent.assert_not_called()
         release.set()
         await task
-        assert "shared-draft" not in ephemeral_runs._claims
+        assert "shared-draft" not in creation_claims._claims
 
     asyncio.run(scenario())
 
@@ -249,10 +249,10 @@ def test_a_codex_creation_with_a_command_forwards_its_admission(monkeypatch):
     monkeypatch.setattr(manager, "_start_agent", start)
 
     asyncio.run(manager.create_session(
-        "draft", "project", "/project", "/goal test", AgentSettings(), ephemeral_admission=admission,
+        "draft", "project", "/project", "/goal test", AgentSettings(), admission=admission,
     ))
 
-    assert start.await_args.kwargs["ephemeral_admission"] is admission
+    assert start.await_args.kwargs["admission"] is admission
 
 
 # --- the creation service ----------------------------------------------------------
@@ -260,7 +260,9 @@ def test_a_codex_creation_with_a_command_forwards_its_admission(monkeypatch):
 
 @pytest.mark.django_db(transaction=True)
 def test_a_refused_second_creation_leaves_the_first_stash_unchanged(tmp_path):
-    from twicc.pending_session_attributes import get_pending_session_attributes
+    from twicc.pending_agent_settings import pop_pending_agent_settings
+    from twicc.pending_session_attributes import get_pending_session_attributes, pop_pending_session_attributes
+    from twicc.pending_titles import pop_pending_title
 
     Project.objects.create(id="mixed", directory=str(tmp_path))
 
@@ -299,8 +301,10 @@ def test_a_refused_second_creation_leaves_the_first_stash_unchanged(tmp_path):
             second_manager.create_session.assert_not_called()
             release.set()
             assert (await first).success
-        assert "shared" not in ephemeral_runs._claims
-        ephemeral_runs.drain_buffers("shared")
+        assert "shared" not in creation_claims._claims
+        pop_pending_title("shared")
+        pop_pending_agent_settings("shared")
+        pop_pending_session_attributes("shared")
 
     asyncio.run(scenario())
 
@@ -322,7 +326,7 @@ def test_ws_reserves_before_lookup_and_settles_failed_validation():
         seen = []
 
         async def lookup(sid):
-            seen.append(sid in ephemeral_runs._claims)
+            seen.append(sid in creation_claims._claims)
 
         with (
             patch("twicc.asgi.get_session_provider_and_project_id", side_effect=lookup),
@@ -334,7 +338,7 @@ def test_ws_reserves_before_lookup_and_settles_failed_validation():
             )
         assert seen == [True]
         assert consumer.send_json.call_args.args[0]["type"] == "error"
-        assert ephemeral_runs._claims == {}
+        assert creation_claims._claims == {}
         claim("draft")
 
     asyncio.run(scenario())
@@ -352,7 +356,7 @@ def test_ws_send_to_an_existing_row_releases_its_claim():
 
         async def ensure_available(session_id):
             # The next step after the row lookup: the claim must already be gone here.
-            claimed_at_check.append(session_id in ephemeral_runs._claims)
+            claimed_at_check.append(session_id in creation_claims._claims)
             raise unavailable
 
         with (
@@ -364,7 +368,7 @@ def test_ws_send_to_an_existing_row_releases_its_claim():
             )
         assert claimed_at_check == [False]
         assert consumer.send_json.call_args.args[0]["code"] == unavailable.code
-        assert ephemeral_runs._claims == {}
+        assert creation_claims._claims == {}
 
     asyncio.run(scenario())
 
@@ -372,8 +376,8 @@ def test_ws_send_to_an_existing_row_releases_its_claim():
 def test_ws_followup_does_not_conflict_with_a_registered_claim():
     async def scenario():
         admission = claim("normal", "claude_code")
-        ephemeral_runs.mark_registered("normal")
-        ephemeral_runs.settle(admission)
+        creation_claims.mark_registered("normal")
+        creation_claims.settle(admission)
         consumer = WSConsumer()
         consumer.send_json = AsyncMock()
         consumer._handle_send_message_admitted = AsyncMock(return_value=True)
@@ -382,9 +386,9 @@ def test_ws_followup_does_not_conflict_with_a_registered_claim():
             {"session_id": "normal", "project_id": "p", "provider": "claude_code", "text": "followup"}
         )
         consumer._handle_send_message_admitted.assert_awaited_once()
-        assert consumer._handle_send_message_admitted.call_args.kwargs["ephemeral_admission"] is None
+        assert consumer._handle_send_message_admitted.call_args.kwargs["admission"] is None
         consumer.send_json.assert_not_called()
-        assert ephemeral_runs.is_active_normal("normal")
+        assert creation_claims.is_active("normal")
 
     asyncio.run(scenario())
 

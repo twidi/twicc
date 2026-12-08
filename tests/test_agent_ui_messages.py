@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 import orjson
 import pytest
 
-from twicc.agent import ephemeral
+from twicc.agent import creation_claims
 from twicc.agent.base_agent import BaseAgent
 from twicc.agent.base_manager import BaseAgentManager
 from twicc.agent.exceptions import SendDeliveryError, SessionUnavailableError
@@ -101,15 +101,15 @@ def test_send_delivery_error_inherits_string_metadata_and_explicit_metadata_wins
 
 
 def test_creation_claim_refusal_keeps_english_and_code():
-    admission = ephemeral.reserve("ui-test-normal", "codex", "p", ephemeral=False)
+    admission = creation_claims.reserve("ui-test-normal", "codex", "p")
     try:
         with pytest.raises(SendDeliveryError) as failure:
-            ephemeral.check_readonly("ui-test-normal", creation=True)
+            creation_claims.check_claim("ui-test-normal", creation=True)
         assert str(failure.value) == "A session already owns this creation id."
         assert failure.value.code == "agent_starting"
         assert failure.value.ui_message == ui_message("backend.agent.creationIdOwned")
     finally:
-        ephemeral.release(admission)
+        creation_claims.release(admission)
 
 
 def test_unresolved_delivery_receipt_preserves_code_and_provides_metadata():

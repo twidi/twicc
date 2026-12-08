@@ -621,7 +621,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             completion_token = completion_token or str(uuid4())
             completion_kwargs = {"completion_token": completion_token, "completion_cursor": completion_cursor}
             if staged_agent is not None and staged_agent.state != AgentState.DEAD:
-                self._check_ephemeral_readonly(session_id)
+                self._check_creation_claim(session_id)
                 if completion_cursor is not None:
                     staged_agent._completion_source_floor = completion_cursor
                 staged_agent._completion_input_pending(completion_token, staged=True)
@@ -629,8 +629,8 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         content = saved_content
         parked_attachments: dict = {}
         if attachment_plan is not None and attachment_plan.entries:
-            # Refuse a read-only ephemeral target before promoting anything.
-            self._check_ephemeral_readonly(session_id)
+            # Refuse a target with a pending creation claim before promoting anything.
+            self._check_creation_claim(session_id)
             try:
                 content = await self._commit_attachment_plan(attachment_plan, session_id=session_id, text=text)
             except BaseException:
@@ -654,7 +654,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             async with self._send_lock(session_id, self._lock):
                 if content is None:
                     session_move_gate.before_provider_admission(session_id)
-                self._check_ephemeral_readonly(session_id)
+                self._check_creation_claim(session_id)
                 if is_command and completion_admission is not None:
                     completion_admission["cursor"] = await self._completion_admission_cursor(session_id)
                 if has_input and completion_cursor is None and completion_kwargs:
@@ -864,7 +864,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         *,
         images: list[dict] | None = None,
         documents: list[dict] | None = None,
-        ephemeral_admission=None,
+        admission=None,
         attachment_plan: AttachmentPlan | None = None,
         completion_token: str | None = None,
         completion_cursor: int | None = None,
@@ -893,13 +893,13 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         if completion_cursor is not None:
             content_kwargs["completion_cursor"] = completion_cursor
         if attachment_plan is not None and attachment_plan.entries:
-            self._check_ephemeral_readonly(session_id, ephemeral_admission)
+            self._check_creation_claim(session_id, admission)
             content_kwargs["content"] = await self._commit_attachment_plan(
                 attachment_plan, session_id=session_id, text=text,
             )
 
         async with self._lock:
-            self._check_ephemeral_readonly(session_id, ephemeral_admission)
+            self._check_creation_claim(session_id, admission)
             if session_id in self._agents:
                 agent = self._agents[session_id]
                 if agent.state != AgentState.DEAD:
@@ -921,7 +921,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                 session_id, project_id, cwd, text, resume=False,
                 settings=settings,
                 images=images, documents=documents,
-                ephemeral_admission=ephemeral_admission,
+                admission=admission,
                 **content_kwargs,
             )
 

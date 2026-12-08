@@ -412,7 +412,7 @@ def test_a_send_to_an_untrusted_hybrid_applies_the_clamped_mode(trust, shells):
 
     manager = ClaudeCodeAgentManager()
     manager._lock = RecordingLock(events)
-    manager._check_ephemeral_readonly = lambda *args: None
+    manager._check_creation_claim = lambda *args: None
     manager._check_session_writable = AsyncMock(return_value=("project-id", "/project"))
     running = AgentSettings(permission_mode="default", selected_model="sonnet")
     agent = manager._agents["session-id"] = Hybrid(events, settings=running)

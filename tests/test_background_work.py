@@ -918,7 +918,7 @@ class TestDeferredSettings:
         manager, agent = self._setup(shells=1)
         agent.apply_live_settings = AsyncMock()
         agent.send = AsyncMock(return_value=True)
-        monkeypatch.setattr(manager, "_check_ephemeral_readonly", lambda session_id: None)
+        monkeypatch.setattr(manager, "_check_creation_claim", lambda session_id: None)
         requested = AgentSettings.from_session(Session.objects.get(id="claude-1"))
 
         delivered = asyncio.run(manager.send_to_session(

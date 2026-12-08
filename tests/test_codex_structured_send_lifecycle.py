@@ -93,7 +93,7 @@ def harness(monkeypatch):
     project = Project.objects.create(id="lifecycle-project", directory="/tmp")
     session = Session.objects.create(id=SID, project=project, provider=Provider.CODEX, file_path="lifecycle.jsonl")
     manager = CodexAgentManager()
-    monkeypatch.setattr(manager, "_check_ephemeral_readonly", lambda *_: None)
+    monkeypatch.setattr(manager, "_check_creation_claim", lambda *_: None)
     monkeypatch.setattr(manager_module, "admission_instant", lambda: FIXED_AT)
     harness = SimpleNamespace(session=session, manager=manager, runtime=None)
 
@@ -398,7 +398,7 @@ def test_send_failing_before_its_input_reaches_the_agent_is_rejected(harness, mo
         if harness.manager._lock.locked():
             raise OSError("disk unavailable")
 
-    monkeypatch.setattr(harness.manager, "_check_ephemeral_readonly", fail)
+    monkeypatch.setattr(harness.manager, "_check_creation_claim", fail)
     assert SID not in harness.manager._agents
 
     with pytest.raises(OSError, match="disk unavailable"):

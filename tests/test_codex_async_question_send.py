@@ -78,7 +78,7 @@ def harness(monkeypatch):
     )
     manager = CodexAgentManager()
     manager._agents[session.id] = agent
-    monkeypatch.setattr(manager, "_check_ephemeral_readonly", lambda *_: None)
+    monkeypatch.setattr(manager, "_check_creation_claim", lambda *_: None)
 
     async def send(text="", payload=None, origin="human", request_id="send-1", images=None):
         async with writer_scope():

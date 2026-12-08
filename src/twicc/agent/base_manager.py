@@ -32,7 +32,7 @@ from .base_agent import BaseAgent
 from .exceptions import AgentStartError, SendDeliveryError
 from .completion_types import CompletionCandidate, CompletionInput, CompletionSnapshot, NativeMessageRef, VerifiedMessageRef
 from .semantic_types import EndingContext, EndingResolution, Classification
-from . import ephemeral as ephemeral_runs
+from . import creation_claims
 from .shell_notice import (
     SHELL_NOTICE_DELAY_SECONDS,
     SHELL_NOTICE_REMINDER_DELAY_SECONDS,
@@ -156,11 +156,8 @@ class BaseAgentManager:
     # Public API — generic for every provider
     # ------------------------------------------------------------------
 
-    def is_ephemeral_id(self, session_id: str) -> bool:
-        return ephemeral_runs.is_known(session_id)
-
-    def _check_ephemeral_readonly(self, session_id: str, ephemeral_admission=None) -> None:
-        ephemeral_runs.check_readonly(session_id, ephemeral_admission)
+    def _check_creation_claim(self, session_id: str, admission=None) -> None:
+        creation_claims.check_claim(session_id, admission)
 
     async def _check_session_writable(self, session_id: str) -> tuple[str, str | None] | None:
         """Refuse unavailable history and return the stored launch project of an existing row."""
@@ -555,7 +552,7 @@ class BaseAgentManager:
                     self._agents.clear()
                     logger.info("All agents shut down")
 
-            ephemeral_runs.clear(self.provider.value)
+            creation_claims.clear(self.provider.value)
 
             # Clear the stop event last so a future `_ensure_timeout_monitor_running`
             # creates a fresh one tied to the new lifecycle.
@@ -617,12 +614,12 @@ class BaseAgentManager:
 
     async def _start_agent(
         self, session_id: str, project_id: str, cwd: str, text: str, resume: bool,
-        *, settings: AgentSettings, ephemeral_admission=None,
+        *, settings: AgentSettings, admission=None,
         report_start_failure: bool = True, use_cron_cwd: bool = False,
         **start_kwargs: Any,
     ) -> str:
         """Launch an agent. ``report_start_failure=False`` means that no caller waits for the launch."""
-        self._check_ephemeral_readonly(session_id, ephemeral_admission)
+        self._check_creation_claim(session_id, admission)
         if resume:
             # Last guard of every resume (sends, parked restarts, commands): the
             # entry points refuse first; this catches the internal restarts.
@@ -631,22 +628,20 @@ class BaseAgentManager:
                 project_id, directory = location
                 if not use_cron_cwd:
                     cwd = directory or ""
-        if not resume and ephemeral_admission is None:
-            ephemeral_admission = ephemeral_runs.reserve(session_id, self.provider.value, project_id)
-        succeeded = False
+        if not resume and admission is None:
+            admission = creation_claims.reserve(session_id, self.provider.value, project_id)
         try:
             if is_projectless(project_id) and (folder := session_folder_of(cwd)) is not None:
                 await self._prepare_session_folder(folder)
             await self._check_launch_directory(session_id, cwd)
-            canonical_id = await self._start_agent_with_admission(
+            return await self._start_agent_with_admission(
                 session_id, project_id, cwd, text, resume, settings=settings,
-                ephemeral_admission=ephemeral_admission,
+                admission=admission,
                 report_start_failure=report_start_failure, **start_kwargs,
             )
-            succeeded = True
-            return canonical_id
         finally:
-            await ephemeral_runs.finish(ephemeral_admission, failed=not succeeded)
+            if admission is not None:
+                creation_claims.settle(admission)
 
     async def _prepare_session_folder(self, folder: str) -> None:
         """Create a missing projectless session folder and project its trust for this provider.
@@ -711,7 +706,7 @@ class BaseAgentManager:
         resume: bool,
         *,
         settings: AgentSettings,
-        ephemeral_admission=None,
+        admission=None,
         prepared_attachments: PreparedAttachments | None = None,
         report_start_failure: bool = True,
         **start_kwargs: Any,
@@ -781,8 +776,8 @@ class BaseAgentManager:
             # started agent — see the docstring of ``_create_agent``).
             try:
                 agent.report_start_failure = report_start_failure
-                if ephemeral_admission is not None:
-                    ephemeral_runs.bind(ephemeral_admission, agent.session_id)
+                if admission is not None:
+                    creation_claims.bind(admission, agent.session_id)
                 # Brand-new sessions: tell the frontend which canonical id is bound
                 # to its local draft, so it can reconcile (redirect or discard).
                 # On resume the frontend already knows the canonical id — skip it.
@@ -854,7 +849,7 @@ class BaseAgentManager:
                         request_lane_close()
                 if self._agents.get(agent.session_id) is agent:
                     self._agents.pop(agent.session_id, None)
-                    ephemeral_runs.agent_ended(agent.session_id)
+                    creation_claims.agent_ended(agent.session_id)
                 if failure is not None:
                     raise failure from exc
                 raise
@@ -946,13 +941,13 @@ class BaseAgentManager:
             self._bind_completion_callbacks(agent)
             self._final_title_checks.pop(session_id, None)
             agent._background_work_callback = self._persist_background_work
-            ephemeral_runs.mark_registered(session_id)
+            creation_claims.mark_registered(session_id)
             try:
                 await run_under_db_write_lock(_persist_run_and_start_timestamps, content_activity=True)
             except BaseException:
                 if self._agents.get(session_id) is agent:
                     self._agents.pop(session_id, None)
-                    ephemeral_runs.agent_ended(session_id)
+                    creation_claims.agent_ended(session_id)
                 raise
         await self._broadcast_session_updated(session_id)
 
@@ -2312,7 +2307,7 @@ class BaseAgentManager:
             )
             del self._agents[agent.session_id]
             self._forget_session_row_waits(agent.session_id)
-            ephemeral_runs.agent_ended(agent.session_id)
+            creation_claims.agent_ended(agent.session_id)
 
     async def _broadcast_session_updated(self, session_id: str) -> None:
         """Push a ``session_updated`` message via WebSocket.

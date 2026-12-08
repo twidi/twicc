@@ -179,7 +179,7 @@ def harness(monkeypatch):
     )
     manager = CodexAgentManager()
     manager._agents[session.id] = agent
-    monkeypatch.setattr(manager, "_check_ephemeral_readonly", lambda *_: None)
+    monkeypatch.setattr(manager, "_check_creation_claim", lambda *_: None)
     commits: list[str] = []
 
     async def commit(plan, *, session_id, text):

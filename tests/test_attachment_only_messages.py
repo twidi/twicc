@@ -175,7 +175,7 @@ def test_claude_manager_starts_a_resume_for_a_file_only_composer_message(
     from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
 
     manager = ClaudeCodeAgentManager()
-    monkeypatch.setattr(manager, "_check_ephemeral_readonly", lambda *args: None)
+    monkeypatch.setattr(manager, "_check_creation_claim", lambda *args: None)
     content = _file_only_content()
     monkeypatch.setattr(manager, "_commit_attachment_plan", AsyncMock(return_value=content))
     start = AsyncMock()

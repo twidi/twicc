@@ -14,7 +14,7 @@ from channels.layers import get_channel_layer
 from channels.testing import WebsocketCommunicator
 
 from twicc import asgi
-from twicc.agent import ephemeral, send_lanes
+from twicc.agent import creation_claims, send_lanes
 from twicc.asgi import WSConsumer
 
 FRAME_TIMEOUT = 5
@@ -31,12 +31,12 @@ async def _drain_detached() -> None:
 
 
 def _run(coro):
-    ephemeral.clear()
+    creation_claims.clear()
     send_lanes._reset_for_tests()
     try:
         asyncio.run(coro)
     finally:
-        ephemeral.clear()
+        creation_claims.clear()
         send_lanes._reset_for_tests()
 
 
@@ -67,21 +67,21 @@ class FakePlanner:
         for gate in self.gates.values():
             gate.set()
 
-    async def __call__(self, content: dict, attachment_refs, *, ephemeral_admission=None) -> bool:
+    async def __call__(self, content: dict, attachment_refs, *, admission=None) -> bool:
         name = content["text"]
         self.started[name].set()
         if self.on_admitted is not None:
-            self.on_admitted(content, ephemeral_admission)
+            self.on_admitted(content, admission)
         await self.gates[name].wait()
-        if ephemeral_admission is not None:
-            for sid in (content["session_id"], *ephemeral_admission_bound_ids(ephemeral_admission)):
-                ephemeral.mark_registered(sid)
+        if admission is not None:
+            for sid in (content["session_id"], *admission_bound_ids(admission)):
+                creation_claims.mark_registered(sid)
         self.delivered_order.append(name)
         return True
 
 
-def ephemeral_admission_bound_ids(admission) -> list[str]:
-    return [sid for sid, value in ephemeral._claims.items() if value is admission]
+def admission_bound_ids(admission) -> list[str]:
+    return [sid for sid, value in creation_claims._claims.items() if value is admission]
 
 
 def _consumer(planner: FakePlanner) -> WSConsumer:
@@ -183,9 +183,9 @@ def test_three_rapid_sends_to_resumed_session_while_first_plan_waits():
     async def scenario():
         planner = FakePlanner("first", "second", "third")
         consumer = _consumer(planner)
-        ephemeral_admission = ephemeral.reserve("resumed", "codex", "p", ephemeral=False)
-        ephemeral.mark_registered("resumed")
-        ephemeral.settle(ephemeral_admission)
+        admission = creation_claims.reserve("resumed", "codex", "p")
+        creation_claims.mark_registered("resumed")
+        creation_claims.settle(admission)
         unrelated_frame_handled = asyncio.Event()
 
         with patch("twicc.presence.touch", side_effect=lambda *_: unrelated_frame_handled.set()):
@@ -319,7 +319,7 @@ def test_codex_bind_aliases_the_canonical_lane_for_sends_and_barriers():
         def bind_on_creation(content, admission):
             if content["text"] == "create":
                 # What ``_start_agent_with_admission`` does once Codex mints its id.
-                ephemeral.bind(admission, "canonical")
+                creation_claims.bind(admission, "canonical")
                 canonical_bound.set()
 
         planner.on_admitted = bind_on_creation
@@ -362,7 +362,7 @@ def test_registry_clears_after_a_failed_send():
         await _frame(consumer, _send("sess", "first"))
         await _drain_detached()
         assert send_lanes._live_keys() == set()
-        assert ephemeral.pending_snapshot() == []
+        assert not creation_claims._claims
 
     _run(scenario())
 
@@ -377,8 +377,7 @@ def test_cancelled_send_releases_lane_and_admission():
         task.cancel()
         await _drain_detached()
         assert send_lanes._live_keys() == set()
-        assert ephemeral.pending_snapshot() == []
-        assert not ephemeral._claims
+        assert not creation_claims._claims
 
     _run(scenario())
 
@@ -397,8 +396,8 @@ def test_transport_keeps_dispatching_and_disconnect_never_cancels_an_admitted_se
     async def scenario():
         planner = FakePlanner("first")
 
-        async def admitted(self, content, attachment_refs, *, ephemeral_admission=None):
-            return await planner(content, attachment_refs, ephemeral_admission=ephemeral_admission)
+        async def admitted(self, content, attachment_refs, *, admission=None):
+            return await planner(content, attachment_refs, admission=admission)
 
         unrelated_frame_handled = asyncio.Event()
         outgoing_broadcast_sent = asyncio.Event()
