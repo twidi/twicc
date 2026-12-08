@@ -84,7 +84,9 @@ def test_other_causes_carry_a_bounded_diagnostic(tmp_path):
 
 
 def test_a_known_error_stays_inside_the_did_not_start_message(tmp_path):
-    error = RuntimeError(ui_message_text("Hybrid off", "backend.claude.hybrid_disabled"))
+    error = RuntimeError(ui_message_text(
+        "The hybrid Claude CLI mode was removed: this session can't be resumed.", "backend.claude.hybrid_disabled",
+    ))
     failure = classify_start_failure(error, directory=str(tmp_path), provider=Provider.CODEX)
     assert failure.reason == "start_failed"
     assert failure.ui_message == ui_message("backend.agent.startFailed.start_failed", {

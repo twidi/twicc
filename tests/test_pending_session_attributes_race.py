@@ -61,7 +61,6 @@ def _set_new_pending() -> None:
         spawn_root_id=PARENT,
         annotations={"task": "worker"},
         system_prompt_addendum="the addendum",
-        hybrid=True,
     )
 
 
@@ -155,24 +154,10 @@ def _work_dirs_spawn_root():
     return read_spawn_root_id(NEW, None)
 
 
-def _hybrid_flag():
-    from twicc.providers.claude_code.agent.manager import read_hybrid_flag
-
-    return read_hybrid_flag(NEW)
-
-
 def _addendum():
     from twicc.pending_session_attributes import read_system_prompt_addendum
 
     return read_system_prompt_addendum(NEW)
-
-
-def _hybrid_agent_addendum():
-    from types import SimpleNamespace
-
-    from twicc.providers.claude_code.agent.hybrid.agent import HybridClaudeAgent
-
-    return HybridClaudeAgent._read_system_prompt_addendum(SimpleNamespace(session_id=NEW))
 
 
 def _hidden_ids():
@@ -194,8 +179,6 @@ READERS = [
     ("spawn-ancestors", _spawn_ancestors, (PARENT,), (PARENT,)),
     ("work-dirs-spawn-root", _work_dirs_spawn_root, PARENT, PARENT),
     ("system-prompt-addendum", _addendum, "the addendum", "the addendum"),
-    ("hybrid-agent-addendum", _hybrid_agent_addendum, "the addendum", "the addendum"),
-    ("hybrid-flag", _hybrid_flag, True, True),
     ("context-baseline", _baseline_attributes, (True, {"task": "worker"}), (True, {"task": "worker"})),
 ]
 

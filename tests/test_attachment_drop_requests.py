@@ -457,7 +457,6 @@ def test_the_ws_creation_never_releases_its_refs(drop):
     result = _run(session_creation.create_session_from_payload(
         {"session_id": SESSION_ID, "project_id": PROJECT_ID, "provider": "claude_code", "text": "hello",
          "attachments": WIRE_REFS},
-        allow_hybrid=True,
     ))
     assert result.success is False
     assert drop.released == []
@@ -468,7 +467,6 @@ def test_the_ws_creation_still_passes_legacy_blocks(drop):
     result = _run(session_creation.create_session_from_payload(
         {"session_id": SESSION_ID, "project_id": PROJECT_ID, "provider": "claude_code", "text": "hello",
          "images": [image]},
-        allow_hybrid=True,
     ))
     assert result.success, result.errors
     assert drop.manager.calls[0].kwargs["images"] == [image]

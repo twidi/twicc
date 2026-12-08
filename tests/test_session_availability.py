@@ -269,20 +269,6 @@ def test_the_websocket_send_refuses_before_any_side_effect(sessions, consumer, d
     assert Session.objects.get(id="blocked").selected_model is None  # settings not persisted
 
 
-def test_the_hybrid_switch_is_refused(sessions, consumer, settings):
-    settings.CLAUDE_HYBRID_ENABLED = True
-
-    async def go():
-        await consumer._handle_set_session_hybrid({"session_id": "blocked"})
-        await _drain()
-
-    asyncio.run(go())
-
-    [frame] = _frames(consumer)
-    assert frame["code"] == SESSION_UNAVAILABLE
-    assert Session.objects.get(id="blocked").hybrid is False
-
-
 def test_no_title_is_suggested_from_the_content(sessions, consumer, monkeypatch):
     suggest = AsyncMock()
     monkeypatch.setattr("twicc.asgi.suggest_title", suggest)

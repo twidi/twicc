@@ -95,7 +95,7 @@ def test_deliberate_stop_drops_the_row(process_run, reason):
     assert helpers.should_keep_dead_process_run(process_run, agent=_agent(reason)) is False
 
 
-@pytest.mark.parametrize("reason", ["shutdown", "apply-settings", "switch-hybrid", "error", None])
+@pytest.mark.parametrize("reason", ["shutdown", "apply-settings", "error", None])
 def test_unsolicited_death_keeps_the_row(process_run, reason):
     """Deaths nobody asked for keep their crons for the restart paths."""
     helpers = ClaudeCodeHelpers()

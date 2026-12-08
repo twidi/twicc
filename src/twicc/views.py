@@ -4585,7 +4585,6 @@ async def bootstrap(request):
         "uvx_mode": settings.UVX_MODE,
         "twicc_launch_prefix": settings.TWICC_LAUNCH_PREFIX,
         "update_instructions": prepare_update_instructions_for_client(settings.UPDATE_INSTRUCTIONS),
-        "claudeHybridEnabled": settings.CLAUDE_HYBRID_ENABLED,
         "workspaces": workspaces_data.get("workspaces", []),
         "terminal_config": terminal_config,
         "message_snippets": message_snippets,

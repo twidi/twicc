@@ -386,49 +386,45 @@ def test_a_symlinked_directory_matches_changes_under_its_link_or_its_target(tmp_
     run(scenario())
 
 
-def test_startup_declares_the_directory_of_every_permanent_watcher(settings, monkeypatch):
+def test_startup_declares_the_directory_of_every_permanent_watcher(monkeypatch):
     """A watcher whose directory string differs from the declared one silently gets its own awatch."""
     from twicc.artifacts_watcher import ArtifactsWatcher
     from twicc.cli.run import _shared_watch_directories
     from twicc.core.enums import Provider
     from twicc.drop_requests_watcher import DropRequestsWatcher
     from twicc.providers import state
-    from twicc.providers.claude_code.agent.hybrid.hooks_watcher import HybridHooksWatcher
     from twicc.providers.claude_code.plans_watcher import ClaudeCodePlansWatcher
     from twicc.providers.claude_code.sessions_watcher import ClaudeCodeSessionsWatcher
     from twicc.providers.codex.sessions_watcher import CodexSessionsWatcher
 
-    settings.CLAUDE_HYBRID_ENABLED = True
     monkeypatch.setattr(state, 'get_enabled_providers', lambda: {Provider.CLAUDE_CODE, Provider.CODEX})
     declared = {str(directory) for directory in _shared_watch_directories()}
     watched = {
         str(ArtifactsWatcher().directory), str(DropRequestsWatcher().directory),
-        str(HybridHooksWatcher().directory), str(ClaudeCodePlansWatcher().directory),
+        str(ClaudeCodePlansWatcher().directory),
         str(ClaudeCodeSessionsWatcher().projects_dir), str(CodexSessionsWatcher().projects_dir),
     }
     assert declared == watched
 
 
-def test_startup_declares_only_the_enabled_providers_and_features(settings, monkeypatch):
+def test_startup_declares_only_the_enabled_providers_and_features(monkeypatch):
     from twicc.cli.run import _shared_watch_directories
     from twicc.core.enums import Provider
     from twicc.paths import get_artifacts_dir, get_drop_requests_dir
     from twicc.provider_homes import codex_sessions_dir
     from twicc.providers import state
 
-    settings.CLAUDE_HYBRID_ENABLED = False
     monkeypatch.setattr(state, 'get_enabled_providers', lambda: {Provider.CODEX})
     declared = {str(directory) for directory in _shared_watch_directories()}
     assert declared == {str(get_artifacts_dir()), str(get_drop_requests_dir()), str(codex_sessions_dir())}
 
 
-def test_startup_creates_the_directories_their_watchers_create_on_a_first_run(tmp_path, settings, monkeypatch):
+def test_startup_creates_the_directories_their_watchers_create_on_a_first_run(tmp_path, monkeypatch):
     """Otherwise a first run leaves them out of the shared watch (their watchers create them later)."""
     from twicc.cli.run import _shared_watch_directories
     from twicc.core.enums import Provider
     from twicc.providers import state
 
-    settings.CLAUDE_HYBRID_ENABLED = False
     monkeypatch.setattr(state, 'get_enabled_providers', lambda: {Provider.CLAUDE_CODE})
     owned = {'get_artifacts_dir': tmp_path / 'data' / 'artifacts', 'get_drop_requests_dir': tmp_path / 'data' / 'drop'}
     for name, path in owned.items():
@@ -442,13 +438,12 @@ def test_startup_creates_the_directories_their_watchers_create_on_a_first_run(tm
     assert not (tmp_path / 'claude' / 'projects').exists()  # the provider's own directory: never created
 
 
-def test_a_directory_that_cannot_be_created_never_stops_the_startup(tmp_path, settings, monkeypatch):
+def test_a_directory_that_cannot_be_created_never_stops_the_startup(tmp_path, monkeypatch):
     """Before, only its own watcher failed (the Plan tab); the backend must still start."""
     from twicc.cli.run import _shared_watch_directories
     from twicc.core.enums import Provider
     from twicc.providers import state
 
-    settings.CLAUDE_HYBRID_ENABLED = False
     monkeypatch.setattr(state, 'get_enabled_providers', lambda: {Provider.CLAUDE_CODE})
     home = tmp_path / 'claude'
     home.mkdir()
@@ -462,17 +457,16 @@ def test_a_directory_that_cannot_be_created_never_stops_the_startup(tmp_path, se
     assert home / 'plans' in declared and not (home / 'plans').exists()
 
 
-def test_startup_declares_the_small_directories_before_the_trees(settings, monkeypatch):
+def test_startup_declares_the_small_directories_before_the_trees(monkeypatch):
     from twicc.cli.run import _shared_watch_directories
     from twicc.core.enums import Provider
-    from twicc.paths import get_artifacts_dir, get_drop_requests_dir, get_hybrid_hooks_dir
+    from twicc.paths import get_artifacts_dir, get_drop_requests_dir
     from twicc.provider_homes import claude_plans_dir, claude_projects_dir, codex_sessions_dir
     from twicc.providers import state
 
-    settings.CLAUDE_HYBRID_ENABLED = True
     monkeypatch.setattr(state, 'get_enabled_providers', lambda: {Provider.CLAUDE_CODE, Provider.CODEX})
     assert [str(path) for path in _shared_watch_directories()] == [str(path) for path in (
-        get_drop_requests_dir(), get_hybrid_hooks_dir(), claude_plans_dir(),
+        get_drop_requests_dir(), claude_plans_dir(),
         claude_projects_dir(), codex_sessions_dir(), get_artifacts_dir(),
     )]
 

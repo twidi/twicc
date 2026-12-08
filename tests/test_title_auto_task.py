@@ -501,20 +501,18 @@ def test_same_session_waits_for_codex_corrective_push(runner, env, session, monk
     assert env.pushes == [(session.id, env.output), (session.id, "User choice")]
 
 
-@pytest.mark.parametrize("startup_phase", ["normal", "provider-failure", "adoption-cancel", "export-failure"])
+@pytest.mark.parametrize("startup_phase", ["normal", "provider-failure", "export-failure"])
 def test_server_owns_title_runner_before_provider_start_and_until_teardown(
-    runner, monkeypatch, settings, startup_phase,
+    runner, monkeypatch, startup_phase,
 ):
     """Execute run_server, while replacing socket, filesystem, and provider work."""
     run = import_cli_run()
-    settings.CLAUDE_HYBRID_ENABLED = startup_phase == "adoption-cancel"
     # The real shared watch stops at its next step: the teardown waits one.
     monkeypatch.setattr("twicc.shared_file_watch.WATCH_STEP_MS", 5)
     effects = []
 
     async def scenario():
         entered = asyncio.Event()
-        adopting = asyncio.Event()
         before = asyncio.all_tasks()
 
         async def noop(*args, **kwargs):
@@ -550,11 +548,6 @@ def test_server_owns_title_runner_before_provider_start_and_until_teardown(
             await wait(entered)
             if startup_phase == "provider-failure":
                 raise RuntimeError("provider startup failed")
-
-        async def adopt():
-            assert entered.is_set()
-            adopting.set()
-            await asyncio.Event().wait()
 
         async def providers_stop():
             assert effects[-1] == "check-cancel"
@@ -604,8 +597,6 @@ def test_server_owns_title_runner_before_provider_start_and_until_teardown(
             monkeypatch.setattr(name, noop)
         monkeypatch.setattr("twicc.providers.state.apply_auto_enable_providers_bootstrap", lambda: None)
         monkeypatch.setattr("twicc.core.services.question_live_set.load_live_set", lambda: None)
-        monkeypatch.setattr("twicc.agent.registry.get_agent_manager_registry", lambda: SimpleNamespace(
-            get=lambda provider: SimpleNamespace(adopt_running_hybrid_sessions=adopt)))
         monkeypatch.setattr("twicc.drop_requests_watcher.get_drop_requests_watcher", lambda: SimpleNamespace(start=noop))
         monkeypatch.setattr("twicc.artifacts_watcher.get_artifacts_watcher", lambda: SimpleNamespace(start=noop))
         async def exports_start():
@@ -625,12 +616,6 @@ def test_server_owns_title_runner_before_provider_start_and_until_teardown(
         elif startup_phase == "provider-failure":
             with pytest.raises(RuntimeError, match="provider startup failed"):
                 await asyncio.wait_for(run.run_server(0), timeout=5)
-        elif startup_phase == "adoption-cancel":
-            server_task = asyncio.create_task(run.run_server(0))
-            await wait(adopting)
-            server_task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(server_task, timeout=5)
         else:
             await asyncio.wait_for(run.run_server(0), timeout=5)
         assert cleanup_started.is_set()

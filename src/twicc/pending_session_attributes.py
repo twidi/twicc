@@ -50,9 +50,6 @@ class PendingSessionAttributes(NamedTuple):
     # carried through to the row by the watcher. See the comment on
     # ``Session.system_prompt_addendum`` in :mod:`twicc.core.models`.
     system_prompt_addendum: str | None
-    # Hybrid CLI mode flag. Only ever True when set through the trusted
-    # human path (web UI); see ``Session.hybrid`` in :mod:`twicc.core.models`.
-    hybrid: bool
     # Dockable-layout intention frozen onto ``Session.layout`` at creation
     # (resolved global/project default, or the web UI draft's seeded layout).
     # ``{}`` = single pane; falls through to the model default.
@@ -81,7 +78,6 @@ def set_pending_session_attributes(
     spawn_root_id: str | None = None,
     annotations: dict | None = None,
     system_prompt_addendum: str | None = None,
-    hybrid: bool = False,
     layout: dict | None = None,
     origin: RequestOrigin | None = None,
     tree_detached: bool = False,
@@ -95,7 +91,6 @@ def set_pending_session_attributes(
         spawn_root_id=spawn_root_id,
         annotations=annotations or {},
         system_prompt_addendum=system_prompt_addendum,
-        hybrid=hybrid,
         layout=layout or {},
         origin=origin,
         tree_detached=tree_detached,
@@ -103,11 +98,11 @@ def set_pending_session_attributes(
     )
     logger.debug(
         "Set pending session attributes for %s: hidden=%s mute_on_user_turn=%s spawned_by_id=%s "
-        "spawn_root_id=%s annotations_keys=%s addendum_len=%s hybrid=%s tree_detached=%s",
+        "spawn_root_id=%s annotations_keys=%s addendum_len=%s tree_detached=%s",
         session_id, hidden, mute_on_user_turn, spawned_by_id, spawn_root_id,
         sorted((annotations or {}).keys()),
         len(system_prompt_addendum) if system_prompt_addendum else 0,
-        hybrid, tree_detached,
+        tree_detached,
     )
 
 

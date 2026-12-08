@@ -177,7 +177,7 @@ def test_a_flushed_title_ignores_a_different_stale_request_origin(project):
 def test_rekey_moves_every_field_of_the_pending_attributes():
     set_pending_session_attributes(
         "draft-id", hidden=True, mute_on_user_turn=True, spawned_by_id="boss", spawn_root_id="root",
-        annotations={"a": 1}, system_prompt_addendum="addendum", hybrid=True, layout={"k": 1},
+        annotations={"a": 1}, system_prompt_addendum="addendum", layout={"k": 1},
         tree_detached=True, projectless_folder="/data/projectless/k3x9q2",
         origin=AGENT,
     )

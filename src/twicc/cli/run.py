@@ -141,10 +141,8 @@ def _shared_watch_directories() -> list:
     """
     from pathlib import Path
 
-    from django.conf import settings
-
     from twicc.core.enums import Provider
-    from twicc.paths import get_artifacts_dir, get_drop_requests_dir, get_hybrid_hooks_dir
+    from twicc.paths import get_artifacts_dir, get_drop_requests_dir
     from twicc.provider_homes import claude_plans_dir, claude_projects_dir, codex_sessions_dir
     from twicc.providers.state import get_enabled_providers
 
@@ -154,7 +152,6 @@ def _shared_watch_directories() -> list:
     created = [get_drop_requests_dir(), *([claude_plans_dir()] if claude else []), Path(get_artifacts_dir())]
     directories = [
         get_drop_requests_dir(),
-        *([get_hybrid_hooks_dir()] if settings.CLAUDE_HYBRID_ENABLED else []),
         *([claude_plans_dir(), claude_projects_dir()] if claude else []),
         *([codex_sessions_dir()] if Provider.CODEX in enabled else []),
         Path(get_artifacts_dir()),  # one subdirectory per session: the largest tree
@@ -579,30 +576,6 @@ async def run_server(port: int):
         from twicc.artifacts_watcher import get_artifacts_watcher
         artifacts_watcher_task = thread_lane_task("artifacts-watcher", get_artifacts_watcher().start())
 
-        # Hybrid CLI sessions: adopt tmux survivors FIRST (their claude outlives
-        # TwiCC restarts), then start the hook-events watcher — its boot scan
-        # must find the adopted agents so a leftover PermissionRequest of a
-        # still-pending prompt reaches them (events for long-gone sessions are
-        # dropped harmlessly).
-        from django.conf import settings
-        from twicc.agent.registry import get_agent_manager_registry
-        from twicc.core.enums import Provider
-        from twicc.providers.claude_code.agent.hybrid.hooks_watcher import (
-            get_hybrid_hooks_watcher,
-        )
-
-        # Hybrid CLI mode is gated behind TWICC_CLAUDE_HYBRID_ENABLED (default OFF).
-        # While off, neither the boot adoption nor the hooks watcher run, and the
-        # backend refuses to create or resume any hybrid session (see the guards in
-        # the agent factory and the session-creation service).
-        hybrid_hooks_watcher_task = None
-        if settings.CLAUDE_HYBRID_ENABLED:
-            try:
-                await get_agent_manager_registry().get(Provider.CLAUDE_CODE).adopt_running_hybrid_sessions()
-            except Exception:
-                logger.exception("Hybrid boot adoption failed")
-            hybrid_hooks_watcher_task = thread_lane_task("hybrid-hooks-watcher", get_hybrid_hooks_watcher().start())
-
         def handle_signal(signum, frame):
             logger.info("Received signal %s, initiating shutdown...", signum)
             request_shutdown()
@@ -706,12 +679,6 @@ async def run_server(port: int):
             logger.info("Stopping artifacts watcher task...")
             await _cancel_task(artifacts_watcher_task, "Artifacts watcher task")
 
-            # Only when the gated feature actually started it: a disabled feature
-            # must leave no trace in the logs.
-            if hybrid_hooks_watcher_task is not None:
-                logger.info("Stopping hybrid-hooks watcher task...")
-                await _cancel_task(hybrid_hooks_watcher_task, "Hybrid-hooks watcher task")
-
             # Stop the global search-indexing task(s) (if any ever started)
             # and the coordinator that gated them. Order matters: cancel the
             # coordinator first so it doesn't spawn a new search task after
@@ -771,7 +738,7 @@ async def run_server(port: int):
                 await _cancel_task(data_backups_task, "Data backups watcher")
             if auto_resume_task is not None and not auto_resume_task.done():
                 await _cancel_task(auto_resume_task, "Auto-resume task")
-            # A startup that failed after it started (hybrid adoption, ...) never reached the
+            # A startup that failed after it started never reached the
             # normal shutdown above; after a normal shutdown this is a no-op.
             from twicc.shared_file_watch import stop_shared_watch
             await stop_shared_watch()

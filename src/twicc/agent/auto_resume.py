@@ -417,11 +417,7 @@ class _Service:
             return "clear"
         if db_verdict == "stale":
             return "stale"
-        agent_verdict = _agent_verdict(session_id, db_verdict)
-        if agent_verdict == "clear":
-            await self._write(session_id, value, None)
-            return "clear"
-        if agent_verdict == "busy":
+        if _agent_verdict(session_id) == "busy":
             retry = {**value, "due_at": _iso(time.time() + BUSY_RETRY_SECONDS)}
             await self._write(session_id, value, retry)
             return "busy"
@@ -455,7 +451,7 @@ class _Service:
             return
         sent_at = _epoch(value.get("sent_at")) or 0.0
         started = await asyncio.to_thread(_turn_started_since, session_id, sent_at)
-        if started or _agent_verdict(session_id, "ok") == "busy":
+        if started or _agent_verdict(session_id) == "busy":
             return
         logger.warning("Auto-resume of session %s: the resume started no turn, retrying later", session_id)
         await self._reschedule(session_id, value, next_attempt=True)
@@ -494,7 +490,7 @@ def _session_provider(session_id: str) -> str | None:
 
 
 def _db_checks(session_id: str, value: dict) -> str:
-    """Steps 1–2: ``ok`` / ``hybrid`` (ok, hybrid session) / ``clear`` / ``stale``."""
+    """Steps 1–2: ``ok`` / ``clear`` / ``stale``."""
     from twicc.core.models import Session, SessionType, TimelineActor, TimelineEvent, TimelineKind
 
     row = (Session.objects.filter(id=session_id)
@@ -504,7 +500,8 @@ def _db_checks(session_id: str, value: dict) -> str:
     column, archived, session_type, hybrid = row
     if column != value:
         return "stale"
-    if archived or session_type != SessionType.SESSION:
+    # ``hybrid``: legacy of the removed hybrid CLI mode (spec D1), such a row never resumes.
+    if archived or session_type != SessionType.SESSION or hybrid:
         return "clear"
     anchor = value.get("anchor_event_id")
     if isinstance(anchor, int):
@@ -513,18 +510,17 @@ def _db_checks(session_id: str, value: dict) -> str:
                 or newer.filter(kind=TimelineKind.TURN_TRIGGER_RECEIVED)
                 .exclude(data__source__in=_SYSTEM_TRIGGER_SOURCES).exists()):
             return "clear"
-    return "hybrid" if hybrid else "ok"
+    return "ok"
 
 
-def _agent_verdict(session_id: str, db_verdict: str) -> str:
-    """Step 3, on the loop: ``ok``, ``busy`` (retry soon) or ``clear``."""
+def _agent_verdict(session_id: str) -> str:
+    """Step 3, on the loop: ``ok`` or ``busy`` (retry soon)."""
     from twicc.agent import AgentState
 
     agent = _find_live_agent(session_id)
     state = getattr(agent, "state", None)
     if agent is None or state == AgentState.DEAD:
-        # A dead hybrid CLI is never relaunched on a timer.
-        return "clear" if db_verdict == "hybrid" else "ok"
+        return "ok"
     if state == AgentState.USER_TURN and not getattr(agent, "pending_requests", None):
         return "ok"
     return "busy"

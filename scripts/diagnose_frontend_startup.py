@@ -169,7 +169,6 @@ def check_case(browser, origin, kind, mode, timeout, screenshot_dir):
         "update_instructions": "",
         # The real bootstrap sends it; without it the app fetches /api/home-directory/.
         "home_directory": "/home/fixture",
-        "claudeHybridEnabled": False,
         "workspaces": [],
         "terminal_config": {},
         "message_snippets": {},

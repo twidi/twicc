@@ -391,14 +391,10 @@ async def _restart_session_crons(
 
     manager = get_claude_code_agent_manager()
 
-    # Crons on hybrid sessions are out of scope (V1): a hybrid session can
-    # only carry crons created in its SDK era (before the one-way switch),
-    # and restarting them would launch the interactive CLI on a timer.
-    # Refuse + log instead.
+    # Legacy of the removed hybrid CLI mode (spec D1): such a row is read-only.
     if await manager._session_is_hybrid(session_id):
         logger.warning(
-            "Cron restart refused for session %s: hybrid sessions do not "
-            "support crons (V1)", session_id,
+            "Cron restart refused for session %s: it ran in the removed hybrid CLI mode", session_id,
         )
         return
 

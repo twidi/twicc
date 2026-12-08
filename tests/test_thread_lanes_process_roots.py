@@ -626,7 +626,7 @@ RUN_SERVER_LANES = {
     "price-sync", "quota-wakeup", "content-maintenance", "peer-purge", "tmux-cleanup", "upload-cleanup",
     "composer-attachments-cleanup", "last-used-flush", "share-view-flush", "denial-flush", "telemetry", "auto-resume",
     "version-check", "trust-backfill", "icon-discovery", "tips-watcher", "help-watcher", "heartbeat",
-    "drop-watcher", "mcp-task", "artifacts-watcher", "hybrid-hooks-watcher",
+    "drop-watcher", "mcp-task", "artifacts-watcher",
 }
 
 

@@ -20,7 +20,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from twicc import asgi
-from twicc.agent import AgentState, SendDeliveryError, send_lanes
+from twicc.agent import AgentState, SendDeliveryError
 from twicc.core.services.attachments import planner
 from twicc.core.services.attachments import target as target_module
 from twicc.core.services.attachments.manifest import INLINE_LINE_HYBRID, build_manifest, parse_manifest
@@ -502,61 +502,12 @@ def test_killing_a_never_launched_agent_skips_the_graceful_exit(tmux, monkeypatc
 
 
 # ----------------------------------------------------------------------
-# Switch to hybrid (asgi) and the plan target of an existing session
+# The plan target of an existing session
 # ----------------------------------------------------------------------
 
 
 def test_asgi_uses_the_shared_plan_target_resolver():
     assert asgi.resolve_existing_session_plan_target is target_module.resolve_existing_session_plan_target
-
-
-def _switch_consumer(monkeypatch):
-    from twicc.core.models import SessionType
-
-    session = SimpleNamespace(
-        hybrid=False, provider="claude_code", type=SessionType.SESSION, hidden=False,
-        unavailable_reason=None, parent_session_id=None,
-    )
-    monkeypatch.setattr(asgi.settings, "CLAUDE_HYBRID_ENABLED", True, raising=False)
-    monkeypatch.setattr(asgi, "sync_to_async", lambda fn: AsyncMock(return_value=session))
-    lane_refs: list[tuple[str, int]] = []
-
-    async def kill_agent(session_id, reason):
-        lane_refs.append(("kill", send_lanes._reference_count(session_id)))
-
-    async def write(apply):
-        lane_refs.append(("write", send_lanes._reference_count(SESSION_ID)))
-
-    manager = SimpleNamespace(kill_agent=AsyncMock(side_effect=kill_agent))
-    monkeypatch.setattr(asgi, "get_agent_manager_registry", lambda: SimpleNamespace(get=lambda provider: manager))
-    monkeypatch.setattr(asgi, "run_under_db_write_lock", write)
-    from twicc.core import serializers
-
-    monkeypatch.setattr(serializers, "serialize_session", lambda session: {"id": SESSION_ID})
-    # The switch broadcasts through the shared mutation helper: the row read after the write.
-    from twicc.core.services import session_update
-
-    monkeypatch.setattr(session_update, "read_session_row", AsyncMock(return_value=session))
-    monkeypatch.setattr(session_update, "get_channel_layer", lambda: SimpleNamespace(group_send=AsyncMock()))
-    consumer = asgi.WSConsumer()
-    consumer.send_json = AsyncMock()
-    consumer.channel_layer = SimpleNamespace(group_send=AsyncMock())
-    spawned: list = []
-    monkeypatch.setattr(asgi, "_spawn_detached", lambda coro, *, label: spawned.append(coro))
-    return consumer, spawned, manager, lane_refs
-
-
-def test_the_switch_kills_then_writes_the_flag_inside_the_send_lane(monkeypatch):
-    send_lanes._reset_for_tests()
-    consumer, spawned, manager, lane_refs = _switch_consumer(monkeypatch)
-
-    asyncio.run(consumer._handle_set_session_hybrid({"session_id": SESSION_ID}))
-    [coro] = spawned
-    asyncio.run(coro)
-
-    manager.kill_agent.assert_awaited_once_with(SESSION_ID, reason="switch-hybrid")
-    assert lane_refs == [("kill", 1), ("write", 1)]
-    assert send_lanes._live_keys() == set()
 
 
 def test_session_hybrid_is_the_database_flag(monkeypatch):

@@ -105,7 +105,7 @@ async def create_session_from_drop_payload(payload: dict) -> SessionCreationResu
 
 
 async def create_session_from_payload(
-    payload: dict, *, allow_hybrid: bool = False,
+    payload: dict, *,
     admission=None, release_refs_on_outcome: bool = False,
     validated_attachment_refs: tuple[AttachmentRef, ...] | None = None,
 ) -> SessionCreationResult:
@@ -121,8 +121,7 @@ async def create_session_from_payload(
                       else attachment_drop.refs_to_release(payload))
     try:
         return await _admit_and_create(
-            payload, allow_hybrid=allow_hybrid,
-            admission=admission, validated_attachment_refs=validated_attachment_refs,
+            payload, admission=admission, validated_attachment_refs=validated_attachment_refs,
         )
     finally:
         if owned_refs:
@@ -130,7 +129,7 @@ async def create_session_from_payload(
 
 
 async def _admit_and_create(
-    payload: dict, *, allow_hybrid: bool, admission,
+    payload: dict, *, admission,
     validated_attachment_refs: tuple[AttachmentRef, ...] | None,
 ) -> SessionCreationResult:
     """Claim the creation id before any asynchronous operation or buffer write.
@@ -157,8 +156,7 @@ async def _admit_and_create(
         )
     try:
         return await _create_session_from_payload(
-            payload, allow_hybrid=allow_hybrid, admission=admission,
-            attachment_refs=validated_attachment_refs,
+            payload, admission=admission, attachment_refs=validated_attachment_refs,
         )
     finally:
         if admission is not None:
@@ -166,16 +164,10 @@ async def _admit_and_create(
 
 
 async def _create_session_from_payload(
-    payload: dict, *, allow_hybrid: bool = False, admission=None,
+    payload: dict, *, admission=None,
     attachment_refs: tuple[AttachmentRef, ...] | None,
 ) -> SessionCreationResult:
     """Create a new session from a normalised payload.
-
-    ``allow_hybrid`` is a TRUSTED keyword-only switch: only the WS handler
-    (human web UI) passes ``True``. This service is also the entry point for
-    ``session:create`` drop-request files, which any agent can write — a
-    ``"hybrid": true`` key in the raw payload is therefore ignored unless the
-    caller is trusted (hybrid mode is human-only, like project trust).
 
     Expected keys in ``payload``:
     - ``session_id``: client-supplied UUID (used as Claude Code session id;
@@ -222,19 +214,6 @@ async def _create_session_from_payload(
     hidden = bool(payload.get("hidden", False))
     mute_on_user_turn = payload.get("mute_on_user_turn") is True
     tree_detached = payload.get("tree_detached") is True
-    hybrid = bool(payload.get("hybrid")) if allow_hybrid else False
-    if hybrid:
-        # Hybrid mode is a feature-flagged capability (default OFF). Refuse to
-        # mint a new already-hybrid session when the flag is unset — the agent
-        # factory would refuse to launch it anyway (see ClaudeCodeAgentManager.
-        # _create_agent), so reject early with a clear error.
-        from django.conf import settings as django_settings
-
-        if not django_settings.CLAUDE_HYBRID_ENABLED:
-            return SessionCreationResult(
-                False, None, None, None,
-                [SessionCreationError("hybrid", "hybrid_disabled", ui_message_text("Hybrid mode is disabled on this server", 'backend.sessions.hybrid_disabled'))],
-            )
     spawned_by_session_id = payload.get("spawned_by_session_id")  # str | None
     annotations = payload.get("annotations", {})
     if annotations is None:
@@ -471,7 +450,7 @@ async def _create_session_from_payload(
         try:
             target = await plan_target.resolve_plan_target(
                 provider=provider.value, effective_settings=effective, directory=cwd,
-                hybrid=hybrid, live_agent=None,
+                hybrid=False, live_agent=None,
             )
             attachment_plan = await attachment_planner.plan_attachments_off_loop(attachment_refs, target, text=text)
         except AttachmentError as e:
@@ -558,7 +537,6 @@ async def _create_session_from_payload(
         spawn_root_id=spawn_root_session_id,
         annotations=annotations,
         system_prompt_addendum=system_prompt_addendum,
-        hybrid=hybrid,
         layout=layout,
         origin=capture_origin(),
         projectless_folder=projectless_folder,

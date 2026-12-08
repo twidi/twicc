@@ -44,14 +44,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def read_hybrid_flag(session_id: str) -> bool:
-    """Hybrid flag of a session: its row, else its pending entry (sync, any thread)."""
-    from twicc.pending_session_attributes import read_creation_attributes
-
-    found = read_creation_attributes(session_id, ("hybrid",))
-    return bool(found.values["hybrid"]) if found is not None else False
-
-
 # Deaths that must NOT trigger the runtime cron restart: every deliberate stop
 # (a human asked for it — see :data:`DELIBERATE_STOP_REASONS`) plus ``shutdown``
 # (TwiCC is going down; the boot-time restart takes over on the next start).
@@ -510,6 +502,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         )
         ticket = session_move_gate.current_ticket(session_id)
         if ticket and ticket.recovery:
+            # Legacy of the removed hybrid CLI mode (spec D1): such a row never replays a held input.
             if session.hybrid:
                 raise session_move_gate.GateError("move_changed")
             # This input already applied its settings at its original SDK admission.
@@ -1245,12 +1238,10 @@ class ClaudeCodeAgentManager(BaseAgentManager):
 
     @staticmethod
     async def _session_is_hybrid(session_id: str) -> bool:
-        """Hybrid flag for a session: DB row, else the pending-attributes buffer.
+        """Whether the session ran in the removed hybrid CLI mode (legacy, spec D1)."""
+        from twicc.legacy_hybrid import is_legacy_hybrid_session
 
-        Same dual lookup as the system-prompt addendum — a brand-new session
-        has no row until the watcher ingests its first JSONL line.
-        """
-        return await asyncio.to_thread(read_hybrid_flag, session_id)
+        return await asyncio.to_thread(is_legacy_hybrid_session, session_id)
 
     async def _create_agent(
         self,
@@ -1262,7 +1253,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         settings: AgentSettings,
         **kwargs: Any,
     ) -> BaseAgent:
-        """Build the right agent flavor for the session (SDK or hybrid CLI).
+        """Build the SDK agent of the session.
 
         Claude Code's SDK accepts a client-supplied session id, so ``session_id``
         is the canonical id in both ``resume=True`` and ``resume=False`` cases.
@@ -1271,27 +1262,15 @@ class ClaudeCodeAgentManager(BaseAgentManager):
 
         Every agent-construction path funnels through this factory
         (``_start_agent`` for sends/creates AND the cron restart flow), so the
-        hybrid check covers them all. A hybrid session must NEVER be resumed
-        through the SDK: the CLI-era messages would be invisible to it
-        (one-way switch, see ``Session.hybrid``).
+        legacy refusal below covers them all.
         """
+        # Legacy of the removed hybrid CLI mode (spec D1): such a row is read-only. An SDK
+        # resume would not see its CLI-era messages.
         if await self._session_is_hybrid(session_id):
-            # ``settings`` is the AgentSettings parameter here; reach Django
-            # settings under an alias to honor the hybrid feature flag.
-            from django.conf import settings as django_settings
-
-            if not django_settings.CLAUDE_HYBRID_ENABLED:
-                raise RuntimeError(ui_message_text(
-                    "Hybrid mode is disabled on this server", "backend.claude.hybrid_disabled",
-                ))
-            from twicc.providers.claude_code.agent.hybrid.agent import HybridClaudeAgent
-
-            return HybridClaudeAgent(
-                session_id=session_id,
-                project_id=project_id,
-                cwd=cwd,
-                agent_settings=settings,
-            )
+            raise RuntimeError(ui_message_text(
+                "The hybrid Claude CLI mode was removed: this session can't be resumed.",
+                "backend.claude.hybrid_disabled",
+            ))
         return ClaudeCodeAgent(
             session_id=session_id,
             project_id=project_id,

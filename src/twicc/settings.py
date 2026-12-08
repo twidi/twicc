@@ -503,16 +503,6 @@ AUTO_ENABLE_PROVIDERS = os.environ.get("TWICC_AUTO_ENABLE_PROVIDERS", "").strip(
 # toast popping over the UI disturbs them.
 TIPS_DEFAULT_ENABLED = os.environ.get("TWICC_TIPS_DEFAULT_OFF", "").strip().lower() not in ("1", "true", "yes")
 
-# Hybrid Claude CLI mode (feature flag, default OFF)
-# Set TWICC_CLAUDE_HYBRID_ENABLED=1 to un-gate the whole hybrid mode feature:
-# the startup announcement, the per-session toggle, the Claude settings block,
-# the hybrid-only shortcuts/command-palette entries, the boot adoption of
-# surviving hybrid tmux sessions, and the hybrid-hooks watcher. While off, the
-# backend also refuses to create or resume any hybrid session, and the frontend
-# renders no hybrid surface at all. Kept dormant until Anthropic's programmatic
-# billing change actually lands (it was postponed past its announced date).
-CLAUDE_HYBRID_ENABLED = os.environ.get("TWICC_CLAUDE_HYBRID_ENABLED", "").strip().lower() in ("1", "true", "yes")
-
 # Claude Code "Code Mode" for new sessions (experimental, default OFF)
 # Set TWICC_CLAUDE_CODE_MODE_DEFAULT=1 to start every NEW Claude Code session in
 # Code Mode. A resumed session keeps the mode of its transcript, whatever this
