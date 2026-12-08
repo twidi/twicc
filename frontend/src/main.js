@@ -368,7 +368,9 @@ async function initializeApp() {
         // for as long as it is blocked. Subscribed before any awaited hydration.
         const removeDraftStorageBlockedNotice = installDraftStorageBlockedNotice(subscribeDraftStorageBlocked)
 
-        // Restore local runs and control intentions before the first WS snapshot.
+        // Restore the drafts before the first WS snapshot. This hydration also
+        // purges the ephemeral leftovers of an earlier version: the hydrations
+        // below must not read their records (hydrateInflightSends reads the purged ids).
         await dataStore.hydrateDraftSessions()
         await Promise.all([
             dataStore.hydrateDraftMessages(),

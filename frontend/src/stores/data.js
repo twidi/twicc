@@ -26,7 +26,7 @@ import { getProjectLists } from '../utils/projectLists.js'
 import { agentLinkState, setAgentLink as cacheAgentLink, clearAgentLinks as clearAgentLinkCache, markAgentStopped as cacheAgentStop, markAgentIdle, beginAgentFetch, applyAgentSnapshot, rootAgentToolLine, staleSyntheticAgentIds, buildAgentTree, hasTreeAgents, runStateFromPayload, interactionFromPayload, setAgentRunState as cacheAgentRunState, setAgentInteraction as cacheAgentInteraction, dropRootAgentState, effectiveAgentRun, patchAgentCosts } from '../utils/agentLinkIndex'
 // frontend/src/stores/data.js
 
-import { serializeDraftSession } from '../utils/draftSessions'
+import { isLaunchedEphemeralRecord, serializeDraftSession } from '../utils/draftSessions'
 import { createSendFailureActions } from '../utils/sendFailureActions'
 import { addPeerMessageLink, removePeerMessageLink, restorePeerMessageIds } from '../utils/peerDraftLinks'
 import { defineStore, acceptHMRUpdate } from 'pinia'
@@ -73,6 +73,7 @@ import {
     saveDraftAttachment,
     saveDraftAttachments,
     deleteDraftAttachment,
+    deleteDraftAttachmentsBySession,
     getAllDraftAttachments,
     getAllAsyncQuestionDrafts,
     deleteAsyncQuestionRecovery,
@@ -5428,6 +5429,10 @@ export const useDataStore = defineStore('data', {
          * to the audit again. Expired entries are swept on the way.
          */
         async hydrateInflightSends() {
+            // The ids the draft hydration purged on this load (spec 2026-12-07 D5):
+            // read once, then cleared. Absent when no draft hydration ran first.
+            const purgedIds = this._purgedLaunchedIds
+            this._purgedLaunchedIds = null
             let stored
             try {
                 stored = await getAllInflightSends()
@@ -5438,6 +5443,12 @@ export const useDataStore = defineStore('data', {
             const now = Date.now()
             for (const [requestId, entry] of Object.entries(stored)) {
                 if (entry?.sessionId) entry.sessionId = this.localState.draftAliases[entry.sessionId] || entry.sessionId
+                // A send of a purged ephemeral entry: its prompt text goes with it.
+                // Any other record, an old `ephemeral` field or not, is a normal send.
+                if (purgedIds?.has(entry?.sessionId)) {
+                    deleteInflightSend(requestId).catch(() => {})
+                    continue
+                }
                 // An attachments-only send (staged refs, no text) is kept.
                 const retainsQuestions = retainsAsyncQuestionSend(entry)
                 const retainsMove = entry?.moveSend || entry?.failed?.messageKey === 'session.move.heldSnapshot'
@@ -7997,13 +8008,35 @@ export const useDataStore = defineStore('data', {
          * Recreates session objects with: id, project_id, title (or 'New session'),
          * mtime=now, last_line=0, draft=true, plus the persisted dockable ``layout``
          * (legacy drafts saved before layout persistence carry none → single pane).
+         *
+         * A launched ephemeral entry left by an earlier version never reaches
+         * the store (spec 2026-12-07 D5): it is classified on its raw stored
+         * fields, before the draft normalization below. Its records, keyed by
+         * its id and by its launch draft id, are deleted before this returns:
+         * the hydrations that run next read every record. Its staged
+         * attachments are forgotten, never released (the backend reaper drops
+         * them). The purged ids stay in ``this._purgedLaunchedIds`` for
+         * ``hydrateInflightSends`` only, which reads and clears them.
          */
         async hydrateDraftSessions() {
+            const purgedIds = new Set()
+            this._purgedLaunchedIds = purgedIds
             try {
                 const draftSessions = await getAllDraftSessions()
+                const kept = []
+                for (const [sessionId, draft] of Object.entries(draftSessions)) {
+                    if (!isLaunchedEphemeralRecord(draft)) {
+                        kept.push([sessionId, draft])
+                        continue
+                    }
+                    purgedIds.add(sessionId)
+                    if (draft.ephemeralDraftId) purgedIds.add(draft.ephemeralDraftId)
+                }
+                // A stored draft is never purged, even under a launch draft id.
+                for (const [sessionId] of kept) purgedIds.delete(sessionId)
                 const now = Date.now() / 1000
                 const defaultProvider = useSettingsStore().defaultProvider
-                for (const [sessionId, draft] of Object.entries(draftSessions)) {
+                for (const [sessionId, draft] of kept) {
                     const { projectId, title } = draft
                     // Stored provider wins; else the project's inherited default
                     // (legacy drafts saved without one), else global.
@@ -8049,6 +8082,18 @@ export const useDataStore = defineStore('data', {
             } catch (err) {
                 console.warn('Failed to load draft sessions from IndexedDB:', err)
             }
+            // The stores the removed ephemeral sweep cleared. A failed deletion
+            // leaves the record for the next load to purge again.
+            const deletions = await Promise.allSettled([...purgedIds].flatMap(id => [
+                deleteDraftSessionFromDb(id),
+                deleteDraftMessage(id),
+                deleteAllDraftMediasForSession(id),
+                deleteDraftAttachmentsBySession(id),
+                sweepPendingRequestDrafts(new Set(), Infinity, id),
+            ]))
+            for (const deletion of deletions) {
+                if (deletion.status === 'rejected') console.warn('Failed to purge an ephemeral leftover from IndexedDB:', deletion.reason)
+            }
         },
 
         // Draft session cleanup
@@ -8072,7 +8117,6 @@ export const useDataStore = defineStore('data', {
             if (entries.length === 0) return
 
             for (const [sessionId, data] of entries) {
-                if (data?.ephemeral) continue
                 const projectId = data?.projectId
                 if (!projectId) {
                     // Corrupted entry — no project ID means we can't check the API, just remove it

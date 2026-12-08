@@ -5,7 +5,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { addPeerMessageLink, removePeerMessageLink, restorePeerMessageIds } from '../utils/peerDraftLinks.js'
-import { serializeDraftSession } from '../utils/draftSessions.js'
+import { isLaunchedEphemeralRecord, serializeDraftSession } from '../utils/draftSessions.js'
 import { moveSessionKeyed } from '../utils/sendAnchor.js'
 
 const source = readFileSync(new URL('./data.js', import.meta.url), 'utf8')
@@ -24,8 +24,14 @@ function fixture({ drafts = {} } = {}) {
             posts.push({ url, body: JSON.parse(options.body) })
             return { ok: true }
         },
-        // hydrateDraftSessions
+        // hydrateDraftSessions (its ephemeral leftover purge: ephemeralLeftovers.test.js)
         getAllDraftSessions: async () => drafts,
+        isLaunchedEphemeralRecord,
+        deleteDraftSessionFromDb: async () => {},
+        deleteDraftMessage: async () => {},
+        deleteAllDraftMediasForSession: async () => {},
+        deleteDraftAttachmentsBySession: async () => {},
+        sweepPendingRequestDrafts: async () => 0,
         useSettingsStore: () => ({ defaultProvider: 'claude_code', isClaudeHybridEnabled: false }),
         resolveProjectDefaultProvider: () => null,
         // bindDraftSession: its lazy router import, stubbed.
