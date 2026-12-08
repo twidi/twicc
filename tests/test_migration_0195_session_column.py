@@ -28,11 +28,13 @@ def _seed(apps, session_id, *, flagged):
         provider="claude_code", session_id=session_id, started_at=NOW,
         state="user_turn", last_state_change_at=NOW,
     )
-    apps.get_model("core", "SessionCron").objects.create(
-        provider="claude_code", cron_id=f"cron-{session_id}", session_id=session_id,
-        process_run=run, cron_expr="*/5 * * * *", recurring=True, prompt="tick",
-        created_at=NOW, next_fire=NOW,
-    )
+    # One cron hangs on the run (it would also go through the cascade), one has no run.
+    for suffix, cron_run in (("run", run), ("detached", None)):
+        apps.get_model("core", "SessionCron").objects.create(
+            provider="claude_code", cron_id=f"cron-{session_id}-{suffix}", session_id=session_id,
+            process_run=cron_run, cron_expr="*/5 * * * *", recurring=True, prompt="tick",
+            created_at=NOW, next_fire=NOW,
+        )
 
 
 @pytest.mark.django_db(transaction=True)
@@ -53,4 +55,4 @@ def test_flagged_rows_lose_their_crons_runs_and_auto_resume(historical_migration
 
     assert Session.objects.get(pk="normal").auto_resume == AUTO_RESUME
     assert ProcessRun.objects.filter(session_id="normal").count() == 1
-    assert SessionCron.objects.filter(session_id="normal").count() == 1
+    assert SessionCron.objects.filter(session_id="normal").count() == 2
