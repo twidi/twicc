@@ -4,9 +4,23 @@
 
 This file is shared by Claude (`CLAUDE.md`) and Codex (`AGENTS.md`). Lines marked **Claude:** or **Codex:** apply to that provider only.
 
+## Efficiency is a top priority
+
+**Everything you build must be efficient: code and tests.** TwiCC handles huge sessions and many live agents. No waste is minor.
+
+- **Cost follows what changed**, not the total size. Never re-process a whole session for one new line. Never quadratic.
+- **No useless work:** no needless query, HTTP request, WebSocket message, write or polling.
+- **SQL:** N+1 is not always wrong with SQLite. Several simple queries can beat one complex query. Measure.
+- **Hot ORM queries:** Django compilation can cost more than the query. Prepare them (`src/twicc/core/prepared_models.py`, `src/twicc/core/prepared_queries.py`).
+- **DB write lock** (`run_under_db_write_lock`): it blocks every other write. Hold it as briefly as possible. Compute, read and broadcast outside it.
+- **Never block the event loop.** One Python process shares one GIL. Move blocking calls to a thread. Split long loops into small chunks that yield (`await asyncio.sleep(0)`), never inside the DB write lock. A thread does not make CPU work parallel: heavy CPU work belongs in a separate process.
+- **Threads:** keep heavy work off the asgiref shared thread. Reuse the right thread lane (`src/twicc/thread_lanes.py`). Add one only for a clear measured gain.
+- **Tests:** only what is needed, with the smallest data. Do not inflate the suite duration.
+- **Justified cost:** tell the user what it costs and why.
+
 ## Working rules
 
-- **Quality:** use the best standards. The only allowed shortcut: tests and linting are not mandatory.
+- **Quality:** use the best standards. The only allowed shortcut: linting is not mandatory.
 - **Never implement without an explicit invitation.** An explanation of requirements is not an invitation. Ask questions, then wait.
 - **Preserve user changes.** The checkout can contain uncommitted changes you did not make. Do not revert, overwrite, move or clean them.
 - **No working-tree-wide git commands on a shared checkout.** Several agents and the user can work in the same checkout at the same time. A command that changes the whole tree removes their files from disk for a while, or for good. Never run `git stash`, `git checkout -- <path>`, `git restore`, `git reset --hard`, `git clean`, or `git checkout <ref>` to switch branches. To compare with `HEAD`, use `git show <ref>:<path>`, `git diff`, or a temporary `git worktree` outside the checkout. Do these only on explicit request.
@@ -46,11 +60,7 @@ uv + npm · Django 6 ASGI (Uvicorn, Python ≥ 3.13) · Channels (in-memory laye
   - Test temp files live in memory (`/dev/shm/tw-tests-<uid>/`, removed at exit). To keep them on disk, e.g. to inspect a `tmp_path` after a failure: `TWICC_TEST_TMP_ON_DISK=1`.
   - The migrated test databases are kept in `.pytest_cache/migrated-databases/`, under a key that covers the migrations, the DB backends and the settings. To build them again: delete that directory, or `uv run pytest --cache-clear`.
 - **Frontend tests:** `cd frontend && npm test`.
-- **Codex real-binary tests:** skipped unless `TWICC_CODEX_INTEGRATION=1`. They run in temporary homes, with a local model endpoint where a model is needed: no account, no remote call. Run them after a change to the Codex agent loop, its state machine or turn completion.
-  - `tests/test_codex_migration_integration.py`
-  - `tests/test_codex_interactive_catalog_integration.py`
-  - `tests/test_codex_agent_runtime_integration.py`
-  - `tests/test_codex_goal_steering_integration.py`
+- **Codex real-binary tests:** skipped unless `TWICC_CODEX_INTEGRATION=1`. They run in temporary homes, with a local model endpoint where a model is needed: no account, no remote call. After a change to the Codex agent loop, its state machine or turn completion, run every `tests/test_codex_*_integration.py`.
 - **Scripted test loops (mutation testing, …):** launch each run as `timeout -k 5 <seconds> <command>`. Never use `subprocess.run(["uv", "run", …], timeout=…)`: it kills `uv` only, and the test process survives as an orphan.
 - **Hermetic LLM diagnostic:** run `uv run python scripts/diagnose_hermetic_llm.py --provider all --live --yes` after one of these changes:
   - the small Codex model (`TITLE_MODEL`, `_REFRESH_MODEL`);
@@ -65,15 +75,9 @@ uv + npm · Django 6 ASGI (Uvicorn, Python ≥ 3.13) · Channels (in-memory laye
 
 ### uv: never target the ACTIVE environment
 
-| Command | Targets | |
-|---|---|---|
-| `uv run` · `uv sync` · `uv add` | the project of the cwd | ✅ |
-| `uvx <tool>` | nothing (ephemeral) | ✅ |
-| `uv pip …` · anything with `--active` | the ACTIVE environment | ❌ |
-
-The backend removes its own venv (`VIRTUAL_ENV` and its `bin/` on `PATH`) from what it launches. A process can still carry the MAIN repo's `VIRTUAL_ENV`: a tmux server started by an earlier backend, or a shell you set up yourself. There, the ❌ forms sync the project into the MAIN repo's venv: from a worktree, they make the main repo import the worktree's sources. The `does not match the project environment path` warning means such a foreign `VIRTUAL_ENV`: never "fix" it with `--active`.
-
-To check which sources you run: `uv run python -c "import twicc; print(twicc.__file__)"`. The path must be inside your checkout.
+- Use `uv run`, `uv sync`, `uv add` (project of the cwd) or `uvx` (ephemeral). Never `uv pip …` or `--active`.
+- A tmux server or a hand-made shell can carry the MAIN repo's `VIRTUAL_ENV`. From a worktree, the forbidden forms then make the main repo import the worktree's sources. The `does not match the project environment path` warning shows this case: never "fix" it with `--active`.
+- Check which sources you run: `uv run python -c "import twicc; print(twicc.__file__)"`. The path must be inside your checkout.
 
 ## Data directory
 
@@ -82,6 +86,13 @@ To check which sources you run: `uv run python -c "import twicc; print(twicc.__f
 - The `.env` in the data dir wins over the inherited environment. `TWICC_DATA_DIR` comes only from the environment.
 - Provider homes (`CLAUDE_CONFIG_DIR`, `CLAUDE_SECURESTORAGE_CONFIG_DIR`, `CODEX_HOME`) come **only** from the `.env`. Read every provider path through `src/twicc/provider_homes.py` at call time, never as an import-time constant. Give every launched process `provider_env_overlay()`. Design: `docs/plans/2026-09-02-provider-home-dirs-design.md`.
 - Contents and backups: see `src/twicc/paths.py` and `src/twicc/data_backups.py`.
+- Without `TWICC_DATA_DIR`, Python or Django outside devctl (`manage.py`, shell, one-liners) uses `~/.twicc/`, even after `cd`. A `migrate` there applies branch migrations to the prod DB. In a worktree, set the variable, then check the DB path:
+
+```bash
+cd <worktree>
+TWICC_DATA_DIR=$PWD uv run python -m django <command> --settings=twicc.settings
+# check: settings.DATABASES['default']['NAME'] must be inside the worktree
+```
 
 ## devctl.py: dev servers
 
@@ -100,24 +111,12 @@ uv run ./devctl.py kill-tmux   # worktrees only
 ### Worktrees
 
 - Each worktree has its own data dir: `.env` (ports), `.devctl/`, `db/`, `logs/`, JSON data files.
-- **Never share dependencies or build files through links.** Never create symbolic links or hard-linked copies of `node_modules` (at any depth), `.venv`, build outputs or caches between checkouts or verification directories. Each checkout owns these files. Use independent installations or independent copies, subject to the package-installation rules above.
-- **Python commands can trigger frontend installation.** `uv run` can build TwiCC through `hatch_build.py`, which runs `npm ci`. That command empties `node_modules` before reinstalling. A link can therefore delete another checkout's dependencies even when the command only runs Python tests.
-- **No other ad hoc links for shared files or directories.** The existing exceptions are `artifacts/` and `scratch/`, linked to the main data dir by `devctl.py` (`SHARED_LINK_DIRS`). Let `devctl.py` manage those links. Do not extend these exceptions.
+- **Never share files between checkouts through links** (symbolic or hard), above all `node_modules`, `.venv`, build outputs and caches. `uv run` can run `npm ci` (`hatch_build.py`), which empties `node_modules`: through a link, it deletes another checkout's dependencies. Use independent installations or copies. Only exceptions, managed by `devctl.py`: `artifacts/` and `scratch/` (`SHARED_LINK_DIRS`).
 - **Prefix every Bash command with `cd <worktree> && `.** A wrong cwd on `devctl stop/restart` or `migrate` hits the main servers and data.
 - Give the user the localhost URLs that devctl prints.
 - `start --empty-db`: fresh DB. `start --fresh-providers`: fresh DB plus the worktree's own empty provider homes. Otherwise the worktree shares the provider homes of its `.env` (by default the real `~/.claude` / `~/.codex`).
 - To exit or delete a worktree, **always** run `stop all` then `kill-tmux`, even if you did not start the processes.
 - A worktree backend lets direct loopback requests skip the password. All password checks go through `src/twicc/auth/access.py`. Never write one inline.
-
-### Python or Django outside devctl
-
-Without `TWICC_DATA_DIR`, Python or Django outside devctl (`manage.py`, shell, one-liners) uses `~/.twicc/`, even after `cd`. A `migrate` there applies branch migrations to the prod DB. Do both steps, then check the DB path:
-
-```bash
-cd <worktree>
-TWICC_DATA_DIR=$PWD uv run python -m django <command> --settings=twicc.settings
-# check: settings.DATABASES['default']['NAME'] must be inside the worktree
-```
 
 ## Architecture map
 
