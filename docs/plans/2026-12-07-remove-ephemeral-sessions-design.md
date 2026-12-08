@@ -179,6 +179,10 @@ Every `if ephemeral` / `agent_created` branch collapses to the normal path. In p
 
 - `settings.projectless.trustByDefault.hint` (5 locales) and the 5 `frontend/public/help/**/projectless.md`
   pages return to their wording before `907460e05`.
+- The draft-delete texts that `54b294edc` changed ("Discard", "Discard N local session(s)?", palette
+  "Discard") return to "Delete draft(s)", "Delete N draft(s)?" and "Delete Draft". Their keys are
+  `session.actions.deleteDraft`, `session.selection.deleteDraftsConfirmation` and
+  `commands.context.deleteDraft` (5 locales).
 - Every ephemeral-only i18n key goes, in the 5 locales, in the same commit as its last reader. This
   includes keys whose names do not say "ephemeral": `session.history.durationSeconds`,
   `session.messages.attachmentFile`, `session.messages.attachmentSummary`,
@@ -295,7 +299,7 @@ Its mocked bootstrap keeps `claudeHybridEnabled` (hybrid stays).
 | `providers/claude_code/hermetic.py` (`no-session-persistence`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY`) | Hermetic Claude calls. |
 | Anthropic cache usage keys `ephemeral_5m_input_tokens` / `ephemeral_1h_input_tokens` (pricing, fixtures, content dictionary policy) | API prompt-cache fields. |
 | Plain-English "ephemeral" (transient UI state, `uvx` environment, presence state, compute classification) | Unrelated sense. |
-| Normal draft Discard (`deleteDraftSession(…, { releaseAttachments: true })`, `session.delete-draft`, `delete-drafts` batch, `session.actions.discard`), `discardVirtualDraft`, failed-send Dismiss, git discard | Other features. |
+| Normal draft Discard (`deleteDraftSession(…, { releaseAttachments: true })`, `session.delete-draft`, `delete-drafts` batch, `session.actions.deleteDraft`, `session.selection.deleteDraftsConfirmation`, `commands.context.deleteDraft`), `discardVirtualDraft`, failed-send Dismiss, git discard | Other features. |
 | `rebindDraftAttachments`, `draftAliases`, `pendingDraftBindings`, `bindDraftSession`, `session_bound` | Codex draft → canonical id binding. |
 | `decline_response_for_tool` (Codex approvals) | Used by `providers/codex/ws.py` safe defaults. |
 | `--hidden` rule and `backend.hidden.*` keys | Hidden sessions. Behaviour byte-identical. |
@@ -498,6 +502,10 @@ The removal is done when all of these hold:
    rule of `SessionItemsList.vue` and the `panel-card` class on `<SessionItemsList>` in
    `SessionView.vue` are checked by reading, not by grep (the generic `empty-state panel-card` divs
    of `SessionView.vue` stay).
+   Three test spots may still match the grep. `tests/test_projectless_folders.py` writes an old
+   `projectless-temporary.json` in the D7 test that proves a listed name is reusable.
+   `tests/test_composer_attachment_send.py` and `tests/test_attachment_drop_requests.py` each keep
+   `assert "ephemeral" not in target_call`, a guard against a re-added `ephemeral` kwarg. These tests stay.
 2. Backend suite and frontend suite are green. Compared with the baseline taken before the change
    on `cf69e3302` (backend: 20013 passed, 186 skipped; frontend: 7013 passed), every missing test is a deleted
    feature-only test or a salvaged test that moved.
