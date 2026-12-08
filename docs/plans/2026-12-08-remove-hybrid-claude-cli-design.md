@@ -483,7 +483,7 @@ image endpoint, `backend.claude.native_manifest_mismatch` (SDK).
 
 ### 4.5 i18n keys
 
-Today all five locales hold the same 5091 keys. **81 keys are deleted, in all five locales:**
+Today all five locales hold the same 5091 keys. **82 keys are deleted, in all five locales:**
 
 | Prefix | Keys |
 |---|---|
@@ -492,6 +492,7 @@ Today all five locales hold the same 5091 keys. **81 keys are deleted, in all fi
 | `composer.hybrid.` (10) | `draftTooltip`, `enableTooltip`, `permanentTooltip`, `stagedTooltip`, `startAction`, `startIntro`, `startTitle`, `switchAction`, `switchIntro`, `switchTitle` |
 | `hybrid.announcement.` (5) | `dontShowAgain`, `intro`, `mode`, `ok`, `title` |
 | `session.agentSettings.popover.` | `hybridHint` |
+| `composer.sendConfirmation.` | `dontShowAgain` (only reader: the hybrid dialog, `MessageInput.vue:2576`) |
 | `session.failedSend.` | `readyAgain` |
 | `session.hybridExplainer.` (32) | `activation`, `activationLead`, `activationTitle`, `automatic`, `automaticLead`, `change`, `changeDate`, `changeLead`, `changeTitle`, `input`, `inputLead`, `maintenance`, `maintenanceLead`, `need`, `oneWay`, `oneWayLead`, `orchestration`, `orchestrationLead`, `plan`, `planLead`, `preserved`, `preservedLead`, `streaming`, `streamingLead`, `summary`, `summaryNew`, `terminal`, `terminalLead`, `thinking`, `twiccTitle`, `warning`, `warningLead` |
 | `session.working.` | `waitingTerminal` |
@@ -503,7 +504,7 @@ Today all five locales hold the same 5091 keys. **81 keys are deleted, in all fi
 | `backend.websocket.` (3) | `hybrid_disabled`, `hybrid_session_required`, `hybrid_visible_session` |
 
 **Kept (9):** `backend.claude.hybrid_disabled`, `session.history.hybridDisabled`, `session.move.hybrid`,
-and the six timeline keys of D3. After the deletion the five locales hold the same 5010 keys. No test
+and the six timeline keys of D3. After the deletion the five locales hold the same 5009 keys. No test
 catches an unused key (`frontend/src/i18n/index.test.js` checks parity and that `.vue` files reference
 existing keys), so the plan verifies the list by grep.
 
@@ -690,7 +691,7 @@ signal only. The paste unwrap is ingest-time and stays.
 | `stores/midTurnStore.test.js:262-270` | ADAPT: drop the `'Claude hybrid in turn'` case and the `hybrid` field |
 | `stores/processSnapshots.test.js:34`, `:41`, `:45`, `:94` | ADAPT: drop `extra` and the `bag` assertions |
 | `utils/asyncQuestionSendRecovery.test.js:324-381` | ADAPT, **not delete**: keep the generic coverage (answers and attachment refs in one frame, post-send typing kept, only the sent record forgotten); drop `switch_to_hybrid` (`:375`) and the `setStagedHybrid` / `isHybridStaged` stubs (`:332`, `:359`, `:386`, `:395`, `:480`) |
-| `composables/useSessionMove.test.js:270`, `:280` | ADAPT: drop both lines; keep `:751` (`session_hybrid`, D1) |
+| `composables/useSessionMove.test.js:270`, `:280` | ADAPT: keep `switchToHybrid: true` in the legacy retry entry (`:270`); `:280` asserts that the frame has no `switch_to_hybrid` key; keep `:751` (`session_hybrid`, D1) |
 | `utils/shortcutRegistry.test.js:13`, `:71-80` | DELETE the hybrid case; ADD one assertion that the `goPending` row uses `settings.shortcuts.goPending` |
 | `utils/shortcutDrift.test.js:78` | ADAPT: drop `hybridEnabled: true` |
 | `utils/attachmentStrip.test.js` | ADAPT: rename to `referenceAttachmentImageUrl` / `stringContent` (`:10`, `:124-172`, `:238-246`, `:344`, `:396`), the source scan at `:569-570` uses the new name; keep every case |
@@ -746,18 +747,22 @@ uses:
 2. `cd frontend && npm run build` (non-HMR share bundle touched, §4.3).
 3. `uv run python scripts/diagnose_claude_title_sync.py --live --yes --json` and
    `uv run python scripts/diagnose_claude_sdk.py --live --yes`: no FAIL, no INCONCLUSIVE.
-4. `uv run python scripts/diagnose_frontend_startup.py` passes.
+4. `scripts/diagnose_frontend_startup.py` passes, run as its docstring says: build into a scratch
+   directory outside the repo (`cd frontend && npx vite build --outDir <absolute-path>`), then
+   `uvx --with playwright python scripts/diagnose_frontend_startup.py --build-dir <absolute-path> --browser <chromium-executable>`.
 5. Residual grep. Both commands return only allowlisted hits:
 
    ```bash
    git grep -n -i hybrid -- src frontend/src scripts devctl.py tests ':(glob)docs/*.md' README.md SKILLS-AND-CLI.md RPC-API.md .gitignore
    git grep -n -E 'terminal_only|hybrid_terminal|is_hybrid|attach_only|completion_observations|claudeHybrid' -- src frontend/src scripts devctl.py tests ':(glob)docs/*.md' README.md SKILLS-AND-CLI.md RPC-API.md
-   git grep -n -E "startsWith\('h:'\)|goto-terminal|toggle-terminal|focus-terminal|terminal_blocked|registerTerminal|composerReadyAgain|extra: (msg|p|extra)\.extra\b" -- frontend/src
+   git grep -n -E "startsWith\('h:'\)|goto-terminal|toggle-terminal|focus-terminal|terminal_blocked|registerTerminal|composerReadyAgain|extra: (msg|p|extra)\.extra\b" -- frontend/src ':!*.test.js'
    ```
 
-   The third grep catches frontend leftovers without the word "hybrid"; it must return no hit. A
-   `node` one-liner over the five locale JSON files checks that none of the 81 keys of §4.5 is left
-   and that each locale holds 5010 keys.
+   The third grep catches frontend leftovers without the word "hybrid"; it must return no hit. It skips
+   test files: an absence test names the pattern it asserts gone, and the suites prove that no test
+   still relies on the removed code. A
+   `node` one-liner over the five locale JSON files checks that none of the 82 keys of §4.5 is left
+   and that each locale holds 5009 keys.
 
    Allowed: the §4.6 legacy surface and its texts (D9), D2 kept endpoint URL and `reference` key
    comments, D3 timeline readers, keys and the TTS filter (`hybrid_terminal` stays there), the D4
