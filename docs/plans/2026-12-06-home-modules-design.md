@@ -14,9 +14,10 @@ wrap existing components. New modules plug into the same registry later.
 | Home | One arrangement of modules: `{ id, name, width, modules }`. |
 | Official home | A home defined in code. Read-only. Never stored. |
 | Custom home | A home the user created or copied. Stored in `homes.json`. |
-| Module | One block of a home: `{ key, type, span }`. |
+| Module | One block of a home: `{ key, type, span, column? }`. |
 | Module type | An entry of the module registry: component, icon, allowed spans. |
 | Span | Number of grid columns a module covers: `1`..`6` or `"full"`. |
+| Column | The position across the width the user chose for a module: `{ index, of }`, "column `index` (from 0) of a grid of `of` columns". Absent: placed automatically. |
 
 ## Data
 
@@ -30,8 +31,8 @@ wrap existing components. New modules plug into the same registry later.
       "name": "My home",
       "width": "wide",
       "modules": [
-        { "key": "projects", "type": "projects", "span": 2 },
-        { "key": "timeline", "type": "timeline", "span": 1 }
+        { "key": "projects", "type": "projects", "span": 2, "column": { "index": 0, "of": 4 } },
+        { "key": "timeline", "type": "timeline", "span": 1, "column": { "index": 2, "of": 4 } }
       ]
     }
   ],
@@ -409,11 +410,15 @@ The module shows one draft, its slot:
 
 - Columns: `clamp(floor((width + gap) / (minWidth + gap)), 1, 6)`. Gap: `--wa-space-xl` (2rem); minimum column width: 18.75rem (300px at 16px). Both follow the font size: the grid measures them in CSS pixels on two hidden sizer elements, which its `ResizeObserver` watches.
 - A span is clamped to the column count. `"full"` covers every column.
-- Masonry: in list order, each module goes to the lowest run of `span` adjacent columns, the leftmost on a tie.
-- Stable columns: "lowest" counts each module's nominal height, its type's `placeholderHeight` (registry), never its content of the moment. The column of a module depends only on the home's order, the spans and the column count. Users keep a spatial memory of the home ("that info is on the right"): a module that grows, shrinks, empties or fills moves only the modules below it, in its columns, never another module to another column. The cost: the columns can be less balanced than with the measured heights; the order and the spans (edit mode) fix it, and the result is stable too. A different column count (another device, a resized window) gives another layout, stable as well.
+- Users keep a spatial memory of the home ("that info is on the right"). So a module never changes column on its own: not when a module grows, shrinks, empties or fills, not when another module moves. Only the modules below it, in its columns, move up or down.
+- User columns: the user chooses each module's column (edit mode). It is stored as a position across the width, `{ index, of }`, once for every device. On a grid of N columns the module starts at column `floor(index × N / of)`, moved left when its span does not fit (a module on columns 2 and 3 of 3 goes to columns 1 and 2 of 2). On a narrower grid, neighbouring columns merge: the left stays left, the right stays right. Columns 1..6 of 6 on 4 columns: 1, 1, 2, 3, 3, 4; on 3: 1, 1, 2, 2, 3, 3; on 2: 1, 1, 1, 2, 2, 2.
+  - The weak case: a home arranged on fewer columns than the screen has leaves columns empty (3 columns shown on 6: columns 1, 3, 5). A module dragged there on that screen fills them, and still falls back into its column on the narrower screen. Spans growing in proportion would avoid the gaps, but a span is absolute (two columns stay two columns), and between 4 and 6 columns the modules would overlap.
+- In a column, the modules follow the home's list order. In one column (phone), the list order is the vertical order.
+- Automatic placement, for a module without a column (a home never arranged, an official home): in list order, the module goes to the lowest run of `span` adjacent columns, the leftmost on a tie. "Lowest" counts each module's nominal height, its type's `placeholderHeight` (registry), never its content of the moment: the column depends only on the order, the spans and the column count.
+- The first change to a home placed automatically (move, size, add, remove) saves the column every module shows in right now (`shownColumns()` of the grid): nothing moves when it is saved.
 - The vertical position follows the measured heights: each module starts below the real end of the modules above it, in its columns.
 - In one column (phone), the list order is the vertical order.
-- A module that renders nothing (height 0) takes no room, but keeps its column and its weight in the choice of the columns. Example: projectless without a projectless session.
+- A module that renders nothing (height 0) takes no room, but keeps its column (and its weight in the automatic placement). Example: projectless without a projectless session.
 - The grid measures its width and each module with `ResizeObserver`. Modules are absolutely positioned and move with transforms. Transitions are off with reduced motion.
 - A module moves with a transition only once it has been placed with a height (`is-placed`, two frames after): its first place is set at once. Before this, a module not loaded yet measured 0px, every such module sat at (0, 0), and each one glided from the grid's top-left corner when it arrived.
 
@@ -455,7 +460,7 @@ each module replaces its placeholder when it is ready. On a home already shown
 
 - Official home: "Customize a copy" opens the copy dialog. The copy opens in edit mode.
 - Custom home: the pen button or "Edit this home" in the home menu.
-- In edit mode each module shows a toolbar: drag handle, name, size menu, remove button. The content is inert and clipped to 220px, so long modules stay easy to move.
+- In edit mode each module shows a toolbar: drag handle, name, size menu, remove button. Each module keeps its real height, so the layout is the one seen out of edit mode: a gap seen before entering edit mode is still there to fill. The dashed frame is drawn over the module and the toolbar lies over its top, so neither takes room. The content is inert. Only a module that renders nothing grows, to the toolbar's height, so it can be grabbed.
 - The edit bar (sticky): "Add a module", width (narrow / wide), "Done".
 - Every change is saved at once (`update_homes`).
 
@@ -471,13 +476,20 @@ One Pointer Events gesture (`dragGesture.js`):
 - An active touch drag cancels `touchmove`, and it locks the page scroll (`utils/scrollLock.js`): hidden overflow, and any scroll that still lands is undone. Cancelling `touchmove` is not enough: Firefox for Android pans the page once its own long press fired (500 ms), whatever the page cancels. The long press does not open the context menu.
 - The page auto-scrolls near the viewport edges, on both axes, through the lock. The edge zone is about a seventh of the viewport (40 to 100px), so the finger does not have to touch the edge. The speed grows with the depth in the zone. The top zone starts below the sticky edit bar. Auto-scroll waits for a first move: a module pressed near an edge does not scroll away at once.
 - Escape cancels.
-- During the drag the other modules move to the preview order. A dashed placeholder marks the drop slot.
-- Drop index (`pickDropIndex`): every index is tried. The slot whose center is the closest to the dragged module's center wins. The current index wins unless another one is 12px closer. The result is a pure function of the pointer, so it does not flicker.
+- During the drag the other modules move to the preview. A dashed placeholder marks the drop slot. Only the module's old and new columns move.
+- Drop (`pickDrop`), computed on the other modules laid out without the dragged one, so it does not flicker:
+  - Column on this screen: the one under the module's left edge, moved left when its span does not fit.
+  - Place: below every module of those columns whose middle is above the dragged module's middle. In the list, right after the last of them (else right before the first module below it).
+  - Stored column: the one of the module just above it that starts in the same column, else of the module just below it, else the column itself. Where columns merged (a home arranged on 4 columns, edited on a phone), "under that module" keeps the module with that neighbour on every screen: dropped between the end of one column and the start of the next, it joins the column above.
+  - A full-width module keeps its column; only its place changes.
+- A new module goes to the bottom of the lowest run of columns its span needs, on the screen where it is added.
 
 ### Keyboard
 
-The drag handle is a button. Arrow keys move the module by one, Home and End to
-the ends. An `aria-live` region announces the new position.
+The drag handle is a button. Up and Down move the module one place in its
+columns, Home and End to their top and bottom. Left and Right move it to the
+next column, at the same height (the drop rules above). The handle's label and
+an `aria-live` region give the column and the position in it.
 
 ## Settings → Home
 

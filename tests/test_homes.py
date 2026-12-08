@@ -81,6 +81,26 @@ def test_unknown_module_types_survive():
     ]
 
 
+def test_module_columns_are_kept_when_valid_and_dropped_otherwise():
+    modules = [
+        {"key": "a", "type": "t", "column": {"index": 2, "of": 4}},
+        {"key": "b", "type": "t", "column": {"index": 4, "of": 4}},
+        {"key": "c", "type": "t", "column": {"index": 0, "of": 7}},
+        {"key": "d", "type": "t", "column": {"index": True, "of": 3}},
+        {"key": "e", "type": "t", "column": "1/3"},
+        {"key": "f", "type": "t"},
+    ]
+    clean = homes.sanitize_homes_config({"homes": [{"id": "h", "name": "H", "modules": modules}]})
+    assert clean["homes"][0]["modules"] == [
+        {"key": "a", "type": "t", "span": 1, "column": {"index": 2, "of": 4}},
+        {"key": "b", "type": "t", "span": 1},
+        {"key": "c", "type": "t", "span": 1},
+        {"key": "d", "type": "t", "span": 1},
+        {"key": "e", "type": "t", "span": 1},
+        {"key": "f", "type": "t", "span": 1},
+    ]
+
+
 def test_limits_are_applied():
     config = {"homes": [
         {"id": f"h{i}", "name": "x" * 500, "modules": [{"key": f"m{j}", "type": "t"} for j in range(300)]}

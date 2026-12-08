@@ -139,7 +139,12 @@ const addableModuleTypes = computed(() => {
 
 function onAddModule(event) {
     const type = event.detail?.item?.value
-    if (type && currentHome.value) homesStore.addModule(currentHome.value.id, type)
+    if (!type || !currentHome.value) return
+    const grid = moduleGridRef.value
+    homesStore.addModule(currentHome.value.id, type, {
+        column: grid?.newModuleColumn(type) ?? null,
+        columns: grid?.shownColumns() ?? null,
+    })
 }
 
 const widthOptions = computed(() => [
@@ -147,16 +152,19 @@ const widthOptions = computed(() => [
     { value: 'wide', label: t('home.edit.widthWide'), icon: 'up-right-and-down-left-from-center' },
 ])
 
-function onModuleMove(from, to) {
-    homesStore.moveModule(currentHome.value.id, from, to)
+// The grid gives the columns shown with each change (`columns`), and where a new module goes.
+const moduleGridRef = ref(null)
+
+function onModuleArrange(entries) {
+    homesStore.arrangeModules(currentHome.value.id, entries)
 }
 
-function onModuleRemove(key) {
-    homesStore.removeModule(currentHome.value.id, key)
+function onModuleRemove(key, columns = null) {
+    homesStore.removeModule(currentHome.value.id, key, columns)
 }
 
-function onModuleSpan(key, span) {
-    homesStore.setModuleSpan(currentHome.value.id, key, span)
+function onModuleSpan(key, span, columns = null) {
+    homesStore.setModuleSpan(currentHome.value.id, key, span, columns)
 }
 
 // The logo and the title always share one line: the title's font shrinks when
@@ -325,12 +333,13 @@ onBeforeUnmount(() => {
                     <!-- The home's modules -->
                     <HomeModuleGrid
                         v-else
+                        ref="moduleGridRef"
                         :key="currentHome.id"
                         :home-id="currentHome.id"
                         :modules="shownModules"
                         :editing="editing"
                         :page-inset-top="editBarBottom"
-                        @move="onModuleMove"
+                        @arrange="onModuleArrange"
                         @remove="onModuleRemove"
                         @span="onModuleSpan"
                     />

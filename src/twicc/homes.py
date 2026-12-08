@@ -7,7 +7,9 @@ adaptive grid. Official homes are defined in the frontend code
 the user's side only:
 
 - ``homes``: the custom homes, each ``{"id", "name", "width", "modules"}``,
-  where ``modules`` is an ordered list of ``{"key", "type", "span"}``;
+  where ``modules`` is an ordered list of ``{"key", "type", "span"}``, plus an
+  optional ``"column": {"index", "of"}`` (the position the user chose: column
+  ``index`` of a grid of ``of`` columns; absent = placed automatically);
 - ``defaultHomeId``: the home shown when the home page opens (an official or a
   custom id, ``None`` = the frontend's built-in default);
 - ``hiddenHomeIds``: homes left out of the home switcher;
@@ -34,6 +36,7 @@ MAX_ID_LENGTH = 100
 HOME_WIDTHS = frozenset({"narrow", "wide"})
 FULL_SPAN = "full"
 MAX_SPAN = 6
+MAX_COLUMNS = 6
 
 
 def _clean_id(value: object) -> str | None:
@@ -54,6 +57,20 @@ def _clean_span(value: object) -> int | str:
     return 1
 
 
+def _is_int(value: object) -> bool:
+    # bool is an int subclass: reject it explicitly.
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _clean_column(value: object) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    index, of = value.get("index"), value.get("of")
+    if not (_is_int(of) and 1 <= of <= MAX_COLUMNS and _is_int(index) and 0 <= index < of):
+        return None
+    return {"index": index, "of": of}
+
+
 def _clean_module(module: object) -> dict | None:
     if not isinstance(module, dict):
         return None
@@ -61,7 +78,11 @@ def _clean_module(module: object) -> dict | None:
     module_type = _clean_id(module.get("type"))
     if key is None or module_type is None:
         return None
-    return {"key": key, "type": module_type, "span": _clean_span(module.get("span"))}
+    cleaned = {"key": key, "type": module_type, "span": _clean_span(module.get("span"))}
+    column = _clean_column(module.get("column"))
+    if column is not None:
+        cleaned["column"] = column
+    return cleaned
 
 
 def _clean_home(home: object) -> dict | None:

@@ -23,7 +23,7 @@ function setup(storeState = {}, homesState = {}) {
         calls: [],
         showHome(id) { this.calls.push(['showHome', id]) },
         addModule(...args) { this.calls.push(['addModule', ...args]) },
-        moveModule(...args) { this.calls.push(['moveModule', ...args]) },
+        arrangeModules(...args) { this.calls.push(['arrangeModules', ...args]) },
         removeModule(...args) { this.calls.push(['removeModule', ...args]) },
         setModuleSpan(...args) { this.calls.push(['setModuleSpan', ...args]) },
         ...homesState,
@@ -157,15 +157,18 @@ test('Editing an official home asks for a copy; a custom home enters the edit mo
     const custom = setup({}, { currentHome: { id: 'custom-a', official: false, width: 'wide', modules: [] } })
     custom.state.startEditing()
     assert.equal(custom.state.editing.value, true)
-    custom.state.onModuleMove(0, 1)
-    custom.state.onModuleRemove('p')
+    const column = { index: 1, of: 3 }
+    custom.state.onModuleArrange([{ key: 'p', column }])
+    custom.state.onModuleRemove('p', { t: column })
     custom.state.onModuleSpan('t', 2)
+    custom.state.moduleGridRef.value = { newModuleColumn: (type) => (type === 'statistics' ? column : null), shownColumns: () => ({ t: column }) }
     custom.state.onAddModule({ detail: { item: { value: 'statistics' } } })
-    assert.deepEqual(custom.homes.calls, [
-        ['moveModule', 'custom-a', 0, 1],
-        ['removeModule', 'custom-a', 'p'],
-        ['setModuleSpan', 'custom-a', 't', 2],
-        ['addModule', 'custom-a', 'statistics'],
+    // The harness runs the component in its own context: compare plain copies.
+    assert.deepEqual(JSON.parse(JSON.stringify(custom.homes.calls)), [
+        ['arrangeModules', 'custom-a', [{ key: 'p', column }]],
+        ['removeModule', 'custom-a', 'p', { t: column }],
+        ['setModuleSpan', 'custom-a', 't', 2, null],
+        ['addModule', 'custom-a', 'statistics', { column, columns: { t: column } }],
     ])
     custom.state.stopEditing()
     assert.equal(custom.state.editing.value, false)

@@ -16,7 +16,7 @@
 
 import { defineStore } from 'pinia'
 import { i18n } from '../i18n/index.js'
-import { moveEntry } from '../homes/masonry.js'
+import { cleanColumn, moveEntry } from '../homes/masonry.js'
 import {
     cloneModules,
     copyName,
@@ -56,6 +56,22 @@ function translate(key) {
 }
 
 /** How a configuration reaches the backend. Replaced by the tests. */
+/** A copy of `module` placed in `column` (a well-formed column), or left as is. */
+function placed(module, column) {
+    const clean = cleanColumn(column)
+    return clean ? { ...module, column: clean } : module
+}
+
+/**
+ * The modules, each one without a column placed in `columns[key]`. The grid gives
+ * the columns every module shows in right now: the first change to a home placed
+ * automatically keeps it as the user sees it (nothing moves when it is saved).
+ */
+function withColumns(modules, columns) {
+    if (!columns) return modules
+    return modules.map((module) => (module.column ? module : placed(module, columns[module.key])))
+}
+
 export const homesTransport = {
     async send(config) {
         const { sendHomes } = await import('../composables/useWebSocket')
@@ -211,39 +227,49 @@ export const useHomesStore = defineStore('homes', {
         },
 
         /**
-         * Move a module of a custom home. `from` and `to` are indexes among the
-         * modules the page shows (known types only): a module of an unknown type
-         * keeps its stored index.
+         * Arrange the modules of a custom home after a move: `entries` are the modules
+         * the page shows (known types only), in their new order, each with its column
+         * (`{ key, column }`). A module of an unknown type keeps its stored index.
          */
-        moveModule(id, from, to) {
+        arrangeModules(id, entries) {
             this._updateCustom(id, (home) => {
+                const byKey = new Map(entries.map((entry) => [entry.key, entry]))
                 const indexes = home.modules.flatMap((module, index) => (getHomeModuleType(module.type) ? [index] : []))
+                const shown = indexes.map((index) => home.modules[index])
+                if (shown.length !== entries.length || shown.some((module) => !byKey.has(module.key))) return {}
+                const ordered = entries.map((entry) => placed(shown.find((module) => module.key === entry.key), entry.column))
                 const modules = [...home.modules]
-                const visible = moveEntry(indexes.map((index) => modules[index]), from, to)
-                indexes.forEach((index, i) => { modules[index] = visible[i] })
+                indexes.forEach((index, i) => { modules[index] = ordered[i] })
                 return { modules }
             })
         },
 
-        /** Add a module at the end of a custom home. Returns its key. */
-        addModule(id, type) {
+        /**
+         * Add a module at the end of a custom home. Returns its key.
+         * `column`: where it goes (else placed automatically). `columns`: see `withColumns`.
+         */
+        addModule(id, type, { column = null, columns = null } = {}) {
             const entry = getHomeModuleType(type)
             if (!entry) return null
             let key = null
             this._updateCustom(id, (home) => {
                 key = newModuleKey(type, home.modules.map((module) => module.key))
-                return { modules: [...home.modules, { key, type, span: entry.defaultSpan }] }
+                return { modules: [...withColumns(home.modules, columns), placed({ key, type, span: entry.defaultSpan }, column)] }
             })
             return key
         },
 
-        removeModule(id, key) {
-            this._updateCustom(id, (home) => ({ modules: home.modules.filter((module) => module.key !== key) }))
+        /** `columns`: see `withColumns`. */
+        removeModule(id, key, columns = null) {
+            this._updateCustom(id, (home) => ({
+                modules: withColumns(home.modules, columns).filter((module) => module.key !== key),
+            }))
         },
 
-        setModuleSpan(id, key, span) {
+        /** `columns`: see `withColumns`. */
+        setModuleSpan(id, key, span, columns = null) {
             this._updateCustom(id, (home) => ({
-                modules: home.modules.map((module) => (module.key === key ? { ...module, span } : module)),
+                modules: withColumns(home.modules, columns).map((module) => (module.key === key ? { ...module, span } : module)),
             }))
         },
     },

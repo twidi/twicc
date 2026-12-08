@@ -2,14 +2,15 @@
 //
 // Stored shape (homes.json, mirrored by `src/twicc/homes.py`):
 //   {
-//     homes: [{ id, name, width: 'narrow'|'wide', modules: [{ key, type, span }] }],  // custom homes only
+//     homes: [{ id, name, width: 'narrow'|'wide', modules: [{ key, type, span, column? }] }],  // custom homes only
+//       column: { index, of }, the position the user chose (masonry.js); absent = placed automatically
 //     defaultHomeId: string|null,   // null = DEFAULT_HOME_ID
 //     hiddenHomeIds: string[],      // left out of the home switcher
 //     order: string[],              // switcher order; missing ids are appended
 //   }
 // Official homes come from `officialHomes.js` and are merged in here.
 
-import { FULL_SPAN } from './masonry.js'
+import { cleanColumn, FULL_SPAN } from './masonry.js'
 import { CUSTOM_HOME_ID_PREFIX, DEFAULT_HOME_ID, OFFICIAL_HOMES } from './officialHomes.js'
 
 export const HOME_WIDTHS = ['narrow', 'wide']
@@ -47,7 +48,10 @@ export function cloneModules(modules) {
         const type = cleanId(raw.type)
         if (!key || !type || seen.has(key)) continue
         seen.add(key)
-        result.push({ key, type, span: cleanSpan(raw.span) })
+        const module = { key, type, span: cleanSpan(raw.span) }
+        const column = cleanColumn(raw.column)
+        if (column) module.column = column
+        result.push(module)
     }
     return result
 }

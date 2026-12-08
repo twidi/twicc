@@ -42,7 +42,7 @@ test('copying an official home creates an editable custom home next to it', (con
 test('official homes cannot be changed', (context) => {
     const { store, sent } = setup(context)
     store.renameHome('classic', 'Other')
-    store.moveModule('classic', 0, 1)
+    store.arrangeModules('classic', [])
     store.deleteHome('classic')
     store.addModule('classic', 'timeline')
     assert.equal(sent.length, 0)
@@ -56,8 +56,11 @@ test('modules of a custom home can be added, moved, resized and removed', (conte
     assert.equal(store.addModule(id, 'projects'), 'projects')
     assert.equal(store.addModule(id, 'timeline'), 'timeline')
     assert.equal(store.addModule(id, 'not-a-module'), null)
-    store.moveModule(id, 1, 0)
-    assert.deepEqual(store.getHome(id).modules.map((module) => module.key), ['timeline', 'projects'])
+    store.arrangeModules(id, [{ key: 'timeline', column: { index: 1, of: 3 } }, { key: 'projects', column: { index: 0, of: 3 } }])
+    assert.deepEqual(store.getHome(id).modules.map((module) => [module.key, module.column]), [
+        ['timeline', { index: 1, of: 3 }],
+        ['projects', { index: 0, of: 3 }],
+    ])
     store.setModuleSpan(id, 'timeline', 2)
     assert.equal(store.getHome(id).modules[0].span, 2)
     store.removeModule(id, 'timeline')
@@ -73,8 +76,36 @@ test('a move skips the modules of unknown types, which keep their index', (conte
         { key: 'c', type: 'workspaces' },
     ] }] })
     // Shown modules: a, b, c. Move "a" to the last shown index.
-    store.moveModule('custom-x', 0, 2)
+    const column = { index: 0, of: 2 }
+    store.arrangeModules('custom-x', ['b', 'c', 'a'].map((key) => ({ key, column })))
     assert.deepEqual(store.getHome('custom-x').modules.map((module) => module.key), ['b', 'future', 'c', 'a'])
+    // An arrangement that does not list the shown modules exactly is ignored.
+    store.arrangeModules('custom-x', [{ key: 'a', column }])
+    assert.deepEqual(store.getHome('custom-x').modules.map((module) => module.key), ['b', 'future', 'c', 'a'])
+})
+
+test('the first change to a home placed automatically keeps the columns shown', (context) => {
+    const { store } = setup(context)
+    store.applyConfig({ homes: [{ id: 'custom-x', name: 'X', modules: [
+        { key: 'a', type: 'projects' },
+        { key: 'b', type: 'timeline', column: { index: 2, of: 3 } },
+        { key: 'c', type: 'workspaces' },
+    ] }] })
+    const shown = { a: { index: 0, of: 3 }, b: { index: 1, of: 3 }, c: { index: 1, of: 3 } }
+    store.setModuleSpan('custom-x', 'a', 2, shown)
+    // Placed modules keep their own column; the others take the one shown.
+    assert.deepEqual(store.getHome('custom-x').modules.map((module) => [module.key, module.span, module.column]), [
+        ['a', 2, { index: 0, of: 3 }],
+        ['b', 1, { index: 2, of: 3 }],
+        ['c', 1, { index: 1, of: 3 }],
+    ])
+    store.removeModule('custom-x', 'c', shown)
+    assert.equal(store.addModule('custom-x', 'statistics', { column: { index: 2, of: 3 } }), 'statistics')
+    assert.deepEqual(store.getHome('custom-x').modules.map((module) => [module.key, module.column]), [
+        ['a', { index: 0, of: 3 }],
+        ['b', { index: 2, of: 3 }],
+        ['statistics', { index: 2, of: 3 }],
+    ])
 })
 
 test('the default home is always visible, and deleting it falls back to the built-in default', (context) => {

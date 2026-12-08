@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { columnCount, columnWidth, effectiveSpan, layoutMasonry, moveEntry, pickDropIndex } from './masonry.js'
+import { cleanColumn, columnCount, columnStart, columnWidth, effectiveSpan, layoutMasonry, moveEntry, pickDrop } from './masonry.js'
 
 const GAP = 10
 const MIN_WIDTH = 300
@@ -48,11 +48,11 @@ test('each module goes to the lowest run of columns, leftmost on a tie', () => {
         { key: 'c', span: 1, height: 40 },
         { key: 'd', span: 1, height: 10 },
     ], grid(3))
-    assert.deepEqual(positions.a, { x: 0, y: 0, width: 100, span: 1 })
-    assert.deepEqual(positions.b, { x: 110, y: 0, width: 100, span: 1 })
-    assert.deepEqual(positions.c, { x: 220, y: 0, width: 100, span: 1 })
+    assert.deepEqual(positions.a, { x: 0, y: 0, width: 100, span: 1, start: 0 })
+    assert.deepEqual(positions.b, { x: 110, y: 0, width: 100, span: 1, start: 1 })
+    assert.deepEqual(positions.c, { x: 220, y: 0, width: 100, span: 1, start: 2 })
     // b and c end at the same height: the leftmost wins.
-    assert.deepEqual(positions.d, { x: 110, y: 50, width: 100, span: 1 })
+    assert.deepEqual(positions.d, { x: 110, y: 50, width: 100, span: 1, start: 1 })
 })
 
 test('a wide module waits for the lowest run of adjacent columns', () => {
@@ -64,8 +64,8 @@ test('a wide module waits for the lowest run of adjacent columns', () => {
         { key: 'e', span: 'full', height: 10 },
     ], grid(3))
     // Runs of two: [a, b] ends at 110, [b, c] ends at 60.
-    assert.deepEqual(positions.d, { x: 110, y: 60, width: 210, span: 2 })
-    assert.deepEqual(positions.e, { x: 0, y: 110, width: 320, span: 3 })
+    assert.deepEqual(positions.d, { x: 110, y: 60, width: 210, span: 2, start: 1 })
+    assert.deepEqual(positions.e, { x: 0, y: 110, width: 320, span: 3, start: 0 })
     assert.equal(height, 120)
 })
 
@@ -85,31 +85,6 @@ test('moveEntry returns a moved copy and ignores invalid moves', () => {
     assert.deepEqual(moveEntry(list, 2, 0), ['c', 'a', 'b'])
     assert.deepEqual(moveEntry(list, 0, 5), ['a', 'b', 'c'])
     assert.deepEqual(list, ['a', 'b', 'c'])
-})
-
-test('the drop index is the slot closest to the dragged module', () => {
-    const items = [
-        { key: 'a', span: 1, height: 50 },
-        { key: 'b', span: 1, height: 50 },
-        { key: 'c', span: 1, height: 50 },
-    ]
-    // One column of three 50px modules: slots at y = 0, 60, 120 (centers 25, 85, 145).
-    assert.equal(pickDropIndex(items, 'a', { x: 50, y: 25 }, grid(1), 0), 0)
-    assert.equal(pickDropIndex(items, 'a', { x: 50, y: 140 }, grid(1), 0), 2)
-    assert.equal(pickDropIndex(items, 'c', { x: 50, y: 20 }, grid(1), 2), 0)
-    // Three columns: dragging "a" over the third column.
-    assert.equal(pickDropIndex(items, 'a', { x: 270, y: 25 }, grid(3), 0), 2)
-})
-
-test('the current drop index wins unless another one is clearly closer', () => {
-    const items = [
-        { key: 'a', span: 1, height: 50 },
-        { key: 'b', span: 1, height: 50 },
-    ]
-    // Centers: index 0 → 25, index 1 → 85. At y = 60 index 1 is closer by 10px only.
-    assert.equal(pickDropIndex(items, 'a', { x: 50, y: 60 }, grid(1), 0, 12), 0)
-    assert.equal(pickDropIndex(items, 'a', { x: 50, y: 70 }, grid(1), 0, 12), 1)
-    assert.equal(pickDropIndex(items, 'missing', { x: 0, y: 0 }, grid(1), 1), 1)
 })
 
 test('with weights, a module that grows, shrinks or empties moves no module to another column', () => {
@@ -148,13 +123,82 @@ test('with weights, the measured heights set the vertical positions', () => {
     assert.equal(height, 120)
 })
 
-test('the drop index counts the weights', () => {
-    // "a" is short but weighs a lot: the module after it goes to the second column.
-    const items = [
-        { key: 'a', span: 1, height: 10, weight: 200 },
-        { key: 'b', span: 1, height: 10, weight: 10 },
-    ]
-    // Dragging "b" before "a" puts it in the first column; after "a", in the second.
-    assert.equal(pickDropIndex(items, 'b', { x: 160, y: 5 }, grid(2), 0), 1)
-    assert.equal(pickDropIndex(items, 'b', { x: 50, y: 5 }, grid(2), 1), 0)
+test('a column is well formed or dropped', () => {
+    assert.deepEqual(cleanColumn({ index: 2, of: 4 }), { index: 2, of: 4 })
+    for (const bad of [null, 'x', { index: 4, of: 4 }, { index: -1, of: 4 }, { index: 0, of: 7 }, { index: 0, of: 0 }, { index: 1.5, of: 4 }]) {
+        assert.equal(cleanColumn(bad), null, JSON.stringify(bad))
+    }
+})
+
+test('a placed module keeps its position across the width on every column count', () => {
+    // Columns of a 6-column grid, on 4, 3, 2 and 1 columns: neighbours merge, left stays left.
+    const on = (columns) => [0, 1, 2, 3, 4, 5].map((index) => columnStart({ index, of: 6 }, 1, columns))
+    assert.deepEqual(on(6), [0, 1, 2, 3, 4, 5])
+    assert.deepEqual(on(4), [0, 0, 1, 2, 2, 3])
+    assert.deepEqual(on(3), [0, 0, 1, 1, 2, 2])
+    assert.deepEqual(on(2), [0, 0, 0, 1, 1, 1])
+    assert.deepEqual(on(1), [0, 0, 0, 0, 0, 0])
+    // A wide module moves left to fit: columns 2 and 3 of 3 become 1 and 2 of 2.
+    assert.equal(columnStart({ index: 1, of: 3 }, 2, 2), 0)
+})
+
+test('placed modules stay in their column whatever the heights', () => {
+    const layout = (height) => layoutMasonry([
+        { key: 'a', span: 1, height, column: { index: 0, of: 3 } },
+        { key: 'b', span: 1, height: 10, column: { index: 2, of: 3 } },
+        { key: 'c', span: 1, height: 10, column: { index: 0, of: 3 } },
+        { key: 'd', span: 2, height: 10, column: { index: 1, of: 3 } },
+    ], grid(3)).positions
+    for (const height of [0, 10, 500]) {
+        const positions = layout(height)
+        assert.deepEqual(['a', 'b', 'c', 'd'].map((key) => positions[key].start), [0, 2, 0, 1], `height ${height}`)
+    }
+    // "c" is under "a", "d" (columns 2 and 3) is under "b".
+    assert.equal(layout(500).c.y, 510)
+    assert.equal(layout(500).d.y, 20)
+    // The empty column 2 stays empty: "d" starts at the top of its columns' real end.
+    assert.equal(layout(0).c.y, 0)
+})
+
+const placed = (key, index, of, height = 50, span = 1) => ({ key, span, height, column: { index, of } })
+
+test('a drop goes under the modules above it, in the column under the left edge', () => {
+    // Three columns: a / b, c / d.
+    const items = [placed('a', 0, 3), placed('b', 0, 3), placed('c', 1, 3), placed('d', 2, 3)]
+    // "d" dropped in column 2 (left edge near x = 110), its middle at y = 80: under "c".
+    assert.deepEqual(pickDrop(items, 'd', { left: 100, middle: 80 }, grid(3)), { index: 3, column: { index: 1, of: 3 } })
+    // In column 1 between "a" (middle 25) and "b" (middle 85): after "a", with a's column.
+    assert.deepEqual(pickDrop(items, 'd', { left: 0, middle: 50 }, grid(3)), { index: 1, column: { index: 0, of: 3 } })
+    // At the top of column 1: before "a".
+    assert.deepEqual(pickDrop(items, 'd', { left: 0, middle: 5 }, grid(3)), { index: 0, column: { index: 0, of: 3 } })
+    // Missing key.
+    assert.equal(pickDrop(items, 'zz', { left: 0, middle: 0 }, grid(3)), null)
+})
+
+test('a drop where columns merged takes the column of the module above it', () => {
+    // Arranged on 4 columns, shown on 1: a (col 2 of 4) then b (col 3 of 4).
+    const items = [placed('a', 1, 4), placed('b', 2, 4), placed('new', 0, 4)]
+    // "new" dropped between a (middle 25) and b (middle 85): under a, in a's column.
+    assert.deepEqual(pickDrop(items, 'new', { left: 0, middle: 50 }, grid(1)), { index: 1, column: { index: 1, of: 4 } })
+    // Above a: nothing above, so it takes a's column (the module below).
+    assert.deepEqual(pickDrop(items, 'new', { left: 0, middle: 5 }, grid(1)), { index: 0, column: { index: 1, of: 4 } })
+})
+
+test('a drop in an empty column takes that column', () => {
+    const items = [placed('a', 0, 3), placed('b', 0, 3)]
+    assert.deepEqual(pickDrop(items, 'b', { left: 220, middle: 25 }, grid(3)), { index: 1, column: { index: 2, of: 3 } })
+})
+
+test('a wide module is dropped where it fits, and a full one keeps its column', () => {
+    const items = [placed('a', 0, 3), placed('w', 0, 3, 50, 2), { key: 'f', span: 'full', height: 50 }]
+    // Two columns wide, left edge over the last column: moved left to columns 2 and 3, before
+    // "f" (the first module below it in its columns; "a" is not in them).
+    assert.deepEqual(pickDrop(items, 'w', { left: 220, middle: 5 }, grid(3)), { index: 1, column: { index: 1, of: 3 } })
+    assert.deepEqual(pickDrop(items, 'f', { left: 220, middle: 5 }, grid(3)), { index: 0, column: { index: 0, of: 3 } })
+})
+
+test('a neighbour moved left by its own span does not lend its column', () => {
+    // "w" (2 wide) wants column 3 of 3 but is moved to column 2; "x" dropped in column 2 under it.
+    const items = [placed('w', 2, 3, 50, 2), placed('x', 0, 3)]
+    assert.deepEqual(pickDrop(items, 'x', { left: 110, middle: 80 }, grid(3)), { index: 1, column: { index: 1, of: 3 } })
 })

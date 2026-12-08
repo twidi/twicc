@@ -88,6 +88,21 @@ test('module keys and copy names are unique', () => {
     assert.equal(copyName('Home', ['Home', 'home (COPY)'], format), 'Home (copy 2)')
 })
 
+test('a module column is kept when valid and dropped otherwise', () => {
+    const modules = cloneModules([
+        { key: 'a', type: 't', column: { index: 2, of: 4 } },
+        { key: 'b', type: 't', column: { index: 4, of: 4 } },
+        { key: 'c', type: 't', column: '1/3' },
+        { key: 'd', type: 't' },
+    ])
+    assert.deepEqual(modules, [
+        { key: 'a', type: 't', span: 1, column: { index: 2, of: 4 } },
+        { key: 'b', type: 't', span: 1 },
+        { key: 'c', type: 't', span: 1 },
+        { key: 'd', type: 't', span: 1 },
+    ])
+})
+
 test('cloneModules returns independent entries', () => {
     const source = [{ key: 'a', type: 'projects', span: 2 }]
     const copy = cloneModules(source)
