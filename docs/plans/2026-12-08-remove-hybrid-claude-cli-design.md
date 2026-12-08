@@ -192,8 +192,9 @@ Steps, in order:
    - Skip the step when no `tmux` binary is found.
    - Else run `tmux -L twicc-hybrid<suffix> kill-server` with a 5-second timeout. "No server running"
      is success. A timeout or another failure logs a WARNING.
-   - After a "no server running" result, unlink the stale socket file (best-effort). A tmux server
-     that died without cleanup leaves its file; without the unlink, D4 would spawn tmux at every boot.
+   - After a successful kill or a "no server running" result, unlink the socket file (best-effort).
+     tmux keeps the file after its server exits; without the unlink, D4 would spawn tmux at the next
+     boot again. After a timeout or another failure, the file stays: the server may be alive.
    - This stops orphan `claude` processes of the old mode.
 2. Remove `<data>/hybrid-hooks/` recursively (drop files, `.tmp`, `.status.json`) when it exists. After
    step 1 no hook command polls it any more.

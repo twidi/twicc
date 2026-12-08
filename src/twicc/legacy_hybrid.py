@@ -61,8 +61,10 @@ def cleanup_legacy_hybrid_state() -> None:
 
     1. Kill the legacy tmux server, which stops the orphan ``claude`` CLIs of
        the old mode. Without its socket file (the normal case) no subprocess
-       runs. A socket file without a server is unlinked, so the next startup
-       spawns nothing either.
+       runs. tmux keeps the socket file after its server exits, so the file is
+       unlinked after a kill and when no server runs on it: the next startup
+       spawns nothing. After a timeout or another failure the file stays (the
+       server may be alive), and the next startup tries again.
     2. Remove ``<data>/hybrid-hooks/``: after step 1 no hook command polls it.
 
     ``<data>/hybrid/`` stays: it holds copies of files the user attached to the
@@ -106,22 +108,32 @@ def _kill_legacy_tmux_server() -> None:
         return
     if result.returncode == 0:
         logger.info("Legacy hybrid cleanup: killed the tmux server of socket %s", socket_name)
+        _unlink_socket_file(socket_path)
         return
     output = f"{result.stderr or ''}{result.stdout or ''}".strip()
     if _NO_SERVER_RUNNING in output:
-        # A server that died without cleanup leaves its socket file: drop it, else
-        # every startup would spawn tmux again.
-        try:
-            socket_path.unlink(missing_ok=True)
-        except OSError as exc:
-            logger.warning("Legacy hybrid cleanup: cannot remove stale socket %s: %s", socket_path, exc)
-            return
-        logger.info("Legacy hybrid cleanup: removed the stale tmux socket %s", socket_path)
+        if _unlink_socket_file(socket_path):
+            logger.info("Legacy hybrid cleanup: removed the stale tmux socket %s", socket_path)
         return
     logger.warning(
         "Legacy hybrid cleanup: tmux -L %s kill-server exited with %s: %s",
         socket_name, result.returncode, output,
     )
+
+
+def _unlink_socket_file(socket_path: Path) -> bool:
+    """Unlink the legacy socket file once no server runs on it. Return False (logged) on failure.
+
+    tmux keeps the file after its server exits. Without this, every startup
+    would spawn tmux again. Nothing creates this socket name any more, so
+    nothing reconnects to it. ``missing_ok`` covers a server that removed it.
+    """
+    try:
+        socket_path.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("Legacy hybrid cleanup: cannot remove the tmux socket %s: %s", socket_path, exc)
+        return False
+    return True
 
 
 def _remove_legacy_hooks_dir() -> None:

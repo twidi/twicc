@@ -79,11 +79,17 @@ def read_calls(calls) -> list[str]:
 
 
 def test_kills_the_legacy_server_when_the_socket_file_exists(socket_file, fake_tmux, logs):
+    """tmux keeps its socket file after its server exits: the kill unlinks it, so the next boot spawns nothing."""
     calls = fake_tmux("exit 0")
     cleanup_legacy_hybrid_state()
     assert tmux_socket_suffix() != ""
     assert read_calls(calls) == [f"-L {socket_file.name} kill-server"]
     assert any("killed the tmux server" in r.getMessage() and r.levelno == logging.INFO for r in logs)
+    assert not socket_file.exists()
+    assert not [r for r in logs if r.levelno >= logging.WARNING]
+
+    cleanup_legacy_hybrid_state()
+    assert read_calls(calls) == [f"-L {socket_file.name} kill-server"]
 
 
 def test_stale_socket_file_is_unlinked_then_skipped(socket_file, fake_tmux, logs):
