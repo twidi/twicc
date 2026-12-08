@@ -534,7 +534,8 @@ Backend:
 
 Frontend:
 
-- Footer notice (`SessionItemsList.vue:2965-2975`, CSS `:3214`), key `session.history.hybridDisabled`.
+- Footer read-only banner (amended D1: it replaces the composer, like a stale session; it replaces the
+  notice at `SessionItemsList.vue:2965-2975` and its CSS `:3214`), key `session.history.hybridDisabled`.
 - Move entry disabled (`SessionListItem.vue:757`, `:1142`, `:1156-1159`), `SessionMoveDialog.vue:31`,
   `useSessionMove.js:13`, `utils/sessionMoveEligibility.js:1` (comment), key `session.move.hybrid`.
 

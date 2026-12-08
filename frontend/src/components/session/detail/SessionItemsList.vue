@@ -249,7 +249,7 @@ onBeforeUnmount(() => {
 })
 
 // Legacy of the removed hybrid CLI mode (D1): a former hybrid session cannot run,
-// and the footer shows a notice that explains why.
+// so the footer shows a read-only banner in place of the composer.
 const isHybridSession = computed(() => session.value?.hybrid === true)
 
 // Whether the session is stale (JSONL files deleted, history preserved as read-only)
