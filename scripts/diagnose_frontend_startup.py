@@ -8,13 +8,9 @@ Run with `uvx --with playwright python scripts/diagnose_frontend_startup.py
 All API and WebSocket traffic stays in the test. No TwiCC backend runs.
 Each case uses a new browser context. No user profile or drafts are read.
 
-The seed is a version 11 database. Every seed except `empty` also holds the
-leftovers of the removed ephemeral sessions (spec 2026-12-07 D5): a launched
-entry with its draft message and a flagged in-flight send, an unsent ephemeral
-draft with a flagged failed in-flight send, and an `ephemeralControls` record.
-After an authenticated startup, the app upgrades the database to version 12 and
-purges the launched entry. In the other modes, no hydration runs: the database
-stays at version 11 with its leftovers.
+The seed is a version 11 database. After an authenticated startup, the app
+upgrades it to version 12 and keeps every store and every record. In the other
+modes, no hydration runs: the database stays at version 11, unchanged.
 """
 
 import argparse
@@ -29,18 +25,13 @@ from playwright.sync_api import TimeoutError, sync_playwright
 
 SEED_VERSION = 11
 CURRENT_VERSION = 12
-# The leftovers the authenticated startup purges: the launched entry (keyed by
-# its id) and its in-flight send (keyed to its launch draft id).
-PURGED_SESSION = "fixture-launched"
-PURGED_SEND = "fixture-launched-send"
-KEPT_SEND = "fixture-unsent-send"
 
 SEED = """async ([kind, version]) => {
     const request = indexedDB.open('twicc', version);
     request.onupgradeneeded = () => {
         const db = request.result;
-        for (const name of ['draftMessages', 'draftSessions', 'ephemeralControls',
-            'inflightSends', 'asyncQuestionDrafts']) db.createObjectStore(name);
+        for (const name of ['draftMessages', 'draftSessions', 'inflightSends',
+            'asyncQuestionDrafts']) db.createObjectStore(name);
         for (const name of ['draftMedias', 'draftAttachments']) {
             const store = db.createObjectStore(name, { keyPath: 'id' });
             store.createIndex('sessionId', 'sessionId');
@@ -70,35 +61,6 @@ SEED = """async ([kind, version]) => {
         await new Promise((resolve, reject) => {
             tx.oncomplete = resolve;
             tx.onerror = () => reject(tx.error);
-        });
-        // Ephemeral leftovers, as the removed feature stored them.
-        const leftovers = db.transaction(['draftSessions', 'draftMessages', 'inflightSends',
-            'ephemeralControls'], 'readwrite');
-        const settings = { selected_model: null, permission_mode: null, effort: null,
-            thinking_enabled: null, claude_in_chrome: null, fast_mode: null, context_max: null };
-        const now = Date.now();
-        // A launched entry, rekeyed to its canonical id: purged at load.
-        leftovers.objectStore('draftSessions').put({ ...settings, projectId: 'fixture-project',
-            provider: 'claude_code', title: 'Launched ephemeral run', draft: false, ephemeral: true,
-            ephemeralPhase: 'done', ephemeralDraftId: 'fixture-launched-draft',
-            ephemeralPrompt: { text: 'Private ephemeral prompt' },
-            ephemeralResult: { text: 'Private ephemeral answer' } }, 'fixture-launched');
-        leftovers.objectStore('draftMessages').put({ message: 'Private ephemeral prompt' }, 'fixture-launched');
-        leftovers.objectStore('inflightSends').put({ sessionId: 'fixture-launched-draft',
-            text: 'Private ephemeral prompt', ephemeral: true, sentAt: now }, 'fixture-launched-send');
-        // An unsent ephemeral draft whose launch failed: kept as a normal draft.
-        leftovers.objectStore('draftSessions').put({ ...settings, projectId: 'fixture-project',
-            provider: 'claude_code', title: 'Unsent ephemeral draft', draft: true, ephemeral: true },
-            'fixture-unsent');
-        leftovers.objectStore('draftMessages').put({ message: 'Typed after the failed send' }, 'fixture-unsent');
-        leftovers.objectStore('inflightSends').put({ sessionId: 'fixture-unsent',
-            text: 'Failed ephemeral prompt', ephemeral: true, sentAt: now,
-            failed: { code: 'send_failed', message: 'Not delivered', failedAt: now } }, 'fixture-unsent-send');
-        leftovers.objectStore('ephemeralControls').put({ discard: false, canonicalId: 'fixture-launched' },
-            'fixture-launched-draft');
-        await new Promise((resolve, reject) => {
-            leftovers.oncomplete = resolve;
-            leftovers.onerror = () => reject(leftovers.error);
         });
     }
     db.close();
@@ -133,10 +95,9 @@ SNAPSHOT = """async () => {
 }"""
 
 
-def by_key(entries, *excluded):
-    """Map a snapshot store by key (a compound key becomes a tuple), without the excluded keys."""
-    records = {tuple(key) if isinstance(key, list) else key: value for key, value in entries}
-    return {key: value for key, value in records.items() if key not in excluded}
+def by_key(entries):
+    """Map a snapshot store by key (a compound key becomes a tuple)."""
+    return {tuple(key) if isinstance(key, list) else key: value for key, value in entries}
 
 
 class BuildHandler(SimpleHTTPRequestHandler):
@@ -266,15 +227,7 @@ def check_case(browser, origin, kind, mode, timeout, screenshot_dir):
                         const data = app.config.globalProperties.$pinia._s.get('data');
                         return data.localState.attachmentRecords['fixture-session']?.['fixture-media']
                             && data.localState.draftMessages['fixture-session']?.message === 'First preserved draft'
-                            && data.localState.draftMessages['fixture-second']?.message === 'Second preserved draft'
-                            // Ephemeral leftovers: the unsent draft is a normal draft with its
-                            // failed send; the launched entry never reaches the store.
-                            && data.sessions['fixture-unsent']?.draft === true
-                            && data.localState.draftMessages['fixture-unsent']?.message === 'Typed after the failed send'
-                            && data.localState.failedSends['fixture-unsent']?.['fixture-unsent-send']?.text
-                                === 'Failed ephemeral prompt'
-                            && !data.sessions['fixture-launched'] && !data.sessions['fixture-launched-draft']
-                            && !data.localState.draftMessages['fixture-launched'];
+                            && data.localState.draftMessages['fixture-second']?.message === 'Second preserved draft';
                     }""",
                         timeout=timeout,
                     )
@@ -283,28 +236,21 @@ def check_case(browser, origin, kind, mode, timeout, screenshot_dir):
         after = page.evaluate(SNAPSHOT)
         before_stores, after_stores = before["stores"], after["stores"]
         assert before["version"] == SEED_VERSION, f"Seed at version {before['version']}"
-        # Every draft message except the purged entry's is unchanged, whatever the mode.
-        assert by_key(after_stores["draftMessages"], PURGED_SESSION) == by_key(
-            before_stores["draftMessages"], PURGED_SESSION
-        ), "Draft messages changed"
+        # The draft messages and the legacy payload are unchanged, whatever the mode.
+        assert by_key(after_stores["draftMessages"]) == by_key(before_stores["draftMessages"]), "Draft messages changed"
         assert after_stores["draftMedias"] == before_stores["draftMedias"], "Legacy payload changed"
         if mode != "authenticated":
             # No hydration and no upgrade without a successful bootstrap.
             assert after == before, "The database changed without a successful bootstrap"
         elif mounted:
             assert after["version"] == CURRENT_VERSION, f"Database at version {after['version']}"
-            assert "ephemeralControls" not in after_stores, "The retired ephemeralControls store survived"
+            # The upgrade keeps every store and every record.
+            assert set(after_stores) == set(before_stores), f"Stores: {set(before_stores)} -> {set(after_stores)}"
+            for name, entries in before_stores.items():
+                missing = set(by_key(entries)) - set(by_key(after_stores[name]))
+                assert not missing, f"Records lost in {name}: {missing}"
         if kind != "empty" and mode == "authenticated" and mounted:
             assert any(record["id"] == "fixture-media" for _key, record in after_stores["draftAttachments"])
-            # The launched entry and its records are gone; the unsent draft is kept, flag included.
-            assert PURGED_SESSION not in by_key(after_stores["draftMessages"]), "Launched draft message kept"
-            assert by_key(after_stores["draftSessions"]) == by_key(before_stores["draftSessions"], PURGED_SESSION)
-            sends = by_key(after_stores["inflightSends"])
-            assert set(sends) == set(by_key(before_stores["inflightSends"], PURGED_SEND)), (
-                f"In-flight sends: {set(sends)}"
-            )
-            assert sends[KEPT_SEND]["text"] == "Failed ephemeral prompt", "Failed send text changed"
-            assert sends[KEPT_SEND]["failed"]["code"] == "send_failed", "Failed send lost its failure"
         expected_error = "Access blocked" if mode == "denied" else "Backend unreachable"
         unexpected = [
             error

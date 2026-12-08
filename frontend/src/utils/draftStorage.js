@@ -7,7 +7,7 @@ import { i18n } from '../i18n/index.js'
 const DB_NAME = 'twicc'
 // v9 (draftAttachments) and v10 (asyncQuestionDrafts) were created
 // independently; v11 is above both and creates whichever store is missing.
-// v12 deletes the retired stores (RETIRED_STORES).
+// v12 changes no store.
 const DB_VERSION = 12
 const DRAFT_MESSAGES_STORE = 'draftMessages'
 const DRAFT_SESSIONS_STORE = 'draftSessions'
@@ -17,10 +17,6 @@ const INFLIGHT_SENDS_STORE = 'inflightSends'
 const PENDING_REQUEST_DRAFTS_STORE = 'pendingRequestDrafts'
 const DRAFT_ATTACHMENTS_STORE = 'draftAttachments'
 const ASYNC_QUESTION_DRAFTS_STORE = 'asyncQuestionDrafts'
-// Stores of removed features, deleted by the upgrade when present and never
-// created again. `ephemeralControls`: the control intentions of the removed
-// ephemeral sessions (spec 2026-12-07 D5).
-const RETIRED_STORES = ['ephemeralControls']
 
 let dbPromise = null
 
@@ -85,10 +81,6 @@ export function getDb() {
 
             request.onupgradeneeded = (event) => {
                 const db = event.target.result
-                // Delete the stores of removed features (v12)
-                for (const name of RETIRED_STORES) {
-                    if (db.objectStoreNames.contains(name)) db.deleteObjectStore(name)
-                }
                 // Create draftMessages store if not exists (v1)
                 if (!db.objectStoreNames.contains(DRAFT_MESSAGES_STORE)) {
                     db.createObjectStore(DRAFT_MESSAGES_STORE)

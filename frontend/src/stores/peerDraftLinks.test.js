@@ -5,7 +5,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { addPeerMessageLink, removePeerMessageLink, restorePeerMessageIds } from '../utils/peerDraftLinks.js'
-import { isLaunchedEphemeralRecord, serializeDraftSession } from '../utils/draftSessions.js'
+import { serializeDraftSession } from '../utils/draftSessions.js'
 import { moveSessionKeyed } from '../utils/sendAnchor.js'
 
 const source = readFileSync(new URL('./data.js', import.meta.url), 'utf8')
@@ -24,14 +24,8 @@ function fixture({ drafts = {} } = {}) {
             posts.push({ url, body: JSON.parse(options.body) })
             return { ok: true }
         },
-        // hydrateDraftSessions (its ephemeral leftover purge: ephemeralLeftovers.test.js)
+        // hydrateDraftSessions
         getAllDraftSessions: async () => drafts,
-        isLaunchedEphemeralRecord,
-        deleteDraftSessionFromDb: async () => {},
-        deleteDraftMessage: async () => {},
-        deleteAllDraftMediasForSession: async () => {},
-        deleteDraftAttachmentsBySession: async () => {},
-        sweepPendingRequestDrafts: async () => 0,
         useSettingsStore: () => ({ defaultProvider: 'claude_code' }),
         resolveProjectDefaultProvider: () => null,
         // bindDraftSession: its lazy router import, stubbed.
@@ -189,16 +183,8 @@ test('a bound draft without bubble or optimistic message does not recompute', as
     assert.deepEqual(recomputed, [])
 })
 
-test('a hydrated record is a normal draft, even without a draft flag or with an old ephemeral flag', async () => {
-    const { store } = fixture({
-        drafts: {
-            noflag: { projectId: 'p', provider: 'claude_code' },
-            // An unsent ephemeral draft stored before the removal stays a normal draft (D5).
-            flagged: { projectId: 'p', provider: 'claude_code', draft: true, ephemeral: true },
-        },
-    })
+test('a hydrated record is a draft, even without a draft flag', async () => {
+    const { store } = fixture({ drafts: { noflag: { projectId: 'p', provider: 'claude_code' } } })
     await store.hydrateDraftSessions()
     assert.equal(store.sessions.noflag.draft, true)
-    assert.equal(store.sessions.flagged.draft, true)
-    assert.equal('ephemeral' in store.sessions.flagged, false)
 })

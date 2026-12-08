@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict'
 import { it } from 'node:test'
 
-const mainStores = ['ephemeralControls', 'draftMessages', 'draftSessions', 'draftMedias',
+const mainStores = ['draftMessages', 'draftSessions', 'draftMedias',
     'codeComments', 'inflightSends', 'pendingRequestDrafts']
-// Stores of removed features: the only ones an upgrade may delete (spec 2026-12-07 D5).
-const RETIRED_STORES = ['ephemeralControls']
 
 // Node has no IndexedDB. Model its version gate and missing-store error, then
 // run the production upgrade and transaction helpers against preserved records.
@@ -19,10 +17,7 @@ function database(version, names) {
             records.set(name, new Map())
             return { createIndex() {} }
         },
-        deleteObjectStore(name) {
-            if (!RETIRED_STORES.includes(name)) assert.fail(`An upgrade must preserve existing stores: ${name}`)
-            records.delete(name)
-        },
+        deleteObjectStore(name) { assert.fail(`An upgrade must preserve existing stores: ${name}`) },
         transaction(names) {
             const stores = Array.isArray(names) ? names : [names]
             if (stores.some(name => !records.has(name))) {
@@ -68,7 +63,7 @@ for (const fixture of [
     { name: 'v9 forking schema missing question drafts', version: 9, stores: [...mainStores, 'forkDrafts'] },
     { name: 'v8 main schema', version: 8, stores: mainStores },
     { name: 'v9 question schema with an unknown store', version: 9, stores: [...mainStores, 'asyncQuestionDrafts', 'unknownDrafts'] },
-    { name: 'v11 schema holding the retired ephemeral store', version: 11, stores: [...mainStores, 'draftAttachments', 'asyncQuestionDrafts'] },
+    { name: 'v11 schema', version: 11, stores: [...mainStores, 'draftAttachments', 'asyncQuestionDrafts'] },
 ]) {
     it(`upgrades ${fixture.name}, preserving records and enabling durable answers and send staging`, async () => {
         const previous = globalThis.indexedDB
@@ -109,10 +104,6 @@ for (const fixture of [
             assert.deepEqual(records.get('draftMessages').get('s'), { message: '' })
             assert.deepEqual(records.get('asyncQuestionDrafts').get('s'), { choices: {} })
             for (const [name, entries] of original) {
-                if (RETIRED_STORES.includes(name)) {
-                    assert.equal(records.has(name), false, `${name} is deleted`)
-                    continue
-                }
                 assert.deepEqual(records.get(name).get('existing'), entries.get('existing'), name)
             }
             assert.equal(db.version, 12)

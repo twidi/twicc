@@ -102,10 +102,7 @@ function createDatabaseFake(name, version, stores = new Map()) {
             stores.set(storeName, store)
             return store
         },
-        deleteObjectStore(storeName) {
-            if (!RETIRED_STORES.includes(storeName)) assert.fail(`An upgrade must preserve existing stores: ${storeName}`)
-            stores.delete(storeName)
-        },
+        deleteObjectStore(storeName) { assert.fail(`An upgrade must preserve existing stores: ${storeName}`) },
         transaction(storeName) {
             // Requests settle in microtasks; the transaction completes after them.
             const tx = { oncomplete: null, onerror: null, onabort: null, objectStore: requested => stores.get(requested ?? storeName) }
@@ -150,11 +147,7 @@ function createIndexedDbFake({ existingVersion = 0, existingStores = [] } = {}) 
     return fake
 }
 
-// Stores of removed features: the only ones an upgrade may delete (spec 2026-12-07 D5).
-const RETIRED_STORES = ['ephemeralControls']
-
 const VERSION_8_STORES = [
-    ['ephemeralControls'],
     ['draftMessages'],
     ['draftSessions'],
     ['draftMedias', { keyPath: 'id' }],
@@ -220,24 +213,25 @@ for (const [label, existingVersion, extra, kept, added] of [
     })
 }
 
-test('version 12 deletes the retired ephemeralControls store of a version 11 database and keeps every other store', async () => {
+test('version 12 keeps every store of a version 11 database', async () => {
     const version11 = [...VERSION_8_STORES, ['draftAttachments', { keyPath: 'id' }], ['asyncQuestionDrafts']]
     const fake = installFake({ existingVersion: 11, existingStores: version11 })
-    const kept = new Map([...fake.stores].filter(([name]) => !RETIRED_STORES.includes(name)))
+    const kept = new Map(fake.stores)
     const storage = await freshStorage()
     await openReady(storage, fake)
     assert.equal(fake.opens[0].request.version, 12)
-    assert.equal(fake.stores.has('ephemeralControls'), false)
     assert.deepEqual([...fake.stores.keys()].sort(), [...kept.keys()].sort())
     for (const [name, store] of kept) assert.equal(fake.stores.get(name), store, `${name} is not recreated`)
 })
 
-test('a new database never creates the retired stores', async () => {
+test('a new database creates every store', async () => {
     const fake = installFake()
     const storage = await freshStorage()
     await openReady(storage, fake)
-    for (const name of RETIRED_STORES) assert.equal(fake.stores.has(name), false, name)
-    assert.ok(fake.stores.has('draftSessions'))
+    assert.deepEqual([...fake.stores.keys()].sort(), [
+        'asyncQuestionDrafts', 'codeComments', 'draftAttachments', 'draftMedias', 'draftMessages', 'draftSessions',
+        'inflightSends', 'pendingRequestDrafts',
+    ])
 })
 
 test('the merged schema version is above both lineages', async () => {

@@ -26,7 +26,7 @@ import { getProjectLists } from '../utils/projectLists.js'
 import { agentLinkState, setAgentLink as cacheAgentLink, clearAgentLinks as clearAgentLinkCache, markAgentStopped as cacheAgentStop, markAgentIdle, beginAgentFetch, applyAgentSnapshot, rootAgentToolLine, staleSyntheticAgentIds, buildAgentTree, hasTreeAgents, runStateFromPayload, interactionFromPayload, setAgentRunState as cacheAgentRunState, setAgentInteraction as cacheAgentInteraction, dropRootAgentState, effectiveAgentRun, patchAgentCosts } from '../utils/agentLinkIndex'
 // frontend/src/stores/data.js
 
-import { isLaunchedEphemeralRecord, serializeDraftSession } from '../utils/draftSessions'
+import { serializeDraftSession } from '../utils/draftSessions'
 import { createSendFailureActions } from '../utils/sendFailureActions'
 import { addPeerMessageLink, removePeerMessageLink, restorePeerMessageIds } from '../utils/peerDraftLinks'
 import { defineStore, acceptHMRUpdate } from 'pinia'
@@ -73,7 +73,6 @@ import {
     saveDraftAttachment,
     saveDraftAttachments,
     deleteDraftAttachment,
-    deleteDraftAttachmentsBySession,
     getAllDraftAttachments,
     getAllAsyncQuestionDrafts,
     deleteAsyncQuestionRecovery,
@@ -5356,10 +5355,6 @@ export const useDataStore = defineStore('data', {
          * to the audit again. Expired entries are swept on the way.
          */
         async hydrateInflightSends() {
-            // The ids the draft hydration purged on this load (spec 2026-12-07 D5):
-            // read once, then cleared. Absent when no draft hydration ran first.
-            const purgedIds = this._purgedLaunchedIds
-            this._purgedLaunchedIds = null
             let stored
             try {
                 stored = await getAllInflightSends()
@@ -5370,12 +5365,6 @@ export const useDataStore = defineStore('data', {
             const now = Date.now()
             for (const [requestId, entry] of Object.entries(stored)) {
                 if (entry?.sessionId) entry.sessionId = this.localState.draftAliases[entry.sessionId] || entry.sessionId
-                // A send of a purged ephemeral entry: its prompt text goes with it.
-                // Any other record, an old `ephemeral` field or not, is a normal send.
-                if (purgedIds?.has(entry?.sessionId)) {
-                    deleteInflightSend(requestId).catch(() => {})
-                    continue
-                }
                 // An attachments-only send (staged refs, no text) is kept.
                 const retainsQuestions = retainsAsyncQuestionSend(entry)
                 const retainsMove = entry?.moveSend || entry?.failed?.messageKey === 'session.move.heldSnapshot'
@@ -7927,42 +7916,13 @@ export const useDataStore = defineStore('data', {
          * Recreates session objects with: id, project_id, title (or 'New session'),
          * mtime=now, last_line=0, draft=true, plus the persisted dockable ``layout``
          * (legacy drafts saved before layout persistence carry none → single pane).
-         *
-         * A launched ephemeral entry left by an earlier version never reaches
-         * the store (spec 2026-12-07 D5): it is classified on its raw stored
-         * fields, before the draft normalization below. Its records, keyed by
-         * its id and by its launch draft id, are deleted before this returns:
-         * the hydrations that run next read every record. If a deletion fails,
-         * the entry's draft-session record stays (its content records are
-         * deleted first), so the next load classifies it and retries. Its staged
-         * attachments are forgotten, never released (the backend reaper drops
-         * them). The purged ids stay in ``this._purgedLaunchedIds`` for
-         * ``hydrateInflightSends`` only, which reads and clears them. If its
-         * ``getAllInflightSends()`` read fails, the in-flight records of the
-         * purged entries stay until the 7-day TTL (spec §11).
          */
         async hydrateDraftSessions() {
-            const purgedIds = new Set()
-            this._purgedLaunchedIds = purgedIds
-            // [id, launch draft id] of each launched entry.
-            const launched = []
             try {
                 const draftSessions = await getAllDraftSessions()
-                const kept = []
-                for (const [sessionId, draft] of Object.entries(draftSessions)) {
-                    if (!isLaunchedEphemeralRecord(draft)) {
-                        kept.push([sessionId, draft])
-                        continue
-                    }
-                    launched.push([sessionId, draft.ephemeralDraftId])
-                    purgedIds.add(sessionId)
-                    if (draft.ephemeralDraftId) purgedIds.add(draft.ephemeralDraftId)
-                }
-                // A stored draft is never purged, even under a launch draft id.
-                for (const [sessionId] of kept) purgedIds.delete(sessionId)
                 const now = Date.now() / 1000
                 const defaultProvider = useSettingsStore().defaultProvider
-                for (const [sessionId, draft] of kept) {
+                for (const [sessionId, draft] of Object.entries(draftSessions)) {
                     const { projectId, title } = draft
                     // Stored provider wins; else the project's inherited default
                     // (legacy drafts saved without one), else global.
@@ -7982,8 +7942,7 @@ export const useDataStore = defineStore('data', {
                         title: title || null,  // null = user hasn't set a title yet
                         mtime: now,
                         last_line: 0,
-                        // Explicit: a record stored by an older version can lack the
-                        // flag. Any other stored field (an old `ephemeral` flag) is ignored.
+                        // Explicit: a record stored by an older version can lack the flag.
                         draft: true,
                         // Restore the persisted dockable layout (frozen at creation, then kept in sync
                         // with the user's edits). Undefined for legacy drafts → ensureSessionLayout
@@ -8004,31 +7963,6 @@ export const useDataStore = defineStore('data', {
             } catch (err) {
                 console.warn('Failed to load draft sessions from IndexedDB:', err)
             }
-            // The stores the removed ephemeral sweep cleared. The content records
-            // of an entry, keyed by its id and by its launch draft id (unless a
-            // kept draft holds that id), go first. Its draft-session record goes
-            // only when every content deletion succeeded: it is the only record
-            // the next load classifies, so a failed deletion leaves the entry
-            // for the next load to purge again.
-            await Promise.all(launched.map(async ([sessionId, launchDraftId]) => {
-                const ids = [sessionId]
-                if (launchDraftId && purgedIds.has(launchDraftId)) ids.push(launchDraftId)
-                const deletions = await Promise.allSettled(ids.flatMap(id => [
-                    deleteDraftMessage(id),
-                    deleteAllDraftMediasForSession(id),
-                    deleteDraftAttachmentsBySession(id),
-                    sweepPendingRequestDrafts(new Set(), Infinity, id),
-                ]))
-                const failures = deletions.filter(deletion => deletion.status === 'rejected').map(deletion => deletion.reason)
-                if (!failures.length) {
-                    try {
-                        await deleteDraftSessionFromDb(sessionId)
-                    } catch (err) {
-                        failures.push(err)
-                    }
-                }
-                for (const reason of failures) console.warn('Failed to purge an ephemeral leftover from IndexedDB:', reason)
-            }))
         },
 
         // Draft session cleanup
