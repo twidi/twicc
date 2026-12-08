@@ -30,6 +30,12 @@ export const useFramePoolStore = defineStore('framePool', {
         //   cardRect ({x,y,width,height}|null) — viewport rect of the .panel-card
         //     containing the placeholder; FrameHost rounds the frame corners that are
         //     flush with it (utils/panelInsets.js),
+        //   scale (number) — zoom of the page inside the cell (responsive-mode
+        //     zoom). The cell keeps the placeholder rect; the iframe gets the
+        //     unzoomed size and a CSS scale, so the page lays out at its real size,
+        //   passthrough (bool) — the cell lets pointer events through to the
+        //     pane below (responsive-mode "move" mode: touch, wheel and drag
+        //     scroll the owner's stage instead of the page),
         //   onLoad (markRaw fn|null),
         //   el (markRaw iframe element|null, set by FrameHost),
         //   overlayEl (markRaw div|null, set by FrameHost),
@@ -56,7 +62,7 @@ export const useFramePoolStore = defineStore('framePool', {
     },
 
     actions: {
-        register(id, { src, remountKey, attrs, zTier, onLoad }) {
+        register(id, { src, remountKey, attrs, zTier, scale, passthrough, onLoad }) {
             this.frames[id] = {
                 src,
                 remountKey,
@@ -66,6 +72,8 @@ export const useFramePoolStore = defineStore('framePool', {
                 rect: { x: 0, y: 0, width: 0, height: 0 },
                 clipRect: null,
                 cardRect: null,
+                scale: scale || 1,
+                passthrough: !!passthrough,
                 onLoad: onLoad ? markRaw(onLoad) : null,
                 el: null,
                 overlayEl: null,

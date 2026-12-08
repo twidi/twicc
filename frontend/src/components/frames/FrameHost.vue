@@ -8,6 +8,7 @@ import { computed, ref, watch } from 'vue'
 import { useElementBounding } from '@vueuse/core'
 import { useFramePoolStore } from '../../stores/framePool'
 import { frameClipPath, frameFlushCorners, visibleRect } from '../../utils/panelInsets'
+import { scaledFrameStyle } from './viewport'
 
 // NOTE: pool.hostMounted is owned by ProjectView (set in its setup, cleared in
 // its onUnmounted), NOT here — panes can mount before this component does on
@@ -79,7 +80,11 @@ watch(() => pool.geometryEpoch, () => hostRect.update(), { flush: 'post' })
             v-for="id in ids"
             :key="id"
             class="frame-cell"
-            :class="{ 'frame-cell--hidden': !pool.frames[id].visible, 'frame-cell--overlay': pool.frames[id].zTier === 'overlay' }"
+            :class="{
+                'frame-cell--hidden': !pool.frames[id].visible,
+                'frame-cell--overlay': pool.frames[id].zTier === 'overlay',
+                'frame-cell--passthrough': pool.frames[id].passthrough,
+            }"
             :style="cellStyle(pool.frames[id])"
         >
             <iframe
@@ -87,6 +92,7 @@ watch(() => pool.geometryEpoch, () => hostRect.update(), { flush: 'post' })
                 :src="pool.frames[id].src"
                 v-bind="pool.frames[id].attrs"
                 class="frame-iframe"
+                :style="scaledFrameStyle(pool.frames[id].scale)"
                 :ref="(el) => pool.setFrameEl(id, el)"
                 @load="pool.frames[id].onLoad && pool.frames[id].onLoad($event)"
             ></iframe>
@@ -116,6 +122,13 @@ watch(() => pool.geometryEpoch, () => hostRect.update(), { flush: 'post' })
    a cached session's dev server stays exactly where the user left it. */
 .frame-cell--hidden {
     visibility: hidden;
+    pointer-events: none;
+}
+
+/* Responsive-mode "move" mode: the page ignores the pointer, which reaches the
+   owner's stage below (native touch/wheel scrolling, drag to move). Teleported
+   overlay pieces re-enable themselves, so the owner's chrome stays usable. */
+.frame-cell--passthrough {
     pointer-events: none;
 }
 

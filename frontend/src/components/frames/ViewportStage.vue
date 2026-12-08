@@ -8,11 +8,14 @@
 // modes (restyled only) so the slotted frame never unmounts on a toggle — a
 // remount would re-register the pooled iframe and reload it.
 //
-// Owners bind v-model:width/v-model:height and read `bodyEl` (exposed) as the
-// frame's clip container (PersistentFrame's clip-el prop).
-import { computed, onBeforeUnmount, ref } from 'vue'
+// Owners bind v-model:width/v-model:height/v-model:zoom and read `bodyEl`
+// (exposed) as the frame's clip container (PersistentFrame's clip-el prop).
+// The stage takes the ZOOMED size; the owner passes the same zoom to its
+// PersistentFrame (scale prop), which keeps the page at the device size.
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
 import { useFramePoolStore } from '../../stores/framePool'
-import { clampViewportSize } from './viewport'
+import { VIEWPORT_MAX, VIEWPORT_MIN, clampViewportSize, fitViewportZoom } from './viewport'
 
 // Resize handles around the stage — one per side and corner. dirX/dirY say
 // which way each handle pushes a dimension: e.g. the west handle (dirX -1)
@@ -36,14 +39,74 @@ const props = defineProps({
     // Whether the canvas/stage (default slot) renders at all; when false the
     // `empty` slot renders instead (e.g. the Browser pane's no-URL state).
     showStage: { type: Boolean, default: true },
+    // Display zoom of the device (1 = 100%).
+    zoom: { type: Number, default: 1 },
+    // Sticky "fit" mode: the stage keeps the zoom that shows the whole device
+    // (never above 100%) through device size and pane size changes.
+    fit: { type: Boolean, default: false },
+    // "Move" mode: the owner makes its frame let pointer events through
+    // (PersistentFrame's passthrough prop), so touch and wheel scroll this
+    // body natively; a mouse drag moves it too (startPan below).
+    pan: { type: Boolean, default: false },
 })
-const emit = defineEmits(['update:width', 'update:height'])
+const emit = defineEmits(['update:width', 'update:height', 'update:zoom'])
 
 const framePool = useFramePoolStore()
 const bodyEl = ref(null)
+const canvasEl = ref(null)
+const stageEl = ref(null)
 
 const stageStyle = computed(() =>
-    props.active ? { width: `${props.width}px`, height: `${props.height}px` } : null
+    props.active
+        ? { width: `${props.width * props.zoom}px`, height: `${props.height * props.zoom}px` }
+        : null
+)
+
+// Fit mode: the room is the body's client box minus the canvas padding (the
+// gutter hosting the resize handles). Suspended during a handle drag — a zoom
+// changing under the pointer would make the handle slip away from it; the drag
+// end re-fits. A scrollbar that appears or disappears changes the client box,
+// so the ResizeObserver re-runs the fit until it is stable.
+function refit() {
+    if (!props.active || !props.fit || drag) return
+    const body = bodyEl.value
+    const canvas = canvasEl.value
+    if (!body || !canvas) return
+    const style = getComputedStyle(canvas)
+    const zoom = fitViewportZoom(
+        props.width,
+        props.height,
+        body.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+        body.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+    )
+    if (zoom !== null && zoom !== props.zoom) emit('update:zoom', zoom)
+}
+
+useResizeObserver(bodyEl, refit)
+watch([() => props.active, () => props.fit, () => props.width, () => props.height, () => props.showStage], refit, {
+    flush: 'post',
+})
+
+// Keep the device point at the center of the visible area in place when the
+// zoom changes. Runs before the re-render (default 'pre' flush) to read the
+// old geometry, then scrolls once the stage has its new size.
+watch(
+    () => props.zoom,
+    (zoom, oldZoom) => {
+        const body = bodyEl.value
+        const stage = stageEl.value
+        if (!props.active || !body || !stage || !oldZoom) return
+        const bodyRect = body.getBoundingClientRect()
+        const stageRect = stage.getBoundingClientRect()
+        const deviceX = (bodyRect.left + body.clientWidth / 2 - stageRect.left) / oldZoom
+        const deviceY = (bodyRect.top + body.clientHeight / 2 - stageRect.top) / oldZoom
+        nextTick(() => {
+            const newBodyRect = body.getBoundingClientRect()
+            const newStageRect = stage.getBoundingClientRect()
+            body.scrollLeft += newStageRect.left + deviceX * zoom - (newBodyRect.left + body.clientWidth / 2)
+            body.scrollTop += newStageRect.top + deviceY * zoom - (newBodyRect.top + body.clientHeight / 2)
+        })
+    }
 )
 
 // Drag-resize via the handles in the hatched gutter. Pointer capture keeps
@@ -73,6 +136,13 @@ function startResize(handle, event) {
     framePool.beginDividerDrag()
 }
 
+// The drag keeps its own sizes unrounded: above 100% zoom a pointer pixel is
+// less than a device pixel, and rounding at each move would drop or double
+// those fractions. Only the emitted values are rounded.
+function clampUnrounded(value) {
+    return Math.min(VIEWPORT_MAX, Math.max(VIEWPORT_MIN, value))
+}
+
 function onResizeMove(event) {
     if (!drag) return
     const body = bodyEl.value
@@ -86,15 +156,17 @@ function onResizeMove(event) {
     // the stage anchors to the start and it's back to 1:1. `+ 1` absorbs
     // sub-pixel rounding on the scroll/client comparison. dirX/dirY carry the
     // handle's sign, so a west/north handle grows the box when dragged out.
+    // The pointer moves in screen pixels, the size is in device pixels: divide
+    // by the zoom so the handle stays under the pointer.
     if (drag.dirX) {
         const factor = body && body.scrollWidth <= body.clientWidth + 1 ? 2 : 1
-        drag.width = clampViewportSize(drag.width + drag.dirX * dx * factor)
-        emit('update:width', drag.width)
+        drag.width = clampUnrounded(drag.width + (drag.dirX * dx * factor) / props.zoom)
+        emit('update:width', clampViewportSize(drag.width))
     }
     if (drag.dirY) {
         const factor = body && body.scrollHeight <= body.clientHeight + 1 ? 2 : 1
-        drag.height = clampViewportSize(drag.height + drag.dirY * dy * factor)
-        emit('update:height', drag.height)
+        drag.height = clampUnrounded(drag.height + (drag.dirY * dy * factor) / props.zoom)
+        emit('update:height', clampViewportSize(drag.height))
     }
 }
 
@@ -103,18 +175,66 @@ function endResize() {
     drag = null
     dragKey.value = null
     framePool.endDividerDrag()
+    refit()
 }
 
 // Balance the pool's divider-drag depth if unmounted mid-drag.
 onBeforeUnmount(endResize)
 
+// Move mode, mouse only: drag to scroll the body (touch scrolls natively, the
+// frame letting the pointer through). The handles keep their own drag.
+let panDrag = null // { pointerId, lastX, lastY }
+const panning = ref(false)
+
+function startPan(event) {
+    if (!props.active || !props.pan || panDrag || event.pointerType !== 'mouse' || event.button !== 0) return
+    if (event.target.closest('.viewport-handle')) return
+    event.preventDefault()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    panDrag = { pointerId: event.pointerId, lastX: event.clientX, lastY: event.clientY }
+    panning.value = true
+}
+
+function onPanMove(event) {
+    if (!panDrag || event.pointerId !== panDrag.pointerId) return
+    const body = bodyEl.value
+    if (body) {
+        body.scrollLeft -= event.clientX - panDrag.lastX
+        body.scrollTop -= event.clientY - panDrag.lastY
+    }
+    panDrag.lastX = event.clientX
+    panDrag.lastY = event.clientY
+}
+
+function endPan(event) {
+    if (!panDrag || event.pointerId !== panDrag.pointerId) return
+    panDrag = null
+    panning.value = false
+}
+
 defineExpose({ bodyEl })
 </script>
 
 <template>
-    <div ref="bodyEl" class="viewport-body" :class="{ 'viewport-body--responsive': active }">
-        <div v-if="showStage" class="viewport-canvas">
-            <div class="viewport-stage" :style="stageStyle">
+    <div
+        ref="bodyEl"
+        class="viewport-body"
+        :class="{
+            'viewport-body--responsive': active,
+            'viewport-body--pan': active && pan,
+            'viewport-body--panning': panning,
+        }"
+    >
+        <div
+            v-if="showStage"
+            ref="canvasEl"
+            class="viewport-canvas"
+            @pointerdown="startPan"
+            @pointermove="onPanMove"
+            @pointerup="endPan"
+            @pointercancel="endPan"
+        >
+            <div ref="stageEl" class="viewport-stage" :style="stageStyle">
                 <slot />
                 <!-- Resize handles live in the hatched gutter just OUTSIDE the
                      stage box, so the pooled iframe (which overlays exactly
@@ -154,6 +274,16 @@ defineExpose({ bodyEl })
     overflow: auto;
 }
 
+/* Move mode: a grab cursor over the whole canvas (the frame lets the pointer
+   through, so the canvas and stage are what the pointer hovers). */
+.viewport-body--pan .viewport-canvas {
+    cursor: grab;
+}
+
+.viewport-body--panning .viewport-canvas {
+    cursor: grabbing;
+}
+
 /* Pass-through wrapper in normal mode; in responsive mode it carries the
    hatched "neutral zone" background and the gutter around the stage. */
 .viewport-canvas {
@@ -167,15 +297,17 @@ defineExpose({ bodyEl })
    padding, a child's box is part of the scrollable content on EVERY side, so
    the gutter (and the resize handles living in it) stays reachable even when
    the stage overflows the pane. min-*: 100% makes the canvas at least fill the
-   pane, giving margin:auto (below) room to center the stage. The +12px in the
-   padding hosts the resize handles, which sit just outside the stage box. */
+   pane, giving margin:auto (below) room to center the stage. The 12px in the
+   padding host the resize handles, which sit just outside the stage box; the
+   small extra keeps them off the pane's edge. No wider gutter: the move mode
+   (pan) moves the view, a gutter to grab is not needed. */
 .viewport-body--responsive .viewport-canvas {
     display: flex;
     width: max-content;
     height: max-content;
     min-width: 100%;
     min-height: 100%;
-    padding: calc((var(--wa-space-m) + 12px) * 2);
+    padding: calc(var(--wa-space-xs) + 12px);
     background-color: var(--wa-color-surface-lowered);
     background-image: repeating-linear-gradient(
         45deg,

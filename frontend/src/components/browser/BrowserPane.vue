@@ -722,13 +722,16 @@ function applySelectState(rect) {
     selectAvoidRect.value = null
     rejectPendingCapture(t('browser.capture.errors.selectionChanged'))
     if (!selectState.value?.locked || !selectState.value.hasSelection) return
+    // The frame rect is the drawn (zoomed) one; the page rect is in page
+    // pixels — scale it by the responsive zoom.
     const frameRect = frameEl.value?.getBoundingClientRect()
     if (frameRect && rect && [rect.left, rect.top, rect.width, rect.height].every(Number.isFinite)) {
+        const scale = frameScale.value
         selectAvoidRect.value = {
-            left: frameRect.left + rect.left,
-            top: frameRect.top + rect.top,
-            width: rect.width,
-            height: rect.height,
+            left: frameRect.left + rect.left * scale,
+            top: frameRect.top + rect.top * scale,
+            width: rect.width * scale,
+            height: rect.height * scale,
         }
     }
     sendToCompanion(hostMessage('command', { action: 'select-describe' }))
@@ -836,6 +839,23 @@ function openErrorComment(event) {
 const responsiveActive = ref(false)
 const viewportWidth = ref(375)
 const viewportHeight = ref(667)
+// Display zoom of the device (1 = 100%) and the sticky "fit" mode — see
+// ViewportStage. Kept across mode toggles, like the size.
+const viewportZoom = ref(1)
+const viewportFit = ref(false)
+// Zoom the page is drawn at: the responsive zoom, 1 outside the mode.
+const frameScale = computed(() => (responsiveActive.value ? viewportZoom.value : 1))
+// "Move" mode: the frame lets the pointer through so touch, wheel and drag
+// move the stage (the page cannot get them while the stage covers the pane).
+// It excludes the element-select mode, which needs clicks in the page.
+const viewportPan = ref(false)
+const framePassthrough = computed(() => responsiveActive.value && viewportPan.value)
+watch(viewportPan, (on) => {
+    if (on) setSelectArea(false)
+})
+watch(selectAreaActive, (on) => {
+    if (on) viewportPan.value = false
+})
 const viewportStageRef = ref(null)
 
 // ── Save-URL dialog -----------------------------------------------------------
@@ -1292,6 +1312,9 @@ async function makeDefaultSavedUrl(opt) {
             v-if="responsiveActive"
             v-model:width="viewportWidth"
             v-model:height="viewportHeight"
+            v-model:zoom="viewportZoom"
+            v-model:fit="viewportFit"
+            v-model:pan="viewportPan"
             @close="responsiveActive = false"
         />
 
@@ -1404,6 +1427,9 @@ async function makeDefaultSavedUrl(opt) {
             :active="responsiveActive"
             v-model:width="viewportWidth"
             v-model:height="viewportHeight"
+            v-model:zoom="viewportZoom"
+            :fit="viewportFit"
+            :pan="viewportPan"
             :show-stage="!!(everActivated && currentUrl && !mixedContentBlocked)"
         >
             <PersistentFrame
@@ -1415,6 +1441,8 @@ async function makeDefaultSavedUrl(opt) {
                 :elevated="props.frameElevated"
                 :fullscreen="isFullscreen"
                 :clip-el="viewportStageRef?.bodyEl ?? null"
+                :scale="frameScale"
+                :passthrough="framePassthrough"
                 class="browser-frame"
                 @load="onFrameLoad"
             />

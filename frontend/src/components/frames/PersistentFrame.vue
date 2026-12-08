@@ -6,8 +6,9 @@
 // stop reloading it. Falls back to a plain inline iframe when no host is
 // mounted (contexts outside ProjectView).
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, watch } from 'vue'
-import { useElementBounding } from '@vueuse/core'
+import { useElementBounding, useResizeObserver } from '@vueuse/core'
 import { useFramePoolStore } from '../../stores/framePool'
+import { scaledFrameStyle } from './viewport'
 
 const props = defineProps({
     // Unique, stable identity (derive from useId() in the owner). Two cached
@@ -33,6 +34,12 @@ const props = defineProps({
     // z-index — the owner suppresses the frame instead. The iframe keeps
     // running; only its cell's visibility flips.
     suppressed: { type: Boolean, default: false },
+    // Zoom of the page (responsive-mode zoom). The placeholder already has the
+    // zoomed size; the iframe keeps the unzoomed size under a CSS scale.
+    scale: { type: Number, default: 1 },
+    // Let pointer events through the frame to the placeholder's ancestors
+    // (responsive-mode "move" mode). The page keeps running.
+    passthrough: { type: Boolean, default: false },
 })
 
 const emit = defineEmits(['load'])
@@ -58,6 +65,7 @@ onActivated(() => {
     activated.value = true
     bounding.update()
     clipBounding.update()
+    updateClipClient()
     resolveCard()
 })
 onDeactivated(() => {
@@ -66,6 +74,27 @@ onDeactivated(() => {
 
 const bounding = useElementBounding(placeholderEl)
 const clipBounding = useElementBounding(() => props.clipEl)
+// The clip container's client box (its border box minus borders and
+// scrollbars). The frame clips to it, so the container's own scrollbars stay
+// visible and usable when the placeholder overflows. A scrollbar that appears
+// changes the client box but not the bounding rect, hence its own observer
+// (content-box, which shrinks with the scrollbar).
+const clipClient = shallowRef({ left: 0, top: 0, width: 0, height: 0 })
+function updateClipClient() {
+    const el = props.clipEl
+    const next = el
+        ? { left: el.clientLeft, top: el.clientTop, width: el.clientWidth, height: el.clientHeight }
+        : { left: 0, top: 0, width: 0, height: 0 }
+    const prev = clipClient.value
+    if (
+        next.left !== prev.left ||
+        next.top !== prev.top ||
+        next.width !== prev.width ||
+        next.height !== prev.height
+    )
+        clipClient.value = next
+}
+useResizeObserver(() => props.clipEl, updateClipClient)
 // The floating card (.panel-card) containing the placeholder, so FrameHost can round the
 // frame corners that sit in the card's corners. Re-resolved, never cached for the component's
 // life: a pane moved to another dock keeps this instance (Teleport) but lands in another card.
@@ -86,6 +115,8 @@ if (pooled) {
         remountKey: props.remountKey,
         attrs: props.attrs,
         zTier: zTier.value,
+        scale: props.scale,
+        passthrough: props.passthrough,
         onLoad: (event) => emit('load', event),
     })
     onBeforeUnmount(() => pool.unregister(props.frameId))
@@ -98,6 +129,8 @@ if (pooled) {
             zTier: zTier.value,
         })
     })
+    watch(() => props.scale, (scale) => pool.patch(props.frameId, { scale }))
+    watch(() => props.passthrough, (passthrough) => pool.patch(props.frameId, { passthrough }))
     watch(visible, (v) => pool.patch(props.frameId, { visible: v }), { immediate: true })
     watch(
         [bounding.x, bounding.y, bounding.width, bounding.height],
@@ -121,10 +154,13 @@ if (pooled) {
     // render before the rect does) — treat it as no clipping rather than
     // blanking the frame for a tick.
     watch(
-        [() => props.clipEl, clipBounding.x, clipBounding.y, clipBounding.width, clipBounding.height],
-        ([el, x, y, width, height]) => {
+        [() => props.clipEl, clipBounding.x, clipBounding.y, clipBounding.width, clipBounding.height, clipClient],
+        ([el, x, y, width, height, client]) => {
+            const measured = el && width > 0.5 && height > 0.5 && client.width > 0.5 && client.height > 0.5
             pool.patch(props.frameId, {
-                clipRect: el && width > 0.5 && height > 0.5 ? { x, y, width, height } : null,
+                clipRect: measured
+                    ? { x: x + client.left, y: y + client.top, width: client.width, height: client.height }
+                    : null,
             })
             // The placeholder lives INSIDE the clip container, so a container
             // move that leaves the placeholder's own size unchanged — a
@@ -141,6 +177,7 @@ if (pooled) {
         () => {
             bounding.update()
             clipBounding.update()
+            updateClipClient()
             resolveCard()
         },
         { flush: 'post' }
@@ -151,6 +188,7 @@ onMounted(() => {
     bounding.update()
     resolveCard()
     clipBounding.update()
+    updateClipClient()
 })
 
 // The live iframe element (pooled or inline) — owners use it for
@@ -176,6 +214,7 @@ defineExpose({ frameEl, overlayEl, visible })
                 :src="src"
                 v-bind="attrs"
                 class="persistent-frame-inline"
+                :style="[scaledFrameStyle(scale), passthrough ? { pointerEvents: 'none' } : null]"
                 @load="emit('load', $event)"
             ></iframe>
             <div ref="inlineOverlayEl" class="persistent-frame-inline-overlay"></div>

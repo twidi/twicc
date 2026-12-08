@@ -460,6 +460,18 @@ const inSessionContext = computed(() => !!insertTextAtCursor)
 const responsiveActive = ref(false)
 const viewportWidth = ref(375)
 const viewportHeight = ref(667)
+// Display zoom of the device (1 = 100%) and the sticky "fit" mode — see
+// ViewportStage. Kept across mode toggles, like the size.
+const viewportZoom = ref(1)
+const viewportFit = ref(false)
+// Zoom the page is drawn at: the responsive zoom, 1 outside the mode.
+const frameScale = computed(() => (responsiveActive.value ? viewportZoom.value : 1))
+// "Move" mode: the frame lets the pointer through so touch, wheel and drag
+// move the stage (the page cannot get them while the stage covers the pane).
+// It excludes the element-select mode, which needs clicks in the page (see the
+// watches after selectModeActive).
+const viewportPan = ref(false)
+const framePassthrough = computed(() => responsiveActive.value && viewportPan.value)
 const viewportStageRef = ref(null)
 
 // --- Element select mode (HTML preview) --------------------------------------
@@ -478,6 +490,14 @@ const composerSessionId = computed(() => props.sessionId || props.artifactBookma
 // Gate: in a session tab (inSessionContext) with a resolvable composer session.
 const canSelectElement = computed(() => inSessionContext.value && !!composerSessionId.value)
 const selectModeActive = ref(false)
+// Element select and the responsive "move" mode exclude each other: the move
+// mode keeps every click out of the page.
+watch(viewportPan, (on) => {
+    if (on) setSelectMode(false)
+})
+watch(selectModeActive, (on) => {
+    if (on) viewportPan.value = false
+})
 const selectState = ref(null)
 // The comment card (see "Element comment card" below) sits over the preview and
 // keeps off the locked element: both rects are in host-viewport coordinates.
@@ -618,14 +638,16 @@ function applyPickerState(state) {
     if (description.text) lines.push(`Text: "${description.text}"`)
     lines.push(`Path: ${description.chain}`)
     elementCommentText.value = lines.join('\n')
-    // The picker's rect is relative to the iframe's viewport.
+    // The picker's rect is relative to the iframe's viewport, in page pixels;
+    // the frame rect is the drawn (zoomed) one — scale by the responsive zoom.
     const frameRect = previewIframeRef.value?.getBoundingClientRect()
+    const scale = frameScale.value
     selectAvoidRect.value = state.rect && frameRect
         ? {
-              left: frameRect.left + state.rect.left,
-              top: frameRect.top + state.rect.top,
-              width: state.rect.width,
-              height: state.rect.height,
+              left: frameRect.left + state.rect.left * scale,
+              top: frameRect.top + state.rect.top * scale,
+              width: state.rect.width * scale,
+              height: state.rect.height * scale,
           }
         : null
 }
@@ -1838,6 +1860,9 @@ function goToNextDiff() {
                         v-if="responsiveActive"
                         v-model:width="viewportWidth"
                         v-model:height="viewportHeight"
+                        v-model:zoom="viewportZoom"
+                        v-model:fit="viewportFit"
+                        v-model:pan="viewportPan"
                         @close="responsiveActive = false"
                     />
                     <!-- The stage wrappers render in BOTH modes (only restyled)
@@ -1850,6 +1875,9 @@ function goToNextDiff() {
                         :active="responsiveActive"
                         v-model:width="viewportWidth"
                         v-model:height="viewportHeight"
+                        v-model:zoom="viewportZoom"
+                        :fit="viewportFit"
+                        :pan="viewportPan"
                     >
                         <PersistentFrame
                             ref="persistentFrameRef"
@@ -1861,6 +1889,8 @@ function goToNextDiff() {
                             :fullscreen="isPreviewFullscreen"
                             :suppressed="props.frameSuppressed"
                             :clip-el="viewportStageRef?.bodyEl ?? null"
+                            :scale="frameScale"
+                            :passthrough="framePassthrough"
                             class="html-preview"
                         />
                     </ViewportStage>

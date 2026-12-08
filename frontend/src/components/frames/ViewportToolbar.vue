@@ -2,16 +2,29 @@
 // Sub-toolbar of the responsive-viewport mode, shared by the Browser pane and
 // the artifact HTML preview. Preset list, manual dimension fields and the
 // swap button all drive the same width/height pair the stage's drag handles
-// update — everything stays in sync whichever way the size changes.
+// update — everything stays in sync whichever way the size changes. The zoom
+// controls drive the zoom/fit pair the stage reads (and updates in fit mode).
 import { computed, useId } from 'vue'
 import AppTooltip from '../ui/AppTooltip.vue'
-import { VIEWPORT_MAX, VIEWPORT_MIN, VIEWPORT_PRESETS, clampViewportSize } from './viewport'
+import {
+    VIEWPORT_MAX,
+    VIEWPORT_MIN,
+    VIEWPORT_PRESETS,
+    VIEWPORT_ZOOM_MAX,
+    VIEWPORT_ZOOM_MIN,
+    clampViewportSize,
+    nextViewportZoom,
+    previousViewportZoom,
+} from './viewport'
 
 const props = defineProps({
     width: { type: Number, required: true },
     height: { type: Number, required: true },
+    zoom: { type: Number, default: 1 },
+    fit: { type: Boolean, default: false },
+    pan: { type: Boolean, default: false },
 })
-const emit = defineEmits(['update:width', 'update:height', 'close'])
+const emit = defineEmits(['update:width', 'update:height', 'update:zoom', 'update:fit', 'update:pan', 'close'])
 
 const instanceId = useId()
 
@@ -46,6 +59,14 @@ function onSizeChange(axis, event) {
 function swap() {
     emit('update:width', props.height)
     emit('update:height', props.width)
+}
+
+const zoomPercent = computed(() => Math.round(props.zoom * 100))
+
+// Every manual zoom leaves the fit mode; the fit button turns it on.
+function setZoom(zoom) {
+    emit('update:fit', false)
+    emit('update:zoom', zoom)
 }
 </script>
 
@@ -91,6 +112,64 @@ function swap() {
                 <wa-icon name="right-left"></wa-icon>
             </wa-button>
             <AppTooltip :for="`viewport-swap-${instanceId}`">{{ $t('preview.viewport.swapDimensions') }}</AppTooltip>
+        </div>
+        <div class="viewport-zoom">
+            <wa-button
+                :id="`viewport-zoom-out-${instanceId}`"
+                appearance="plain"
+                size="small"
+                class="subbar-btn reduced-height"
+                :disabled="zoom <= VIEWPORT_ZOOM_MIN"
+                @click="setZoom(previousViewportZoom(zoom))"
+            >
+                <wa-icon name="magnifying-glass-minus"></wa-icon>
+            </wa-button>
+            <AppTooltip :for="`viewport-zoom-out-${instanceId}`">{{ $t('preview.viewport.zoomOut') }}</AppTooltip>
+            <span class="viewport-zoom-value">{{ $t('preview.viewport.zoomValue', { percent: zoomPercent }) }}</span>
+            <wa-button
+                :id="`viewport-zoom-in-${instanceId}`"
+                appearance="plain"
+                size="small"
+                class="subbar-btn reduced-height"
+                :disabled="zoom >= VIEWPORT_ZOOM_MAX"
+                @click="setZoom(nextViewportZoom(zoom))"
+            >
+                <wa-icon name="magnifying-glass-plus"></wa-icon>
+            </wa-button>
+            <AppTooltip :for="`viewport-zoom-in-${instanceId}`">{{ $t('preview.viewport.zoomIn') }}</AppTooltip>
+            <wa-button
+                :id="`viewport-zoom-fit-${instanceId}`"
+                appearance="plain"
+                size="small"
+                class="subbar-btn reduced-height"
+                :class="{ active: fit }"
+                @click="$emit('update:fit', !fit)"
+            >
+                <wa-icon name="expand"></wa-icon>
+            </wa-button>
+            <AppTooltip :for="`viewport-zoom-fit-${instanceId}`">{{ $t('preview.viewport.zoomFit') }}</AppTooltip>
+            <wa-button
+                :id="`viewport-zoom-reset-${instanceId}`"
+                appearance="plain"
+                size="small"
+                class="subbar-btn reduced-height viewport-zoom-reset"
+                @click="setZoom(1)"
+            >
+                <!-- eslint-disable-next-line @intlify/vue-i18n/no-raw-text -- 1:1 is the universal "actual size" mark. -->
+                1:1
+            </wa-button>
+            <AppTooltip :for="`viewport-zoom-reset-${instanceId}`">{{ $t('preview.viewport.zoomReset') }}</AppTooltip>
+            <wa-button
+                :id="`viewport-pan-${instanceId}`"
+                appearance="plain"
+                size="small"
+                class="subbar-btn reduced-height"
+                :class="{ active: pan }"
+                @click="$emit('update:pan', !pan)"
+            >
+                <wa-icon name="hand"></wa-icon>
+            </wa-button>
+            <AppTooltip :for="`viewport-pan-${instanceId}`">{{ $t('preview.viewport.pan') }}</AppTooltip>
         </div>
         <wa-button :id="`viewport-close-${instanceId}`" appearance="plain" size="small" class="subbar-btn reduced-height subbar-close" @click="$emit('close')">
             <wa-icon name="xmark"></wa-icon>
@@ -146,6 +225,30 @@ function swap() {
 .viewport-size-input::part(input),
 .viewport-preset::part(display-input) {
     font-size: var(--wa-font-size-s);
+}
+
+.viewport-zoom {
+    display: flex;
+    align-items: center;
+    gap: var(--wa-space-3xs);
+}
+
+/* Fixed width: the buttons around it do not move when the value changes. */
+.viewport-zoom-value {
+    min-width: 3.25em;
+    text-align: center;
+    font-size: var(--wa-font-size-xs);
+    font-variant-numeric: tabular-nums;
+}
+
+.viewport-zoom-reset::part(label) {
+    font-size: var(--wa-font-size-xs);
+    font-weight: var(--wa-font-weight-semibold);
+}
+
+/* Fit or move mode on: brand colour, like the pane's other mode toggles. */
+.subbar-btn.active wa-icon {
+    color: var(--wa-color-brand-fill-loud);
 }
 
 /* The "×" between the fields and the trailing "px" unit. */
