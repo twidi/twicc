@@ -372,7 +372,7 @@ def test_a_locked_slice_reads_each_session_row_once(provider, kind, tmp_path, mo
     calls = SliceCall(monkeypatch, tree.compute)
     is_subagent = kind == "child"
     locked, queries = locked_slice(tree, is_subagent=is_subagent,
-                                           parent_session_id=tree.root_id if is_subagent else None)
+                                   parent_session_id=tree.root_id if is_subagent else None)
     sql = [query["sql"] for query in queries if not any(query is own for own in calls.own_queries)]
     assert locked.result is not None and locked.read_error is None
     assert SessionItem.objects.filter(session_id=tree.measured).count() == tree.lines
