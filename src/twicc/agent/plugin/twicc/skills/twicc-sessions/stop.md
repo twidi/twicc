@@ -25,14 +25,6 @@ Filters `--project`, `--workspace`, `--provider`, `--state`, `--spawned-by`, `--
 - **Never stops the calling session.** Named (`self` included) or selected by a filter, it is reported `skipped_self`, counted in `failed`, and nothing is sent for it. Stop yourself with `session self stop`.
 - `parent`, `--spawn-tree` and `--siblings` still reach beyond your children (`--spawn-tree self` selects you, reported `skipped_self`). `--annotation` alone selects across every tree: pair it with a filiation scope.
 
-### An ephemeral id
-
-The id of an ephemeral run created by an agent (skill: `twicc-create-session`, file `ephemeral.md`) has no session row. No filter selects it: **name it**. `stop` accepts it while the run lives and for 1 hour after it ends:
-
-- A live run is stopped. An ended run has nothing to stop, as a session with no live agent.
-- Both entries carry `status: stopped`, `session_known: true`, the run's `provider` and `project_id`, and `session_title: null`.
-- After that, after a backend restart, or for the id of an ephemeral session started from the UI: `status: skipped_unknown`, as for an unknown id.
-
 ## Output format
 
 It never fails as a whole: exit 0, `{summary, results}`.

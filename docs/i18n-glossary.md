@@ -30,7 +30,7 @@ See [Internationalization](internationalization.md) for the catalog rules.
 | English | Meaning in TwiCC | fr | es | de | pt-BR | Avoid / notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | session | A conversation thread with an agent, tracked by TwiCC | session | sesión | Sitzung | sessão | Do not use "conversation" for the object. de: never keep the English word "Session" in prose. |
-| ephemeral session | A session that TwiCC and the provider do not save as a local transcript | éphémère | efímera | flüchtig | efêmera | Avoid temporaire, temporal, temporär, temporária. |
+| ephemeral session | A former TwiCC session type, not saved as a local transcript. Removed; only the refusal message still names it. | éphémère | efímera | flüchtig | efêmera | Avoid temporaire, temporal, temporär, temporária. |
 | draft | A new session or a set of answers that is not sent yet | brouillon | borrador | Entwurf | rascunho | - |
 | parent / child (session) | Sessions linked in a session tree (orchestration) | parent / enfant | padre / hijo | übergeordnet / untergeordnet | pai / filho | pt-BR: use "pai" for every parent (session, directory, element, project, scope); avoid "superior". "nível superior" (level) is another concept. |
 | message | Text that a user, an agent or a peer sends | message | mensaje | Nachricht | mensagem | Avoid de "Meldung". Avoid es and pt-BR "aviso" (it names a toast or an alert). |

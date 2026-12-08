@@ -43,20 +43,11 @@ Filters: `--project`, `--workspace`, `--provider`, `--state`, `--active`, `--onl
 - `--since` exists on `sessions wait-reply` and `session <ID> wait-reply` only (the singular also takes `--from-line`) — not on `create-session`, `send-message` or `send-messages`, whose `--wait-reply` reads the cursor server-side.
 - A named id with a live process but no indexed transcript yet (just spawned) is waited on from line 0; `--since` does not apply to it.
 
-### An ephemeral id
-
-The id of an ephemeral run created by an agent (skill: `twicc-create-session`, file `ephemeral.md`) has no transcript and no session row. No filter selects it: **name it**. TwiCC keeps the result of the run in memory **for 1 hour** after the run ends: at most 100 results, all lost on a backend restart.
-
-- Its block is the one the singular returns for an ephemeral id (skill: `twicc-session`, file `wait-reply.md`): `line_num: null`, `since_line_num: null`, never `awaiting_user_input`. A `provider_error` carries its message in `error`, not `text`.
-- A valid `--since` is ignored for it (an invalid one is refused, exit `1`). `--wait-background` has no effect.
-- An ended run concludes at once with its kept outcome. A live run concludes when it ends.
-- After 1 hour, after a backend restart, or with no live backend, it comes back as `outcome: unknown_session`.
-
 ## Output format
 
 `summary` + `results`, one `reply` block per id — the block the singular returns (Skill: `twicc-session`, file `wait-reply.md`).
 
-- A named id with neither a session, a live process nor a kept ephemeral run comes back as `outcome: unknown_session`, carrying only that and `session_id` — none of the four keys every other block has (nothing was waited on) — rather than being dropped.
+- A named id with neither a session nor a live process comes back as `outcome: unknown_session`, carrying only that and `session_id` — none of the four keys every other block has (nothing was waited on) — rather than being dropped.
 - A session whose history is unavailable (`unavailable_reason` set on its row, or on its parent's) is not waited on: its reply is its content. It comes back as `outcome: session_unavailable`, with `session_id`, `unavailable_reason` and an `error` message naming it. Final: do not retry.
 - `summary` — `total` (every id asked for, unknown ones included), `replied`, `awaiting_user_input`, `concluded`, `all_replied`. `replied` counts `outcome: replied` alone; `concluded` also counts the ones ended on a pending request, so `all_replied` can be `false` with nothing left to wait for.
 

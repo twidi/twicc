@@ -13,7 +13,6 @@ Spawn a new agent session; it appears in TwiCC exactly as if started from the UI
 - You or the user want to start a new session in a project.
 - You want to kick off work on a sub-task or separate project.
 - You or the user want a session outside any project (`--projectless`).
-- You want a one-off answer with no transcript and no trace in the UI (`--ephemeral`).
 - A script needs to queue work into TwiCC programmatically.
 
 ## How to invoke
@@ -44,13 +43,12 @@ $TWICC create-session [OPTIONS] '<PROMPT>'
   - Without `--project` (CLI only; MCP requires a project), the current directory applies the same rules: a child of a projectless session joins its folder.
 - `--provider claude_code|codex` — falls back to the target project's `default_provider` (inherited through parent projects / git worktree main repo), then the user's global default. `$TWICC info` shows the available providers, the default, and the disabled ones (skill: `twicc-info`). When orchestrating and choosing the provider **yourself**, prefer providers flagged `orchestration: true` there; an explicit user choice prevails for any enabled provider (see `twicc-orchestration`).
 - `--preset NAME` — saved agent-settings preset; per-flag options override its values. `__defaults__` forces the user-configured defaults explicitly. List them with `$TWICC info presets` (skill: `twicc-info`).
-- `--title TEXT` — **always pass this** (except with `--ephemeral`, which refuses it): a concise 5–7 word title derived from the prompt. Supplied titles are validated (`title_origin: "user"`) and freeze automatic updates. Human or other clients that omit a title use backend automation when enabled. Eligible agent-created sessions without a supplied title also use it.
+- `--title TEXT` — **always pass this**: a concise 5–7 word title derived from the prompt. Supplied titles are validated (`title_origin: "user"`) and freeze automatic updates. Human or other clients that omit a title use backend automation when enabled. Eligible agent-created sessions without a supplied title also use it.
 - `--no-expand` — disable `@@` include expansion. By default an `@@/abs/path`, `@@~/path` or `@@{/path with spaces}` marker in the prompt (or in the file it is read from) is replaced by that file's UTF-8 content, recursively (5 levels max).
   - Inside a file, `@@./path` and `@@../path` resolve against that file's own directory (never the cwd), so only the entry point needs an absolute path; in inline text they are an error.
   - A missing file expands to nothing — a marker alone on its line takes the whole line with it, so includes are optional. A directory, unreadable or non-UTF-8 file is an error.
   - `@@@@` escapes a literal `@@`. The final text is capped at 500 KB.
   - Over `--remote`, markers resolve on the client; use `@@remote:/abs/path` for a file on the remote server.
-- `--ephemeral` — start an ephemeral run: no transcript, no session row. Read `ephemeral.md` before you use it.
 - `--timeout SECONDS` — seconds to wait for the server's response (default 30). If the CLI times out (exit `5`, or exit `7` over `--remote`), the session may still get created: check `$TWICC sessions --limit 5` before creating it again.
 
 ## Output format
@@ -64,7 +62,7 @@ $TWICC create-session [OPTIONS] '<PROMPT>'
 {"status":"timeout","received_seen":true,"message":"...","request_uuid":"..."}
 ```
 
-An accepted create can return `wait_token`; prefer `session <ID> wait-reply --wait-token <TOKEN>` for a later wait. Reuse that token after an ordinary timeout to wait for the same input. If no token is available, use the cursors described in `wait-reply.md`. An ephemeral run returns no `wait_token` and no `last_line` (file: `ephemeral.md`).
+An accepted create can return `wait_token`; prefer `session <ID> wait-reply --wait-token <TOKEN>` for a later wait. Reuse that token after an ordinary timeout to wait for the same input. If no token is available, use the cursors described in `wait-reply.md`.
 
 The `reply` block comes only with `--wait-reply` (file: `wait-reply.md`). A `created` status only means the session started and the prompt was handed to the agent — not that the agent has finished; it keeps working in the background.
 
@@ -85,11 +83,10 @@ The `reply` block comes only with `--wait-reply` (file: `wait-reply.md`). A `cre
   - `provider_disabled` — enable the provider from the UI.
   - `project_not_found` / `project_no_directory` — `--project` did not resolve.
   - `projectless_folder_not_found` — the `--project` path points inside a session folder that does not exist.
-  - `projectless_folder_temporary` — the `--project` path is in the temporary folder of an ephemeral run: no session can join it.
   - `manager_busy` — transient; retry.
   - `agent_start_failed` — the agent did not start, and the message was not delivered: a new send is safe. `reason` is `working_directory_missing`, `cli_not_found`, `permission_denied` or `start_failed`.
 
-Codes specific to a topic (annotations, `--hidden`, worktree, `--ephemeral`) are in its file.
+Codes specific to a topic (annotations, `--hidden`, worktree) are in its file.
 
 ## Examples
 
@@ -112,7 +109,6 @@ $TWICC create-session --provider claude_code 'Hello'
 | Wait for the answer, follow up | `--wait-reply`, `--wait-timeout`, `--no-reply-text`, `--wait-background`, the `outcome` table; then how to track, read, and continue the child. | `wait-reply.md` |
 | Worktree | `--worktree-branch`, `--worktree-path`, `--worktree-start-from`: land the session in a new or existing git worktree. | `worktree.md` |
 | Session behavior | `--hidden`, `--no-question-widget`, `--mute-on-user-turn`, `--tree-detached`, annotations, attachments. | `session-behavior.md` |
-| Ephemeral runs | `--ephemeral`: no transcript, no session row; where it runs, rules, permission requests, result retention, refusal codes. | `ephemeral.md` |
 
 ## Related commands
 
