@@ -43,6 +43,8 @@ function buildDarkTheme() {
         cursor: '#e0e0e0',
         cursorAccent: bg,
         selectionBackground: getSelectionColor(),
+        // No line beside the scrollbar (the overview ruler that comes with its width option)
+        overviewRulerBorder: '#00000000',
         // ANSI colors (normal)
         black: bg,
         red: '#f87171',
@@ -71,6 +73,8 @@ function buildLightTheme() {
         cursor: '#24292e',
         cursorAccent: '#ffffff',
         selectionBackground: getSelectionColor(),
+        // No line beside the scrollbar (the overview ruler that comes with its width option)
+        overviewRulerBorder: '#00000000',
         // ANSI colors (normal)
         black: '#24292e',
         red: '#d73a49',
@@ -1602,6 +1606,8 @@ export function useTerminal(contextKey, terminalIndex = 0, { sessionId = null, p
             fontFamily: '"Fira Code", "Cascadia Code", "JetBrains Mono", Menlo, Monaco, "Courier New", monospace',
             theme: getTerminalTheme(effectiveTheme),
             scrollback: 5000,
+            // The only xterm option for the scrollbar width: the app's 8px (styles/scrollbars.css)
+            overviewRuler: { width: 8 },
             convertEol: true,
             scrollOnUserInput: true,
             macOptionIsMeta: settingsStore.isTerminalMacOptionIsMeta,

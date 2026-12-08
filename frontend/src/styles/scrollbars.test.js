@@ -39,7 +39,7 @@ test('3. the standard branch only exists where WebKit pseudo-elements do not', (
 })
 
 test('4. the scrolling Web Awesome parts are covered in both branches', () => {
-    for (const part of ['wa-dialog::part(body)', 'wa-drawer::part(body)', 'wa-select::part(listbox)', 'wa-textarea::part(textarea)']) {
+    for (const part of ['wa-dialog::part(body)', 'wa-drawer::part(body)', 'wa-select::part(listbox)', 'wa-dropdown::part(menu)', 'wa-textarea::part(textarea)']) {
         assert.ok(css.includes(`${part}::-webkit-scrollbar {`) || css.includes(`${part}::-webkit-scrollbar,`), `${part} webkit`)
         assert.match(css, new RegExp(`${part.replace(/[()]/g, '\\$&')}[,{ ]`), part)
     }

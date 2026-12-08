@@ -16,6 +16,7 @@
     wa-dialog::part(body)::-webkit-scrollbar,
     wa-drawer::part(body)::-webkit-scrollbar,
     wa-select::part(listbox)::-webkit-scrollbar,
+    wa-dropdown::part(menu)::-webkit-scrollbar,
     wa-textarea::part(textarea)::-webkit-scrollbar {
         width: 8px;
         height: 8px;
@@ -25,6 +26,7 @@
     wa-dialog::part(body)::-webkit-scrollbar-track,
     wa-drawer::part(body)::-webkit-scrollbar-track,
     wa-select::part(listbox)::-webkit-scrollbar-track,
+    wa-dropdown::part(menu)::-webkit-scrollbar-track,
     wa-textarea::part(textarea)::-webkit-scrollbar-track {
         background: var(--scrollbar-track);
     }
@@ -33,6 +35,7 @@
     wa-dialog::part(body)::-webkit-scrollbar-thumb,
     wa-drawer::part(body)::-webkit-scrollbar-thumb,
     wa-select::part(listbox)::-webkit-scrollbar-thumb,
+    wa-dropdown::part(menu)::-webkit-scrollbar-thumb,
     wa-textarea::part(textarea)::-webkit-scrollbar-thumb {
         background-color: var(--scrollbar-thumb);
         background-clip: padding-box;
@@ -44,6 +47,7 @@
     wa-dialog::part(body)::-webkit-scrollbar-thumb:hover,
     wa-drawer::part(body)::-webkit-scrollbar-thumb:hover,
     wa-select::part(listbox)::-webkit-scrollbar-thumb:hover,
+    wa-dropdown::part(menu)::-webkit-scrollbar-thumb:hover,
     wa-textarea::part(textarea)::-webkit-scrollbar-thumb:hover {
         background-color: var(--scrollbar-thumb-hover);
     }
@@ -62,7 +66,26 @@
     wa-dialog::part(body),
     wa-drawer::part(body),
     wa-select::part(listbox),
+    wa-dropdown::part(menu),
     wa-textarea::part(textarea) {
         scrollbar-width: thin;
     }
+}
+
+/* xterm.js draws its own scrollbar: same look, on its elements. Its width is a terminal option
+   (useTerminal.js). The extra class beats the colours xterm injects at runtime. */
+.xterm.xterm .xterm-scrollable-element > .scrollbar.vertical {
+    background: var(--scrollbar-track);
+}
+
+.xterm.xterm .xterm-scrollable-element > .scrollbar > .slider {
+    box-sizing: border-box;
+    background: var(--scrollbar-thumb) padding-box;
+    border: 2px solid transparent;
+    border-radius: 999px;
+}
+
+.xterm.xterm .xterm-scrollable-element > .scrollbar > .slider:hover,
+.xterm.xterm .xterm-scrollable-element > .scrollbar > .slider.active {
+    background-color: var(--scrollbar-thumb-hover);
 }
