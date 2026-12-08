@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - **Statistics** — The statistics pages are completely redesigned, with a clearer overview, a history of your activity and a few highlights.
+- **Icon bar** — Recent projects and workspaces are now hidden by default. You can show them again in Settings → Display.
 
 ### Fixed
 

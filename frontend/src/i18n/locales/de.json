@@ -3272,6 +3272,7 @@
     "settings.general.externalAddress.label": "Externe Adresse",
     "settings.general.fontSize.label": "Schriftgröße ({size}px)",
     "settings.general.keepRailVisible.label": "Icon-Leiste sichtbar lassen, wenn die Seitenleiste geschlossen ist",
+    "settings.general.railRecents.label": "Zuletzt verwendete Projekte und Workspaces in der Icon-Leiste anzeigen",
     "settings.general.language.hint": "Wird sofort in diesem Browser angewendet. Andere Geräte behalten ihre eigene Sprache.",
     "settings.general.language.label": "Sprache",
     "settings.general.reduceEffects.hint": "Schaltet Animationen, Glasunschärfe und andere aufwendige Effekte aus. Nützlich auf einem langsameren Gerät. Gilt nur für dieses Gerät.",

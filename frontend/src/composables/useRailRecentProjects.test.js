@@ -60,7 +60,7 @@ test('recent projects stay ordered by activity when the project lists are alphab
 function fixture(t, projects, workspaces = [], clock = () => NOW) {
     const store = useProjects(createPinia())
     store.projects = Object.fromEntries(projects.map(project => [project.id, project]))
-    const settings = reactive({ isShowArchivedProjects: false, isShowArchivedWorkspaces: false })
+    const settings = reactive({ isShowArchivedProjects: false, isShowArchivedWorkspaces: false, isSidebarRailShowRecents: true })
     const useWorkspaces = defineStore('rail-recent-workspaces-test', {
         state: () => ({ workspaces }),
         getters: workspaceGetters(() => store, () => settings),
@@ -238,7 +238,7 @@ test('defaults to current Unix seconds and expires projects without an injected 
     const scope = effectScope()
     t.after(() => scope.stop())
     const api = scope.run(() => useRailRecentProjects(store, reactive({ getSelectableWorkspaces: [] }),
-        reactive({ isShowArchivedProjects: false })))
+        reactive({ isShowArchivedProjects: false, isSidebarRailShowRecents: true })))
     assert.deepEqual(ids(api.recentProjects.value), ['p'])
     t.mock.timers.tick(60_000)
     assert.deepEqual(ids(api.recentProjects.value), [])

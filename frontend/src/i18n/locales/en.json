@@ -3272,6 +3272,7 @@
     "settings.general.externalAddress.label": "External address",
     "settings.general.fontSize.label": "Font size ({size}px)",
     "settings.general.keepRailVisible.label": "Keep the icon bar visible when the sidebar is closed",
+    "settings.general.railRecents.label": "Show recent projects and workspaces in the icon bar",
     "settings.general.language.hint": "Applies immediately to this browser. Other devices keep their own language.",
     "settings.general.language.label": "Language",
     "settings.general.reduceEffects.hint": "Turns off animations, glass blur and other costly effects. Useful on a slower device. Only applies to this device.",

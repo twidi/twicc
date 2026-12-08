@@ -3272,6 +3272,7 @@
     "settings.general.externalAddress.label": "Adresse externe",
     "settings.general.fontSize.label": "Taille de police ({size} px)",
     "settings.general.keepRailVisible.label": "Garder la barre d'icônes visible quand la barre latérale est fermée",
+    "settings.general.railRecents.label": "Afficher les projets et workspaces récents dans la barre d'icônes",
     "settings.general.language.hint": "S'applique immédiatement à ce navigateur. Les autres appareils gardent leur propre langue.",
     "settings.general.language.label": "Langue",
     "settings.general.reduceEffects.hint": "Désactive les animations, le flou de verre et d'autres effets coûteux. Utile sur un appareil plus lent. S'applique uniquement à cet appareil.",

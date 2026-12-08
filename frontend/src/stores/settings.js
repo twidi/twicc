@@ -63,6 +63,8 @@ export const SETTINGS_SCHEMA = {
     // Local: show the provider icon on the sidebar session rows.
     showProviderIcons: false,
     sidebarRailVisibleWhenClosed: true,
+    // Local: list the recently used projects and workspaces in the icon bar.
+    sidebarRailShowRecents: false,
     // Local to the device: cuts movement and costly effects (glass blur, filters). Local-only.
     reduceEffects: false,
     showAllArtifacts: false,
@@ -217,6 +219,7 @@ const SETTINGS_VALIDATORS = {
     compactSessionList: (v) => typeof v === 'boolean',
     showProviderIcons: (v) => typeof v === 'boolean',
     sidebarRailVisibleWhenClosed: (v) => typeof v === 'boolean',
+    sidebarRailShowRecents: (v) => typeof v === 'boolean',
     reduceEffects: (v) => typeof v === 'boolean',
     showAllArtifacts: (v) => typeof v === 'boolean',
     showMessageTimestamps: (v) => typeof v === 'boolean',
@@ -446,6 +449,7 @@ export const useSettingsStore = defineStore('settings', {
         isCompactSessionList: (state) => state.compactSessionList,
         isShowProviderIcons: (state) => state.showProviderIcons,
         isSidebarRailVisibleWhenClosed: (state) => state.sidebarRailVisibleWhenClosed,
+        isSidebarRailShowRecents: (state) => state.sidebarRailShowRecents,
         isReduceEffects: (state) => state.reduceEffects,
         isShowAllArtifacts: (state) => state.showAllArtifacts,
         areMessageTimestampsShown: (state) => state.showMessageTimestamps,
@@ -970,6 +974,16 @@ export const useSettingsStore = defineStore('settings', {
         },
 
         /**
+         * Set whether the icon bar lists recent projects and workspaces. Local-only.
+         * @param {boolean} enabled
+         */
+        setSidebarRailShowRecents(enabled) {
+            if (SETTINGS_VALIDATORS.sidebarRailShowRecents(enabled)) {
+                this.sidebarRailShowRecents = enabled
+            }
+        },
+
+        /**
          * Set whether the Artifacts sidebar list ignores the current scope and
          * shows every bookmark (still sorted by recency). Local-only; off by default.
          * @param {boolean} enabled
@@ -1473,6 +1487,7 @@ export function initSettings() {
             compactSessionList: store.compactSessionList,
             showProviderIcons: store.showProviderIcons,
             sidebarRailVisibleWhenClosed: store.sidebarRailVisibleWhenClosed,
+            sidebarRailShowRecents: store.sidebarRailShowRecents,
             reduceEffects: store.reduceEffects,
             showAllArtifacts: store.showAllArtifacts,
             showMessageTimestamps: store.showMessageTimestamps,

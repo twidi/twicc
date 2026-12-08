@@ -544,6 +544,7 @@ const showSessionsAsTree = computed(() => store.isShowSessionsAsTree)
 const showProviderIcons = computed(() => store.isShowProviderIcons)
 const showActiveAcrossFilters = computed(() => store.isShowActiveAcrossFilters)
 const sidebarRailVisibleWhenClosed = computed(() => store.isSidebarRailVisibleWhenClosed)
+const sidebarRailShowRecents = computed(() => store.isSidebarRailShowRecents)
 const reduceEffects = computed(() => store.isReduceEffects)
 const showMessageTimestamps = computed(() => store.areMessageTimestampsShown)
 const anchorSentMessage = computed(() => store.isAnchorSentMessageEnabled)
@@ -1200,6 +1201,10 @@ function onSidebarRailVisibleWhenClosedChange(event) {
     store.setSidebarRailVisibleWhenClosed(event.target.checked)
 }
 
+function onSidebarRailShowRecentsChange(event) {
+    store.setSidebarRailShowRecents(event.target.checked)
+}
+
 function onCompactSessionListChange(event) {
     store.setCompactSessionList(event.target.checked)
 }
@@ -1540,6 +1545,16 @@ function onChangelogClose() {
                                 class="setting-after-label"
                             >{{ $t('common.status.enabled') }}</wa-switch>
                         </div>
+                        <div class="setting-group settings-before-divider">
+                            <label class="setting-group-label">{{ $t('settings.general.railRecents.label') }}</label>
+                            <wa-switch
+                                :checked="sidebarRailShowRecents"
+                                @change="onSidebarRailShowRecentsChange"
+                                size="small"
+                                class="setting-after-label"
+                            >{{ $t('common.status.enabled') }}</wa-switch>
+                        </div>
+                        <wa-divider></wa-divider>
                         <div class="setting-group">
                             <label class="setting-group-label">{{ $t('settings.general.reduceEffects.label') }}</label>
                             <wa-switch

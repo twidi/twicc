@@ -3272,6 +3272,7 @@
     "settings.general.externalAddress.label": "Endereço externo",
     "settings.general.fontSize.label": "Tamanho da fonte ({size}px)",
     "settings.general.keepRailVisible.label": "Manter a barra de ícones visível quando a barra lateral estiver fechada",
+    "settings.general.railRecents.label": "Mostrar projetos e workspaces recentes na barra de ícones",
     "settings.general.language.hint": "Aplica-se imediatamente a este navegador. Outros dispositivos mantêm seus próprios idiomas.",
     "settings.general.language.label": "Idioma",
     "settings.general.reduceEffects.hint": "Desativa animações, desfoque e outros efeitos que exigem mais recursos. Útil em dispositivos mais lentos. Aplica-se apenas a este dispositivo.",

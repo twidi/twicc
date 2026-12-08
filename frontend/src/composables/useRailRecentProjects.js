@@ -14,6 +14,8 @@ export function useRailRecentProjects(store, workspacesStore, settingsStore, clo
     onScopeDispose(() => clearInterval(timer))
 
     const recentProjects = computed(previous => {
+        // Off: read nothing else, so the clock and activity updates cost nothing.
+        if (!settingsStore.isSidebarRailShowRecents) return retainList(previous, [])
         const cutoff = now.value - RECENT_WINDOW_SECONDS
         // "Recent" is activity-ordered by definition, whatever the project list order.
         return retainList(previous, store.getListableProjects.filter(project => {
