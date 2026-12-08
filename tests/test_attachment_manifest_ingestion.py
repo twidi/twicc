@@ -69,7 +69,7 @@ def directory(owner: str) -> Path:
     return Path(f"{DATA}/artifacts/{owner}/attachments")
 
 
-def hybrid_path(owner: str, hex12: str = "0123456789ab", ext: str = ".png") -> str:
+def legacy_cli_path(owner: str, hex12: str = "0123456789ab", ext: str = ".png") -> str:
     return f"{DATA}/hybrid/{owner}/att_{hex12}{ext}"
 
 
@@ -98,10 +98,10 @@ def sdk_block(owner: str, *entries: ManifestEntry) -> str:
     return build_manifest(AttachmentManifest(owner, directory(owner) if has_file else None, entries))
 
 
-def hybrid_block(owner: str, *entries: ManifestEntry, paths=None) -> str:
+def legacy_cli_block(owner: str, *entries: ManifestEntry, paths=None) -> str:
     has_file = any(e.mode == "file" for e in entries)
     if paths is None:
-        paths = tuple(hybrid_path(owner, f"{index:012x}") if e.mode == "inline" else None
+        paths = tuple(legacy_cli_path(owner, f"{index:012x}") if e.mode == "inline" else None
                       for index, e in enumerate(entries))
     if not any(e.mode == "inline" for e in entries):
         return build_manifest(AttachmentManifest(owner, directory(owner), entries))
@@ -122,8 +122,8 @@ def expected_entries(*entries: ManifestEntry) -> list[dict]:
     return [e._asdict() for e in entries]
 
 
-def expected_hybrid_entries(*entries: ManifestEntry) -> list[dict]:
-    """Hybrid entries: each inline one also keeps the basename of its ``@`` reference (``hybrid_block`` defaults)."""
+def expected_legacy_cli_entries(*entries: ManifestEntry) -> list[dict]:
+    """Legacy CLI entries: each inline one also keeps the basename of its ``@`` reference (``legacy_cli_block`` defaults)."""
     return [
         {**e._asdict(), "reference": f"att_{index:012x}.png"} if e.mode == "inline" else e._asdict()
         for index, e in enumerate(entries)
@@ -250,7 +250,7 @@ def transform(compute, record: dict, *, session_id: str, line_num: int = 5, in_m
 
 
 # ---------------------------------------------------------------------------
-# Claude SDK, hybrid, queued_command
+# Claude SDK, legacy CLI lines, queued_command
 # ---------------------------------------------------------------------------
 
 
@@ -306,24 +306,24 @@ def test_claude_file_only_message_without_text_stays_a_user_message():
     assert helpers.extract_indexable_text_from_parsed(record) == ""
 
 
-def test_claude_hybrid_string_with_text_strips_the_trailing_block():
+def test_claude_legacy_cli_string_with_text_strips_the_trailing_block():
     compute = ClaudeCodeSessionCompute()
     entries = (
         entry(1, "shot.png", "image", 1, 1, "inline"),
         entry(2, "movie.mp4", "video", 1, 1, "file", "movie.mp4"),
     )
-    record = claude_user(f"Look at this\n\n{hybrid_block(CLAUDE_SID, *entries)}")
+    record = claude_user(f"Look at this\n\n{legacy_cli_block(CLAUDE_SID, *entries)}")
 
     transform(compute, record, session_id=CLAUDE_SID)
 
     assert record["message"]["content"] == "Look at this"
-    assert record["twicc_attachments"] == {"owner": CLAUDE_SID, "entries": expected_hybrid_entries(*entries)}
+    assert record["twicc_attachments"] == {"owner": CLAUDE_SID, "entries": expected_legacy_cli_entries(*entries)}
 
 
-def test_claude_hybrid_string_without_text_becomes_an_empty_user_message():
+def test_claude_legacy_cli_string_without_text_becomes_an_empty_user_message():
     compute = ClaudeCodeSessionCompute()
     entries = (entry(1, "shot.png", "image", 1, 1, "inline"),)
-    record = claude_user(hybrid_block(CLAUDE_SID, *entries))
+    record = claude_user(legacy_cli_block(CLAUDE_SID, *entries))
 
     transform(compute, record, session_id=CLAUDE_SID)
 
@@ -332,10 +332,10 @@ def test_claude_hybrid_string_without_text_becomes_an_empty_user_message():
     assert compute.compute_item_kind(record) == ItemKind.USER_MESSAGE
 
 
-def test_claude_hybrid_all_file_block_parses_without_the_inline_header():
-    """An all-file hybrid block has no hybrid header; the slot type selects the target."""
+def test_claude_legacy_cli_all_file_block_parses_without_the_inline_header():
+    """An all-file legacy CLI block has no inline header; the slot type selects the target."""
     compute = ClaudeCodeSessionCompute()
-    record = claude_user(f"Here\n\n{hybrid_block(CLAUDE_SID, *ALL_FILE)}")
+    record = claude_user(f"Here\n\n{legacy_cli_block(CLAUDE_SID, *ALL_FILE)}")
 
     transform(compute, record, session_id=CLAUDE_SID)
 
@@ -348,25 +348,25 @@ def cli_paste_wrapper(inner: str, paste_id: str = "f79f") -> str:
     return f'\n\n<pasted_content id="{paste_id}">\n{inner}\n</pasted_content id="{paste_id}">\n'
 
 
-def test_hybrid_string_wrapped_by_the_cli_paste_tag_is_extracted_and_unwrapped():
-    """Observed on a real hybrid session: the manifest is not at the end of the stored string."""
+def test_legacy_cli_string_wrapped_by_the_cli_paste_tag_is_extracted_and_unwrapped():
+    """Observed on a real session of the former hybrid CLI mode: the manifest is not at the end of the stored string."""
     compute = ClaudeCodeSessionCompute()
     entries = (
         entry(1, "shot.png", "image", 1, 1, "inline"),
         entry(2, "notes.txt", "text", 1, 1, "file", "notes.txt"),
     )
-    record = claude_user(cli_paste_wrapper(f"Look at this\n\n{hybrid_block(CLAUDE_SID, *entries)}"))
+    record = claude_user(cli_paste_wrapper(f"Look at this\n\n{legacy_cli_block(CLAUDE_SID, *entries)}"))
 
     transform(compute, record, session_id=CLAUDE_SID)
 
     assert record["message"]["content"] == "Look at this"
-    assert record["twicc_attachments"] == {"owner": CLAUDE_SID, "entries": expected_hybrid_entries(*entries)}
+    assert record["twicc_attachments"] == {"owner": CLAUDE_SID, "entries": expected_legacy_cli_entries(*entries)}
 
 
-def test_wrapped_hybrid_string_without_text_becomes_an_empty_user_message():
+def test_wrapped_legacy_cli_string_without_text_becomes_an_empty_user_message():
     compute = ClaudeCodeSessionCompute()
     entries = (entry(1, "shot.png", "image", 1, 1, "inline"),)
-    record = claude_user(cli_paste_wrapper(hybrid_block(CLAUDE_SID, *entries)))
+    record = claude_user(cli_paste_wrapper(legacy_cli_block(CLAUDE_SID, *entries)))
 
     transform(compute, record, session_id=CLAUDE_SID)
 
@@ -375,9 +375,9 @@ def test_wrapped_hybrid_string_without_text_becomes_an_empty_user_message():
     assert compute.compute_item_kind(record) == ItemKind.USER_MESSAGE
 
 
-def test_wrapped_all_file_hybrid_block_is_extracted():
+def test_wrapped_all_file_legacy_cli_block_is_extracted():
     compute = ClaudeCodeSessionCompute()
-    record = claude_user(cli_paste_wrapper(f"Here\n\n{hybrid_block(CLAUDE_SID, *ALL_FILE)}", "a1b2"))
+    record = claude_user(cli_paste_wrapper(f"Here\n\n{legacy_cli_block(CLAUDE_SID, *ALL_FILE)}", "a1b2"))
 
     transform(compute, record, session_id=CLAUDE_SID)
 
@@ -387,7 +387,7 @@ def test_wrapped_all_file_hybrid_block_is_extracted():
 
 def test_a_wrapper_without_the_paste_id_is_also_unwrapped():
     compute = ClaudeCodeSessionCompute()
-    record = claude_user(f"<pasted_content>\nHere\n\n{hybrid_block(CLAUDE_SID, *ALL_FILE)}\n</pasted_content>")
+    record = claude_user(f"<pasted_content>\nHere\n\n{legacy_cli_block(CLAUDE_SID, *ALL_FILE)}\n</pasted_content>")
 
     transform(compute, record, session_id=CLAUDE_SID)
 
@@ -410,7 +410,7 @@ def test_wrapped_block_with_a_wrong_owner_loses_the_wrapper_but_keeps_the_text()
     """No metadata is extracted (the block is not ours), but the wrapper is still the CLI's, not the user's."""
     compute = ClaudeCodeSessionCompute()
     entries = (entry(1, "shot.png", "image", 1, 1, "inline"),)
-    inner = f"hi\n\n{hybrid_block(OTHER_SID, *entries)}"
+    inner = f"hi\n\n{legacy_cli_block(OTHER_SID, *entries)}"
     record = claude_user(cli_paste_wrapper(inner))
 
     transform(compute, record, session_id=CLAUDE_SID)
@@ -423,7 +423,7 @@ def test_text_outside_the_paste_wrapper_is_not_unwrapped():
     """Only a wrapper that is the whole string counts: typed text around it means a different message."""
     compute = ClaudeCodeSessionCompute()
     entries = (entry(1, "shot.png", "image", 1, 1, "inline"),)
-    content = f"typed before {cli_paste_wrapper(hybrid_block(CLAUDE_SID, *entries))}"
+    content = f"typed before {cli_paste_wrapper(legacy_cli_block(CLAUDE_SID, *entries))}"
     record = claude_user(content)
 
     transform(compute, record, session_id=CLAUDE_SID)
@@ -432,35 +432,35 @@ def test_text_outside_the_paste_wrapper_is_not_unwrapped():
     assert "twicc_attachments" not in record
 
 
-def test_hybrid_owner_comes_from_the_reference_when_no_file_line():
+def test_legacy_cli_owner_comes_from_the_reference_when_no_file_line():
     entries = (entry(1, "shot.png", "image", 1, 1, "inline"),)
-    message = {"content": f"x\n\n{hybrid_block(FORK_PARENT, *entries)}"}
+    message = {"content": f"x\n\n{legacy_cli_block(FORK_PARENT, *entries)}"}
 
     result = extract_attachments_block(
         (UserTextSlot(message, "content", "string"),), {CODEX_SID, FORK_PARENT}, session_id=CODEX_SID,
     )
 
-    assert result == {"owner": FORK_PARENT, "entries": expected_hybrid_entries(*entries)}
+    assert result == {"owner": FORK_PARENT, "entries": expected_legacy_cli_entries(*entries)}
 
 
-def test_hybrid_reference_keeps_the_basename_only():
+def test_legacy_cli_reference_keeps_the_basename_only():
     entries = (entry(1, "shot.png", "image", 1, 1, "inline"), entry(2, "scan", "image", 2, 2, "inline"))
-    paths = (hybrid_path(CLAUDE_SID, "aaaaaaaaaaaa"), hybrid_path(CLAUDE_SID, "bbbbbbbbbbbb", ""))
-    message = {"content": f"x\n\n{hybrid_block(CLAUDE_SID, *entries, paths=paths)}"}
+    paths = (legacy_cli_path(CLAUDE_SID, "aaaaaaaaaaaa"), legacy_cli_path(CLAUDE_SID, "bbbbbbbbbbbb", ""))
+    message = {"content": f"x\n\n{legacy_cli_block(CLAUDE_SID, *entries, paths=paths)}"}
 
     result = extract_attachments_block((UserTextSlot(message, "content", "string"),), {CLAUDE_SID}, session_id=CLAUDE_SID)
 
     assert [e["reference"] for e in result["entries"]] == ["att_aaaaaaaaaaaa.png", "att_bbbbbbbbbbbb"]
 
 
-def test_file_directory_owner_wins_over_the_hybrid_reference_owner():
+def test_file_directory_owner_wins_over_the_legacy_cli_reference_owner():
     entries = (
         entry(1, "shot.png", "image", 1, 1, "inline"),
         entry(2, "movie.mp4", "video", 1, 1, "file", "movie.mp4"),
     )
     block = legacy_reference_manifest(
         AttachmentManifest(FORK_PARENT, directory(FORK_PARENT), entries),
-        (hybrid_path(CODEX_SID), None),
+        (legacy_cli_path(CODEX_SID), None),
     )
     message = {"content": block}
 
@@ -576,21 +576,21 @@ INVALID_RECORDS = {
     "misplaced_before_media": lambda: claude_user([text(GOOD), IMAGE_BLOCK, DOCUMENT_BLOCK, text("hi")]),
     "extra_block": lambda: claude_user([IMAGE_BLOCK, DOCUMENT_BLOCK, text(GOOD), text(f"hi\n\n{GOOD}")]),
     "crlf": lambda: _sdk_with(GOOD.replace("\n", "\r\n")),
-    "hybrid_header_in_array": lambda: _sdk_with(hybrid_block(CLAUDE_SID, *MIXED)),
+    "legacy_cli_header_in_array": lambda: _sdk_with(legacy_cli_block(CLAUDE_SID, *MIXED)),
     "block_shares_its_entry": lambda: claude_user([IMAGE_BLOCK, DOCUMENT_BLOCK, text(f"{GOOD}\nhi")]),
-    "hybrid_wrong_reference_owner": lambda: claude_user(
-        f"hi\n\n{hybrid_block(CLAUDE_SID, *MIXED[:1], paths=(hybrid_path(OTHER_SID),))}"),
-    "hybrid_wrong_reference_name": lambda: claude_user(
-        f"hi\n\n{hybrid_block(CLAUDE_SID, *MIXED[:1], paths=(f'{DATA}/hybrid/{CLAUDE_SID}/shot.png',))}"),
-    "hybrid_wrong_reference_hex": lambda: claude_user(
-        f"hi\n\n{hybrid_block(CLAUDE_SID, *MIXED[:1], paths=(hybrid_path(CLAUDE_SID, '0123456789AB'),))}"),
-    "hybrid_wrong_reference_folder": lambda: claude_user(
-        f"hi\n\n{hybrid_block(CLAUDE_SID, *MIXED[:1], paths=(f'{DATA}/other/{CLAUDE_SID}/att_0123456789ab.png',))}"),
-    "hybrid_sdk_header": lambda: claude_user(f"hi\n\n{sdk_block(CLAUDE_SID, *MIXED[:1])}"),
-    "hybrid_no_blank_line": lambda: claude_user(f"hi\n{hybrid_block(CLAUDE_SID, *ALL_FILE)}"),
-    "hybrid_block_not_last": lambda: claude_user(f"hi\n\n{hybrid_block(CLAUDE_SID, *ALL_FILE)}\n\nmore"),
-    "hybrid_two_blocks": lambda: claude_user(
-        f"{hybrid_block(CLAUDE_SID, *ALL_FILE)}\n\n{hybrid_block(CLAUDE_SID, *ALL_FILE)}"),
+    "legacy_cli_wrong_reference_owner": lambda: claude_user(
+        f"hi\n\n{legacy_cli_block(CLAUDE_SID, *MIXED[:1], paths=(legacy_cli_path(OTHER_SID),))}"),
+    "legacy_cli_wrong_reference_name": lambda: claude_user(
+        f"hi\n\n{legacy_cli_block(CLAUDE_SID, *MIXED[:1], paths=(f'{DATA}/hybrid/{CLAUDE_SID}/shot.png',))}"),
+    "legacy_cli_wrong_reference_hex": lambda: claude_user(
+        f"hi\n\n{legacy_cli_block(CLAUDE_SID, *MIXED[:1], paths=(legacy_cli_path(CLAUDE_SID, '0123456789AB'),))}"),
+    "legacy_cli_wrong_reference_folder": lambda: claude_user(
+        f"hi\n\n{legacy_cli_block(CLAUDE_SID, *MIXED[:1], paths=(f'{DATA}/other/{CLAUDE_SID}/att_0123456789ab.png',))}"),
+    "legacy_cli_sdk_header": lambda: claude_user(f"hi\n\n{sdk_block(CLAUDE_SID, *MIXED[:1])}"),
+    "legacy_cli_no_blank_line": lambda: claude_user(f"hi\n{legacy_cli_block(CLAUDE_SID, *ALL_FILE)}"),
+    "legacy_cli_block_not_last": lambda: claude_user(f"hi\n\n{legacy_cli_block(CLAUDE_SID, *ALL_FILE)}\n\nmore"),
+    "legacy_cli_two_blocks": lambda: claude_user(
+        f"{legacy_cli_block(CLAUDE_SID, *ALL_FILE)}\n\n{legacy_cli_block(CLAUDE_SID, *ALL_FILE)}"),
     "bad_entry_numbering": lambda: _sdk_with(GOOD.replace("3. spec.pdf", "4. spec.pdf")),
 }
 
@@ -868,7 +868,7 @@ def test_one_compute_instance_keeps_fork_owners_per_session():
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("provider", ["claude", "hybrid", "codex"])
+@pytest.mark.parametrize("provider", ["claude", "legacy_cli", "codex"])
 def test_user_text_readers_never_see_the_block(tmp_path, settings, provider):
     settings.TWICC_PASSWORD_HASH = ""
     project = Project.objects.create(id="-home-u-project", directory="/home/u/project")
@@ -887,8 +887,8 @@ def test_user_text_readers_never_see_the_block(tmp_path, settings, provider):
             first = claude_user([IMAGE_BLOCK, text(sdk_block(CLAUDE_SID, *MIXED[:2])), text("Please review")])
             second = claude_user([text(sdk_block(CLAUDE_SID, *ALL_FILE))])
         else:
-            first = claude_user(f"Please review\n\n{hybrid_block(CLAUDE_SID, *MIXED[:2])}")
-            second = claude_user(hybrid_block(CLAUDE_SID, *ALL_FILE))
+            first = claude_user(f"Please review\n\n{legacy_cli_block(CLAUDE_SID, *MIXED[:2])}")
+            second = claude_user(legacy_cli_block(CLAUDE_SID, *ALL_FILE))
         records = [first, second]
         compute, helpers = ClaudeCodeSessionCompute(), ClaudeCodeHelpers()
     session = Session.objects.create(id=session_id, project=project, provider=provider_value)

@@ -1858,7 +1858,7 @@ class BaseAgent(StopOriginMixin):
         The timeline reads it when the process ends: every open run dies with the
         process except these, whose own notification is still on its way through the
         watcher (``timeline_workflows.close_open_workflows``). Default: none seen
-        (Codex has no workflows, the hybrid CLI streams no task events).
+        (Codex has no workflows).
         """
         return frozenset()
 
@@ -2006,7 +2006,7 @@ class BaseAgent(StopOriginMixin):
         Returns ``True`` iff ``coro`` finished first with a truthy result. On
         force-kill or timeout, ``coro``'s task is cancelled — so use this only
         for side-effect-free waits (e.g. :meth:`wait_for_dead`); a wait that
-        owns external state (a turn task, a tmux loop) must race the
+        owns external state (a turn task) must race the
         ``_force_kill`` event itself and keep ownership of its own cleanup.
         """
         task = asyncio.ensure_future(coro)
@@ -2376,7 +2376,7 @@ class BaseAgent(StopOriginMixin):
         """Stop the agent: try a graceful teardown, then force-kill.
 
         Every provider/mode honours the same shape — attempt a clean stop
-        (interrupt / transport close / tmux kill), bounded by a timeout, then
+        (interrupt / transport close), bounded by a timeout, then
         guarantee the OS process tree is gone via :meth:`_kill_system_process`
         (SIGTERM → wait → SIGKILL). The graceful timeout and what counts as
         "graceful" are provider-specific; the forced backstop is shared so a

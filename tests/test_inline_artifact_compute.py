@@ -413,10 +413,10 @@ assert.equal(publicationKey('s', actual), publicationKey('s', publication));
 
 
 def test_claude_string_text_uses_block_zero(db, tmp_path):
-    session = Session.objects.create(id='hybrid', file_path='hybrid.jsonl',
-                                    project=Project.objects.create(id='hybrid-p'), provider=Provider.CLAUDE_CODE)
+    session = Session.objects.create(id='string-text', file_path='string-text.jsonl',
+                                    project=Project.objects.create(id='string-text-p'), provider=Provider.CLAUDE_CODE)
     compute = ClaudeCodeSessionCompute()
-    ingest(compute, session, tmp_path / 'hybrid.jsonl', [
+    ingest(compute, session, tmp_path / 'string-text.jsonl', [
         {'type': 'assistant', 'message': {'role': 'assistant', 'content': TAG}},
         {'type': 'assistant', 'message': {}},
     ])

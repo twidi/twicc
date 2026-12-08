@@ -1,7 +1,7 @@
 """Per-session Claude MCP config file (.mcp.json shape).
 
-A FILE, never inline JSON: both the SDK (dict form) and the hybrid CLI would
-put the config — token included — on the ``claude`` argv, visible in ``ps``.
+A FILE, never inline JSON: the SDK (dict form) would put the config — token
+included — on the ``claude`` argv, visible in ``ps``.
 Rewritten on every (re)launch: the URL follows the current port and the token
 is deterministic, so a stale file self-heals at next start.
 """

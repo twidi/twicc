@@ -21,7 +21,7 @@ type MoveTargetErrorCode = Literal[
     "session_subagent",
     "session_unavailable",
     "session_stale",
-    "session_hybrid",
+    "session_hybrid",  # Legacy of the removed hybrid CLI mode (spec D1).
     "provider_unsupported",
     "provider_disabled",
     "source_changed",
@@ -112,6 +112,7 @@ async def _saved_root(session_id: object, *, allow_stale=False, require_visible=
         raise MoveTargetError(SESSION_UNAVAILABLE)
     if session.stale and not allow_stale:
         raise MoveTargetError("session_stale")
+    # Legacy of the removed hybrid CLI mode (spec D1): such a row never moves.
     if session.hybrid:
         raise MoveTargetError("session_hybrid")
     try:

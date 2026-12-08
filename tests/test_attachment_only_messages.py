@@ -298,7 +298,7 @@ def _claude_user_record(content) -> dict:
     }
 
 
-@pytest.mark.parametrize("content", [[], ""], ids=["sdk", "hybrid"])
+@pytest.mark.parametrize("content", [[], ""], ids=["array", "string"])
 def test_claude_file_only_record_without_text_is_a_user_message(content) -> None:
     from twicc.core.enums import ItemKind
     from twicc.providers.claude_code.compute import ClaudeCodeSessionCompute

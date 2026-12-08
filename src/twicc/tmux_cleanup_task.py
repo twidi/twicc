@@ -18,10 +18,6 @@ A session is reaped only when it is genuinely waste, i.e. **all** of:
 - **Detached** — no client is attached right now (nobody is viewing it).
 - **Stale** — created more than :data:`UNUSED_TMUX_MAX_AGE_SECONDS` ago.
 
-**Hybrid Claude CLI sessions are out of scope by construction**: they live on a
-*separate* tmux socket (``HYBRID_TMUX_SOCKET_NAME``); this task only ever talks
-to the terminal socket, so it never even sees them.
-
 **Grandfathering** — ``@twicc_used`` is only set going forward (from the first
 input after this feature shipped). Sessions that already existed when it shipped
 carry no flag even if heavily used, so on first run they would look "never
@@ -63,8 +59,8 @@ _GRANDFATHER_MARKER = ".tmux-reaper-grandfathered"
 def _tmux_base() -> list[str] | None:
     """``[tmux, -L, <terminal socket>]`` argv prefix, or ``None`` when tmux is unavailable.
 
-    Always the *terminal* socket (``TMUX_SOCKET_NAME``) — never the hybrid one
-    — so hybrid Claude CLI sessions are out of scope by construction.
+    Always the *terminal* socket (``TMUX_SOCKET_NAME``): this task never sees a
+    session that lives on another socket.
     """
     from twicc.terminal import TMUX_SOCKET_NAME, get_tmux_path
 

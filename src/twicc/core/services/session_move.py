@@ -166,6 +166,7 @@ def _apply_edit(preview, edit):
     target = preview.target
     _check_runtime(target.provider)
     rows = load_trust_rows()
+    # ``hybrid=False``: legacy of the removed hybrid CLI mode (spec D1), such a row never moves.
     session = Session.objects.filter(pk=target.session_id, project_id=target.source_id, provider=target.provider,
                                      stale=False, hidden=False, hybrid=False, type=SessionType.SESSION,
                                      parent_session_id__isnull=True).only("file_path", "unavailable_reason",

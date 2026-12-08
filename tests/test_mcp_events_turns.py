@@ -267,7 +267,7 @@ def test_late_conclusion_preserves_latest_turn_except_history_before_initial_jum
     assert len(env.emissions) == (2 if kept else 1)
 
 
-def test_hybrid_late_transition_answer_does_not_emit_empty_end(env):
+def test_late_transition_answer_does_not_emit_empty_end(env):
     prompt(env, 1)
     append_assistant(env.session, 2, timestamp=datetime.fromtimestamp(1001, UTC))
     env.clock.advance(2)

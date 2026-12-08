@@ -69,7 +69,6 @@ def test_the_funnel_runs_the_callback_under_the_system_marker_and_restores_the_o
 def test_a_follow_up_start_launched_by_the_funnel_is_system_whatever_the_triggering_request(project, carrier):
     restart = SimpleNamespace(
         session_id="s1", project_id=project.id, provider=Provider.CODEX, process_run=None,
-        is_hybrid=False,
     )
     dying = new_agent()
 
@@ -95,7 +94,7 @@ def _idle_manager(seen, *, start_raises=False, between=None, after=None):
     manager = ClaudeCodeAgentManager()
     agent = SimpleNamespace(
         session_id="s1", state=AgentState.USER_TURN, agent_settings=LOW, background_shell_count=lambda: 0,
-        process_run=None, note_interrupt_requested=AsyncMock(), interrupt_or_kill=AsyncMock(), is_hybrid=False,
+        process_run=None, note_interrupt_requested=AsyncMock(), interrupt_or_kill=AsyncMock(),
     )
     manager._agents = {"s1": agent}
     manager._lock = asyncio.Lock()
@@ -181,7 +180,7 @@ def test_the_pending_settings_restart_that_re_sends_a_parked_text_is_system(proj
     agent = SimpleNamespace(
         session_id="s1", project_id=project.id, cwd="/tmp", state=AgentState.USER_TURN, agent_settings=current,
         background_shell_count=lambda: 0, process_run=None, note_interrupt_requested=AsyncMock(),
-        interrupt_or_kill=AsyncMock(), is_hybrid=False,
+        interrupt_or_kill=AsyncMock(),
     )
     manager = ClaudeCodeAgentManager.__new__(ClaudeCodeAgentManager)
     manager._pending_after_restart = {"s1": {"text": "parked", "images": None, "documents": None}}

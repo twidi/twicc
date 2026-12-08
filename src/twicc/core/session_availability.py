@@ -6,7 +6,7 @@
   messages, plans, subagents, workflows, search hits, shares, title
   generation, live item pushes.
 - **No write.** Nothing makes its agent append to it: sends from every
-  surface, process (re)starts, question answers, hybrid switches.
+  surface, process (re)starts, question answers.
 
 Metadata stays available: listings, the session payload (which keeps
 ``unavailable_reason``), archive, pin, hide, mute, rename, annotations, tree

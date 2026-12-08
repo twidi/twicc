@@ -7,7 +7,7 @@ for each directory, plus GIL handoffs with the event loop.
 
 At startup, :func:`start_shared_watch` starts ONE ``awatch`` over the directories that exist
 then (the session sources of the enabled providers, the Claude plans, the artifacts, the CLI
-drop requests, the hybrid hooks). :func:`watch_directory` is the drop-in replacement of
+drop requests). :func:`watch_directory` is the drop-in replacement of
 ``awatch(directory, ...)`` for the watchers: a declared directory gets its changes from the
 shared watch; any other one (created later, a provider enabled at runtime, a test) gets its
 own ``awatch``, exactly as before.

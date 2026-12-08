@@ -42,6 +42,7 @@ ERROR_KEYS = {
     "invalid_move": "invalid", "invalid_edit": "edit", "invalid_challenge": "challenge",
     "invalid_target": "target", "move_busy": "busy", "move_changed": "changed", "source_changed": "changed",
     "session_not_found": "unavailable", "session_subagent": "unavailable", "session_stale": "unavailable",
+    # ``session_hybrid``: legacy of the removed hybrid CLI mode (spec D1).
     "session_hybrid": "unavailable", "session_unavailable": "unavailable", "provider_unsupported": "unavailable",
     "provider_disabled": "unavailable", "move_location_unconfirmed": "pending", "move_cancelled": "cancelled",
     "move_send_retained": "held", "move_recovery_unavailable": "recovery",
@@ -435,6 +436,7 @@ class MoveSocket:
         from twicc.providers.claude_code.agent.move_recovery import read_move_target
 
         result = {**_error("move_location_unconfirmed", "awaiting_observation"), "destination_id": destination}
+        # ``hybrid=False``: legacy of the removed hybrid CLI mode (spec D1), such a row never moves.
         row = _visible(session).filter(project_id=destination, provider=Provider.CODEX, stale=False, hybrid=False)
         if gate.unconfirmed_destination(session) == destination and await row.aexists():
             target = await read_move_target(session, destination)

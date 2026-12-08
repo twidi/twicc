@@ -87,7 +87,7 @@ def _hook_agent(session_id, **extra):
     """The ``SimpleNamespace`` agent of the hook tests (see ``tests/test_timeline_provider.py``)."""
     return SimpleNamespace(
         session_id=session_id, project_id=None, provider=Provider.CLAUDE_CODE, process_run=None,
-        pending_requests=(), kill_reason=None, error=None, is_hybrid=False, auto_denied_request_ids=set(),
+        pending_requests=(), kill_reason=None, error=None, auto_denied_request_ids=set(),
         **extra,
     )
 

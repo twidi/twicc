@@ -6,8 +6,8 @@ STARTED the session, not the one that stopped it. So the origin is captured when
 assigned (in the stopping request's own context) and stored next to it; the DEAD hook reads only
 ``stop_origin``, never the carrier.
 
-The pairing is a property setter, so it holds at EVERY assignment site (provider agents, hybrid
-agent, the manager's hard kill) and for any site added later. Never re-assign a deliberate reason you
+The pairing is a property setter, so it holds at EVERY assignment site (provider agents, the
+manager's hard kill) and for any site added later. Never re-assign a deliberate reason you
 merely read back from an agent task: the setter would capture that task's stale context.
 """
 

@@ -8,7 +8,7 @@ the normal prompt. These are the pure pieces of that decision:
 
 - ``all_targets_within_work_dirs`` — the provider-neutral containment rule.
 - ``extract_codex_approval_paths`` / ``auto_approve_response_for`` — Codex.
-- ``extract_claude_tool_paths`` — Claude (SDK + hybrid share it).
+- ``extract_claude_tool_paths`` — Claude (SDK).
 """
 
 from __future__ import annotations

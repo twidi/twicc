@@ -1,17 +1,11 @@
-"""Shared permission-request bricks for the Claude Code provider.
+"""Permission-request bricks of the Claude Code SDK agent (``agent/agent.py``).
 
-Used by BOTH the SDK agent (``agent/agent.py``) and the hybrid CLI agent
-(``agent/hybrid/agent.py``) so the two modes present identical suggestion
-shapes to the frontend and share the ExitPlanMode plan-file write.
+They shape the permission suggestions sent to the frontend, find the paths
+of a tool approval, and do the ExitPlanMode plan-file write.
 
-The SDK-only enrichments intentionally do NOT live here: the synthesized
-MCP/WebFetch/WebSearch/file-rule suggestions and the injected ``setMode``
-mode-picker suggestion stay in the SDK agent — the hybrid path presents
-hook-native suggestions only (design doc 2026-06-12 §3/§4.4). Note the
-asymmetry on ``setMode``: the SDK agent drops CLI-provided ``setMode``
-entries (its own picker replaces them), while the hybrid agent keeps them
-verbatim (e.g. the "allow all edits" ``acceptEdits`` suggestion) — so the
-drop is NOT part of the shared filter.
+The synthesized MCP/WebFetch/WebSearch/file-rule suggestions, the injected
+``setMode`` mode-picker suggestion and the drop of CLI-provided ``setMode``
+entries (the picker replaces them) live in the SDK agent, not here.
 """
 
 from __future__ import annotations
@@ -45,9 +39,9 @@ def extract_claude_tool_paths(
 ) -> tuple[list[str], bool]:
     """Return ``(candidate_abs_paths, fully_known)`` for a Claude tool approval.
 
-    Shared by the SDK ``can_use_tool`` callback and the hybrid ``PermissionRequest``
-    hook. ``fully_known=False`` means the request's full footprint cannot be
-    enumerated, so the caller must NOT auto-approve.
+    Used by the SDK ``can_use_tool`` callback. ``fully_known=False`` means the
+    request's full footprint cannot be enumerated, so the caller must NOT
+    auto-approve.
 
     - File tools (``Read``/``Write``/``Edit``/``MultiEdit``/``NotebookEdit``)
       expose the exact, complete target via ``file_path`` / ``notebook_path``.
@@ -88,7 +82,7 @@ def serialize_and_filter_suggestions(suggestions, cwd: str) -> list[dict]:
     """Serialize, filter and ungroup raw permission suggestions.
 
     Accepts ``PermissionUpdate`` dataclass instances (SDK context) or plain
-    dicts (SDK edge cases, hybrid hook payloads) and normalises everything
+    dicts (SDK edge cases) and normalises everything
     into JSON-serialisable dicts. A suggestion the SDK cannot serialize is
     dropped (see :func:`permission_update_to_dict`):
 
@@ -153,10 +147,10 @@ async def maybe_update_plan_file(
 
     The target path comes from ``tool_input["planFilePath"]`` — CLI-injected
     into the ExitPlanMode tool input itself (verified in transcripts since
-    ~2.1.91), present in both the SDK ``can_use_tool`` input and the hybrid
-    hook payload. The slug lookup (``slug_getter(session_id)`` →
-    ``<claude home>/plans/{slug}.md``) is a legacy fallback for older payloads;
-    only the SDK caller provides it.
+    ~2.1.91), present in the SDK ``can_use_tool`` input. The slug lookup
+    (``slug_getter(session_id)`` → ``<claude home>/plans/{slug}.md``) is a
+    fallback for older payloads; it runs only when the caller gives
+    ``slug_getter``.
     """
     tool_input = tool_input or {}
     new_plan = (updated_input or {}).get("plan")

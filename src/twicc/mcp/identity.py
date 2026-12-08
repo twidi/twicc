@@ -4,10 +4,8 @@ A session token is self-describing and deterministic:
 ``twicc_mcp_<session_id>.<sig>``, the signature being a salted HMAC of the
 session id under the per-install ``SECRET_KEY`` (random, persisted in the
 data dir — see :mod:`twicc.secret_key`; the salt domain-separates it from
-every other SECRET_KEY use). Tokens therefore survive backend restarts (a
-hybrid tmux agent outlives the backend and must keep calling ``/mcp`` with
-the token baked into its launch config) and need no storage or revocation:
-they only grant "act as this session on this machine", the same authority
+every other SECRET_KEY use). Tokens therefore survive backend restarts and
+need no storage or revocation: they only grant "act as this session on this machine", the same authority
 the PID-ancestry CLI grants any local process today.
 
 Brand-new Codex sessions are the one wrinkle: the token is minted against the

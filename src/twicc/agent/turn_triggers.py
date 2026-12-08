@@ -115,7 +115,7 @@ class TurnTriggerTracker:
     """Pending causes since the last root activity, in-flight delivery uuids and task owner records (spec §6).
 
     ``track_lifecycle`` is True only for the SDK Claude agent, the only provider with ``command_lifecycle``.
-    When False, no in-flight uuid is kept, so the state stays bounded on Codex and hybrid (spec §8).
+    When False, no in-flight uuid is kept, so the state stays bounded on Codex (spec §8).
     """
 
     def __init__(self, *, track_lifecycle: bool) -> None:

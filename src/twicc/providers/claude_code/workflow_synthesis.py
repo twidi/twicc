@@ -570,7 +570,7 @@ def apply_orphan_status(envelope: dict, workflow_updated_at, session_cutoff) -> 
     Using ``cutoff`` (not just ``last_started_at``) also catches a run whose
     session **stopped and was never resumed**. Residual gap: ``last_stopped_at``
     is set only for TwiCC-driven sessions ("our processes only"), so a
-    hard-killed-and-never-resumed run, or an external/hybrid session, can still
+    hard-killed-and-never-resumed run, or an external session, can still
     slip through (would need the journal mtime to catch).
 
     ``synthetic`` stays truthful (it *is* a reconstructed view); we only stamp

@@ -2421,8 +2421,7 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
 
         # Top-level system-ish lines that the CLI sprinkles in (queue ops,
         # progress events, summaries, file snapshots, custom-title, etc.).
-        # agent-name / agent-color are written by interactive CLI sessions
-        # (hybrid mode brought them into TwiCC-watched files).
+        # agent-name / agent-color are written by interactive CLI sessions.
         # The "latch" family (atis-latch, isolation-latch, ...) restores
         # conversation state on --resume / fork; atis carries the opaque
         # experiment token the CLI sends as the `x-cc-atis` request header.
