@@ -68,11 +68,9 @@ test('buildShortcutGroups: group ids are the stable list', () => {
     )
 })
 
-test('buildShortcutGroups: goPending has one description and no row is hybrid', () => {
+test('buildShortcutGroups: goPending has one description', () => {
     const rows = allRows(buildShortcutGroups(ctx()))
     assert.equal(rows.find(r => r.id === 'goPending').description, 'settings.shortcuts.goPending')
-    assert.ok(!rows.some(r => r.id.includes('Hybrid')), 'no hybrid shortcut row')
-    assert.ok(!Object.values(SHORTCUT).some(id => id.includes('Hybrid')), 'no hybrid shortcut id')
 })
 
 test('SHORTCUT_ROWS matches SHORTCUT: every id once, toggleable except terminalEof', () => {

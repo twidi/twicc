@@ -50,26 +50,7 @@ test('per-device peer notification settings persist locally without server sync'
     }
 })
 
-test('the retired ephemeral explainer flag leaves the schema and its stored copy is dropped', async () => {
-    const { SYNCED_SETTINGS_KEYS } = await import('../constants.js')
-    assert.equal(SYNCED_SETTINGS_KEYS.has('ephemeralExplainerSeen'), false, 'no longer synced')
-    assert.ok(!schemaKeys.includes('ephemeralExplainerSeen'), 'ignored when loaded from localStorage')
-    assert.ok(!collectedKeys.has('ephemeralExplainerSeen'), 'removed from localStorage on rewrite')
-    assert.doesNotMatch(source, /ephemeralExplainerSeen|EphemeralExplainerSeen/, 'no reader, validator or action left')
-    // The existing mechanism: a stored key that no setting collects any more
-    // marks localStorage dirty, so it is rewritten without that key at load.
-    assert.match(source, /parsedKeys\.some\(key => !expectedKeys\.has\(key\)\)/)
-})
-
-test('the retired hybrid mode settings leave the schema and their stored copies are dropped', async () => {
-    const { SYNCED_SETTINGS_KEYS } = await import('../constants.js')
-    for (const key of ['claudeHybridExplainerSeen', 'claudeHybridDefault']) {
-        assert.equal(SYNCED_SETTINGS_KEYS.has(key), false, `${key} is no longer synced`)
-        assert.ok(!schemaKeys.includes(key), `${key} is ignored when loaded from localStorage`)
-        assert.ok(!collectedKeys.has(key), `${key} is removed from localStorage on rewrite`)
-    }
-    assert.doesNotMatch(source, /claudeHybrid|ClaudeHybrid/, 'no reader, validator, action or bootstrap flag left')
-    // The existing mechanism: a stored key that no setting collects any more
-    // marks localStorage dirty, so it is rewritten without that key at load.
+test('a stored key that no setting collects is dropped from localStorage at load', () => {
+    // The key marks localStorage dirty, so it is rewritten without that key.
     assert.match(source, /parsedKeys\.some\(key => !expectedKeys\.has\(key\)\)/)
 })

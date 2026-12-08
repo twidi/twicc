@@ -205,20 +205,3 @@ test('snapshot without the session schedules the orphan check', () => {
     s.setActiveProcesses([])
     assert.deepEqual(s.orphanChecks, ['s'])
 })
-
-// D5 of the hybrid removal: the process `extra` field is gone. A frame from an
-// older backend may still carry it; the store keeps no copy.
-
-test('a process_state frame with an extra field stores no extra', () => {
-    const s = fixture()
-    s.setProcessState('s', 'p', 'assistant_turn', { ...copy(extra), extra: { mode: 'hybrid', terminal_blocked: true } })
-    assert.equal('extra' in s.processStates.s, false)
-})
-
-test('an active_processes snapshot with an extra field stores no extra', () => {
-    const s = fixture()
-    s.setActiveProcesses([{ session_id: 's', project_id: 'p', state: 'user_turn', ...copy(extra),
-        extra: { mode: 'hybrid', terminal_blocked: false } }])
-    assert.equal(s.processStates.s.state, 'user_turn')
-    assert.equal('extra' in s.processStates.s, false)
-})

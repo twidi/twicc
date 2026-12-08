@@ -15,7 +15,6 @@ test('the writer field list survives JSON', () => {
     assert.equal(stored.projectId, 'p')
     assert.equal(stored.title, 'Original title')
     assert.equal(stored.provider, 'claude_code')
-    assert.equal('hybrid' in stored, false)
     assert.deepEqual(stored.layout, { panes: 2 })
     assert.deepEqual(stored.peerMessageIds, [4, 5])
     assert.equal(stored.selected_model, 'model')
@@ -42,19 +41,12 @@ test('the writer field list includes the peer message links', () => {
     assert.equal('peerMessageId' in stored, false)
 })
 
-test('a serialized record is always a draft and never carries an ephemeral field', () => {
-    // A draft stored before the removal can still hold the old fields: the next write drops them.
-    const session = { ...draft(), ephemeral: true, ephemeralPhase: 'running', ephemeralPrompt: { text: 'x' } }
+test('a serialized record is always a draft and drops a field outside the writer list', () => {
+    const session = { ...draft(), unknownField: { text: 'x' } }
     const stored = JSON.parse(JSON.stringify(serializeDraftSession(session)))
     assert.equal(stored.draft, true)
-    assert.deepEqual(Object.keys(stored).filter(key => key.startsWith('ephemeral')), [])
+    assert.equal('unknownField' in stored, false)
 
     const { draft: _flag, ...withoutFlag } = draft()
     assert.equal(serializeDraftSession(withoutFlag).draft, true)
-})
-
-test('the writer never stores a hybrid flag', () => {
-    // A draft hydrated before the hybrid removal can hold the flag in memory: the next write drops it.
-    const stored = JSON.parse(JSON.stringify(serializeDraftSession({ ...draft(), hybrid: true })))
-    assert.equal('hybrid' in stored, false)
 })
