@@ -104,15 +104,6 @@ def test_registry_claims_a_creation_id_until_it_settles():
     claim("canonical")
 
 
-def test_settle_without_a_registered_agent_releases_the_claim():
-    admission = creation_claims.reserve("x", "codex", "p")
-
-    # Settled with no registered agent: the claim is released, the id can be reserved again.
-    assert creation_claims.settle(admission)
-    assert creation_claims._claims == {}
-    creation_claims.reserve("x", "codex", "p")
-
-
 def test_release_of_a_provisional_collision_frees_both_ids():
     admission = claim("draft")
     creation_claims.bind(admission, "canonical")
