@@ -290,15 +290,6 @@ logs/
 twicc.heartbeat
 drop-requests/
 
-# Legacy of the removed hybrid CLI mode (live in <data_dir>; anchored to the
-# repo root so a source dir named "hybrid" is NOT matched). Worktree data dirs
-# created before the removal may still hold them:
-#   - /hybrid/: per-session dir with copies of attached files (user data, kept)
-#   - /hybrid-hooks/: hook event drop dir, removed at backend startup
-#     (see src/twicc/legacy_hybrid.py).
-/hybrid/
-/hybrid-hooks/
-
 # Git worktrees — anchored to repo root only. An un-anchored `.worktrees/`
 # would match any segment of the path, including the worktree's own root
 # (`.../.worktrees/<name>/`), which trips up hatchling's sdist exclusion

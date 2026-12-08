@@ -174,26 +174,17 @@ def tmux_socket_suffix() -> str:
     return "-" + hashlib.sha256(str(data_dir).encode()).hexdigest()[:8]
 
 
-def tmux_socket_names() -> tuple[str, str]:
-    """``(terminal socket, legacy socket)`` of this instance.
-
-    The terminal socket mirrors ``terminal.TMUX_SOCKET_NAME``. The legacy socket
-    is the one of the removed hybrid CLI mode; it mirrors
-    ``twicc.legacy_hybrid.legacy_hybrid_tmux_socket_name`` (a test pins both).
-    """
-    suffix = tmux_socket_suffix()
-    return "twicc" + suffix, "twicc-hybrid" + suffix
+def tmux_socket_name() -> str:
+    """The terminal tmux socket of this instance (mirrors ``terminal.TMUX_SOCKET_NAME``)."""
+    return "twicc" + tmux_socket_suffix()
 
 
 def kill_tmux() -> None:
-    """``tmux -L <name> kill-server`` on the sockets this instance uses.
+    """``tmux -L <name> kill-server`` on the terminal socket of this instance.
 
     A suffixed tmux server outlives a deleted worktree (its terminals): this
-    is the cleanup. It also always kills the legacy socket of the removed
-    hybrid CLI mode, which a data dir created before the upgrade may still
-    run; with no server there, the call is a cheap no-op. Refuses on the
-    default data dir, and is deliberately NOT part of ``stop`` — a tmux server
-    must survive a backend restart by design.
+    is the cleanup. Refuses on the default data dir, and is deliberately NOT
+    part of ``stop`` — a tmux server must survive a backend restart by design.
     """
     if tmux_socket_suffix() == "":
         print("Error: kill-tmux refuses to run on the default data dir (~/.twicc): "
@@ -203,10 +194,10 @@ def kill_tmux() -> None:
     if tmux is None:
         print("tmux is not installed, nothing to kill")
         return
-    for socket_name in tmux_socket_names():
-        result = subprocess.run([tmux, "-L", socket_name, "kill-server"], capture_output=True)
-        outcome = "killed" if result.returncode == 0 else "no server running"
-        print(f"  tmux -L {socket_name} kill-server: {outcome}")
+    socket_name = tmux_socket_name()
+    result = subprocess.run([tmux, "-L", socket_name, "kill-server"], capture_output=True)
+    outcome = "killed" if result.returncode == 0 else "no server running"
+    print(f"  tmux -L {socket_name} kill-server: {outcome}")
 
 
 def purge_foreign_venvs(env: dict) -> None:
@@ -1261,8 +1252,7 @@ def status(processes: dict):
     print()
     print_provider_homes()
     print()
-    terminal_socket, _ = tmux_socket_names()
-    print(f"tmux socket: terminals -L {terminal_socket}")
+    print(f"tmux socket: terminals -L {tmux_socket_name()}")
     print()
     print("Process status:")
     for key, config in processes.items():
@@ -1324,9 +1314,9 @@ COMMANDS:
     start [target]     Start process(es) in background
     stop [target]      Stop running process(es)
     restart [target]   Stop then start process(es)
-    status             Show running status, port configuration, provider homes, tmux sockets
+    status             Show running status, port configuration, provider homes, tmux socket
     logs <target>      Show recent log output
-    kill-tmux          Kill this instance's tmux server(s); worktrees only, refuses
+    kill-tmux          Kill this instance's tmux server; worktrees only, refuses
                        on ~/.twicc. Not part of stop: a tmux server survives a
                        backend restart by design. Run it before deleting a worktree.
     help, --help, -h   Show this help message
@@ -1381,7 +1371,7 @@ PROVIDER HOMES:
 TMUX SOCKETS:
     Each instance runs its terminals on its own tmux socket: `twicc` on
     ~/.twicc, `twicc-<sha8>` (sha256 of the data dir) elsewhere. `status`
-    prints the sockets in use. `kill-tmux` kills the tmux server(s) of a
+    prints the socket in use. `kill-tmux` kills the tmux server of a
     worktree instance (refused on ~/.twicc); run it before deleting a
     worktree.
 
@@ -1445,7 +1435,7 @@ EXAMPLES:
     uv run ./devctl.py logs front --lines=100
     uv run ./devctl.py start --empty-db    # Worktree: start with fresh database
     uv run ./devctl.py start --fresh-providers  # Worktree: fresh DB + own provider homes
-    uv run ./devctl.py kill-tmux       # Worktree: kill its tmux servers before deleting it
+    uv run ./devctl.py kill-tmux       # Worktree: kill its tmux server before deleting it
 
 FILES:
     <data_dir>/.env               Configuration (ports, password hash, TWICC_NO_LOG_TRIM)

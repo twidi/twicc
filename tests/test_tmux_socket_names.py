@@ -60,27 +60,12 @@ def test_devctl_mirror_matches_the_backend(monkeypatch, tmp_path, devctl, defaul
     monkeypatch.setattr(devctl, "DATA_DIR", tmp_path)
     assert devctl.tmux_socket_suffix() == paths.tmux_socket_suffix()
     suffix = paths.tmux_socket_suffix()
-    assert devctl.tmux_socket_names() == ("twicc" + suffix, "twicc-hybrid" + suffix)
+    assert devctl.tmux_socket_name() == "twicc" + suffix
 
     monkeypatch.delenv("TWICC_DATA_DIR")
     monkeypatch.setattr(devctl, "DATA_DIR", devctl.DEFAULT_DATA_DIR)
     assert devctl.tmux_socket_suffix() == paths.tmux_socket_suffix() == ""
-    assert devctl.tmux_socket_names() == ("twicc", "twicc-hybrid")
-
-
-def test_the_legacy_hybrid_socket_name_matches_devctl(monkeypatch, tmp_path, devctl, default_data_dir):
-    """The D4 startup cleanup and ``devctl.py kill-tmux`` target the same legacy socket."""
-    from twicc import legacy_hybrid
-
-    monkeypatch.setenv("TWICC_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(devctl, "DATA_DIR", tmp_path)
-    suffix = paths.tmux_socket_suffix()
-    assert suffix != ""
-    assert legacy_hybrid.legacy_hybrid_tmux_socket_name() == devctl.tmux_socket_names()[1] == "twicc-hybrid" + suffix
-
-    monkeypatch.delenv("TWICC_DATA_DIR")
-    monkeypatch.setattr(devctl, "DATA_DIR", devctl.DEFAULT_DATA_DIR)
-    assert legacy_hybrid.legacy_hybrid_tmux_socket_name() == devctl.tmux_socket_names()[1] == "twicc-hybrid"
+    assert devctl.tmux_socket_name() == "twicc"
 
 
 def test_terminal_constants_derive_from_the_suffix():
@@ -90,9 +75,8 @@ def test_terminal_constants_derive_from_the_suffix():
     assert terminal.TMUX_SOCKET_NAME == "twicc" + suffix
 
 
-def test_an_h_context_follows_the_generic_branch():
-    """``h:`` is no longer a special context: it gets the generic sanitized name."""
+def test_a_non_session_context_gets_the_sanitized_name():
     from twicc import terminal
 
-    assert terminal.tmux_session_name("h:abc") == "twicc-h_abc"
-    assert terminal.tmux_session_name("h:abc", 2) == "twicc-h_abc__2"
+    assert terminal.tmux_session_name("p:a.b") == "twicc-p_a_b"
+    assert terminal.tmux_session_name("p:a.b", 2) == "twicc-p_a_b__2"

@@ -150,35 +150,16 @@ def _kill_tmux_calls(devctl, monkeypatch):
     return calls
 
 
-@pytest.mark.parametrize("env_line", [None, "TWICC_CLAUDE_HYBRID_ENABLED=0", "TWICC_CLAUDE_HYBRID_ENABLED=1"])
-@pytest.mark.parametrize("inherited", [None, "0", "1"])
-def test_kill_tmux_always_targets_both_suffixed_sockets(devctl, monkeypatch, env_line, inherited):
-    """The terminal socket and the legacy socket of the removed hybrid mode, whatever the flag says.
-
-    Both sockets are suffixed per data dir, so neither can reach another
-    instance. A leftover hybrid flag, in the ``.env`` or inherited, is ignored.
-    """
-    if inherited is None:
-        monkeypatch.delenv("TWICC_CLAUDE_HYBRID_ENABLED", raising=False)
-    else:
-        monkeypatch.setenv("TWICC_CLAUDE_HYBRID_ENABLED", inherited)
-    if env_line is not None:
-        devctl.ENV_FILE.write_text(env_line + "\n")
-
+def test_kill_tmux_targets_the_suffixed_terminal_socket(devctl, monkeypatch):
+    """The socket is suffixed per data dir, so it cannot reach another instance."""
     calls = _kill_tmux_calls(devctl, monkeypatch)
 
-    terminal_socket, legacy_socket = devctl.tmux_socket_names()
-    assert terminal_socket != "twicc"
-    assert legacy_socket == "twicc-hybrid" + devctl.tmux_socket_suffix() != "twicc-hybrid"
-    assert calls == [
-        ["/usr/bin/tmux", "-L", terminal_socket, "kill-server"],
-        ["/usr/bin/tmux", "-L", legacy_socket, "kill-server"],
-    ]
+    terminal_socket = devctl.tmux_socket_name()
+    assert terminal_socket == "twicc" + devctl.tmux_socket_suffix() != "twicc"
+    assert calls == [["/usr/bin/tmux", "-L", terminal_socket, "kill-server"]]
 
 
-def test_status_prints_the_terminal_socket_only(devctl, monkeypatch, capsys):
-    """A leftover hybrid flag in the ``.env`` changes nothing: the legacy socket is never printed."""
-    devctl.ENV_FILE.write_text("TWICC_CLAUDE_HYBRID_ENABLED=1\n")
+def test_status_prints_the_terminal_socket(devctl, monkeypatch, capsys):
     monkeypatch.setattr(devctl, "print_provider_homes", lambda: None)
     monkeypatch.setattr(devctl, "is_running", lambda key, processes: (False, None))
     processes = {"back": {"name": "Backend", "port": 1}, "front": {"name": "Frontend", "port": 2}}
@@ -186,10 +167,7 @@ def test_status_prints_the_terminal_socket_only(devctl, monkeypatch, capsys):
     devctl.status(processes)
 
     out = capsys.readouterr().out
-    terminal_socket, _ = devctl.tmux_socket_names()
-    assert f"tmux socket: terminals -L {terminal_socket}\n" in out
-    assert "twicc-hybrid" not in out
-    assert "hybrid" not in out.lower()
+    assert f"tmux socket: terminals -L {devctl.tmux_socket_name()}\n" in out
 
 
 # --fresh-providers: the fresh Claude home skips the CLI's first-run screens

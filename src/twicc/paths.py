@@ -214,16 +214,13 @@ def _undo_env_load() -> None:
 
 
 def tmux_socket_suffix() -> str:
-    """Per-data-dir suffix for the tmux socket names (``""`` on the default data dir).
+    """Per-data-dir suffix for the terminal tmux socket name (``""`` on the default data dir).
 
     tmux sockets are per user, so without this every instance (main + each
     worktree) would share the same ``twicc`` server and the same session names —
-    a worktree's global terminal would attach to main's shell, and the startup
-    cleanup of the legacy hybrid tmux server
-    (``legacy_hybrid.legacy_hybrid_tmux_socket_name()``, mirrored by
-    ``devctl.tmux_socket_names()``) would kill another instance's server. A
+    a worktree's global terminal would attach to main's shell. A
     non-default data dir gets ``-<sha256(str(data_dir))[:8]>``; ``~/.twicc``
-    keeps the bare names so the production instance keeps its existing
+    keeps the bare name so the production instance keeps its existing
     sessions.
 
     Both sides are resolved: :func:`get_data_dir` returns :data:`DEFAULT_DATA_DIR`
