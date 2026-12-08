@@ -422,6 +422,7 @@ defineExpose({ open, close, isOpen })
 
 <style scoped>
 .picker-panel {
+    overscroll-behavior: contain;
     width: min(40rem, calc(100vw - 1rem));
     max-height: min(25rem, 60dvh);
     display: flex;
@@ -466,5 +467,9 @@ wa-dropdown-item[data-root-selected="true"]::part(checkmark) {
 }
 wa-dropdown-item[data-root-selected="false"]::part(checkmark) {
     visibility: hidden;
+}
+
+.picker-panel :deep(.tree-container) {
+    overscroll-behavior: contain;
 }
 </style>

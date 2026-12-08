@@ -489,6 +489,7 @@ defineExpose({ open, close, isOpen })
 
 <style scoped>
 .picker-panel {
+    overscroll-behavior: contain;
     width: min(40rem, calc(100vw - 1rem));
     max-height: min(25rem, 50dvh);
     display: flex;
@@ -518,6 +519,7 @@ defineExpose({ open, close, isOpen })
 /* ─── List ────────────────────────────────────────────────────────────── */
 
 .picker-list {
+    overscroll-behavior: contain;
     overflow-y: auto;
     flex: 1;
     min-height: 0;

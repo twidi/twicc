@@ -1171,6 +1171,27 @@ body.sidebar-toggle-floating {
     color: var(--wa-color-text-normal);
 }
 
+/* Web Awesome locks the page behind an open dialog or drawer with `overflow: hidden` on <body>.
+   The viewport takes the root's overflow when the root declares one (below), so that lock alone
+   does nothing: the home scrolled behind the dialog, from its backdrop or past the end of its
+   content. The lock goes on the root too. Lists keep their own scroll chaining. */
+:root.wa-scroll-lock {
+    overflow: hidden;
+}
+
+/* Menus and popovers lock nothing: they keep the scroll to themselves, so the home does not move
+   once their end is reached. A popover body becomes a scroll container for that. (wa-select's
+   listbox already does it, in Web Awesome.) A panel built on a bare wa-popup, or a scroller inside
+   one of these panels, declares its own `overscroll-behavior: contain`. */
+wa-dropdown::part(menu),
+wa-popover::part(body) {
+    overscroll-behavior: contain;
+}
+
+wa-popover::part(body) {
+    overflow: auto;
+}
+
 :root {
     overflow-y: auto;
 

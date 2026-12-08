@@ -32,3 +32,22 @@ test('the settings detail scroller contains its absolute content', () => {
     assert.equal(detail.get('overflow-y'), 'auto')
     assert.equal(detail.get('position'), 'relative')
 })
+
+// Web Awesome locks the page behind an open dialog or drawer with `overflow: hidden` on <body>. The viewport takes
+// the root's overflow when the root declares one, so with `:root { overflow-y: auto }` that lock does nothing.
+test('an open dialog or drawer locks the scroll of the page', () => {
+    const style = styleOf(read('../App.vue'))
+    assert.equal(declarationsOf(style, ':root.wa-scroll-lock').get('overflow'), 'hidden')
+})
+
+test('menus, popovers and their scrollers keep the scroll to themselves', () => {
+    const contained = (path, selector) => {
+        assert.equal(declarationsOf(styleOf(read(path)), selector).get('overscroll-behavior'), 'contain', `${path} ${selector}`)
+    }
+    contained('../App.vue', 'wa-popover::part(body)')
+    contained('../components/app/SettingsPopover.vue', '.settings-nav')
+    contained('../components/app/SettingsPopover.vue', '.settings-detail')
+    contained('../components/message/CommandPickerPopup.vue', '.picker-list')
+    contained('../components/message/MessageHistoryPickerPopup.vue', '.picker-list')
+    contained('../components/files/FilePickerPopup.vue', '.picker-panel :deep(.tree-container)')
+})

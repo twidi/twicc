@@ -2697,6 +2697,7 @@ function onChangelogClose() {
 /* Nav panel (section list) */
 
 .settings-nav {
+    overscroll-behavior: contain;
     width: 200px;
     min-width: 200px;
     overflow-y: auto;
@@ -2761,6 +2762,7 @@ function onChangelogClose() {
    select). Otherwise that content takes .settings-layout, beyond this scroller: it is not clipped here and
    gives .settings-layout (overflow: hidden, still scrollable from code) a scroll range. */
 .settings-detail {
+    overscroll-behavior: contain;
     position: relative;
     flex: 1;
     min-width: 0;
