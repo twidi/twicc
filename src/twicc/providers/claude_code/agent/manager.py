@@ -1489,9 +1489,10 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         """Cancel a running cron restart task for a session.
 
         ``refusal`` builds the error that tells the waiter of a parked send why
-        it was not delivered: called only when such a waiter's handoff exists. The parked send is still in ``_pending_after_restart``
-        only while the task has not taken it to send it: no process received
-        it then. Once taken, the task's own ``finally`` ends its handoff.
+        it was not delivered: called only when such a waiter's handoff exists.
+        The parked send is still in ``_pending_after_restart`` only while the
+        task has not taken it to send it: no process received it then. Once
+        taken, the task's own ``finally`` ends its handoff.
 
         Returns True if a task was cancelled, False if none existed.
         """
