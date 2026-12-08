@@ -754,8 +754,7 @@ function handleMenuSelect(event) {
         return
     }
     if (action === 'move-session') {
-        // Legacy of the removed hybrid CLI mode (D1): a former hybrid session cannot move.
-        if (showMoveEntry.value && !session.hybrid) {
+        if (showMoveEntry.value) {
             window.dispatchEvent(new CustomEvent('twicc:open-session-move-dialog', { detail: { sessionId: session.id } }))
         }
         return
@@ -1140,8 +1139,7 @@ function handleMenuSelect(event) {
                 <wa-icon slot="icon" name="shield-halved"></wa-icon>
                 {{ $t('session.projectless.trust') }}
             </wa-dropdown-item>
-            <!-- Legacy of the removed hybrid CLI mode (D1): the reason of the disabled move entry. -->
-            <wa-dropdown-item v-if="!isProjectless" value="edit-project" :aria-describedby="showMoveEntry && session.hybrid ? rowId('move-disabled') : null">
+            <wa-dropdown-item v-if="!isProjectless" value="edit-project">
                 <wa-icon slot="icon" name="pencil"></wa-icon>
                 <!-- The project is named with the same badge as everywhere else
                      (color dot / icon, and the main repo ▸ folder pair when the
@@ -1155,18 +1153,15 @@ function handleMenuSelect(event) {
                     </span>
                 </span>
             </wa-dropdown-item>
-            <!-- Legacy of the removed hybrid CLI mode (D1): a former hybrid session cannot move. -->
-            <wa-dropdown-item v-if="showMoveEntry" value="move-session" :disabled="session.hybrid">
+            <wa-dropdown-item v-if="showMoveEntry" value="move-session">
                 <wa-icon slot="icon" name="folder-tree"></wa-icon>
                 {{ $t('session.move.action') }}
-                <small v-if="session.hybrid" :id="rowId('move-disabled')" class="move-disabled">{{ $t('session.move.hybrid') }}</small>
             </wa-dropdown-item>
         </LazyRowMenu>
     </div>
 </template>
 
 <style scoped>
-.move-disabled { display: block; white-space: normal; }
 .session-item--touch-selectable {
     -webkit-touch-callout: none;
     user-select: none;

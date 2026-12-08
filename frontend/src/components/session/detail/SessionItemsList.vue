@@ -248,10 +248,6 @@ onBeforeUnmount(() => {
     }
 })
 
-// Legacy of the removed hybrid CLI mode (D1): a former hybrid session cannot run,
-// so the footer shows a read-only banner in place of the composer.
-const isHybridSession = computed(() => session.value?.hybrid === true)
-
 // Whether the session is stale (JSONL files deleted, history preserved as read-only)
 const isStale = computed(() => session.value?.stale === true)
 
@@ -2794,17 +2790,6 @@ defineExpose({
                     <div class="stale-banner-content">
                         <strong>{{ $t('session.history.readOnly') }}</strong>
                         <span>{{ $t('session.history.cleanedUp', { provider: providerLabel }) }}</span>
-                    </div>
-                </wa-callout>
-            </div>
-            <!-- Legacy of the removed hybrid CLI mode (D1): a former hybrid session can never run
-                 again, so it is read-only (replaces message input for main sessions) -->
-            <div v-else-if="isHybridSession && !parentSessionId" v-footer-enter class="stale-banner legacy-hybrid-banner">
-                <wa-callout variant="warning">
-                    <wa-icon slot="icon" name="lock"></wa-icon>
-                    <div class="stale-banner-content">
-                        <strong>{{ $t('session.history.readOnly') }}</strong>
-                        <span>{{ $t('session.history.hybridDisabled') }}</span>
                     </div>
                 </wa-callout>
             </div>

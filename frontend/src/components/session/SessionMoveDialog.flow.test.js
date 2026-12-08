@@ -219,14 +219,14 @@ test('a source-only host can open a worktree child and dismiss it without changi
     assert.ok(move.state.creationToken)
 })
 
-for (const gate of ['stale', 'hybrid', 'disabled provider', 'changed source', 'release', 'waiting', 'recovery']) {
+for (const gate of ['stale', 'disabled provider', 'changed source', 'release', 'waiting', 'recovery']) {
     test(`creation yields to ${gate}`, async t => {
         const autoSubmit = ['waiting', 'recovery'].includes(gate)
         const { find, sent, children, move, reply, sourceRow, providers, operation } = await mount(t, {
             autoSubmit, heldSends: gate === 'release' ? [{ ticket_id: 'ticket', request_id: 'next' }] : [],
         })
         const create = () => find('picker').props.onCreateProject()
-        if (['stale', 'hybrid', 'disabled provider', 'changed source'].includes(gate)) {
+        if (['stale', 'disabled provider', 'changed source'].includes(gate)) {
             create()
             await flush()
             if (gate === 'disabled provider') providers.codex = false

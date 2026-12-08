@@ -227,14 +227,6 @@ test('5. SessionItemsList: Transition wrappers, explicit notice v-if, banners (ย
         const [child] = t.children.filter((c) => c.type === 1)
         assert.ok('v-if' in attrsOf(child) && 'ref' in attrsOf(child), `${child.tag}: v-if and ref stay on the component`)
     }
-    assert.ok(!all.some((n) => n.tag === 'HybridTerminalBlock'), 'no hybrid terminal block')
-    // Legacy of the removed hybrid CLI mode (D1): a former hybrid session gets a read-only
-    // banner that replaces the composer, like a stale session, with no feature flag left to read.
-    assert.ok(!all.some((n) => attrsOf(n).class === 'hybrid-disabled-notice'), 'no in-composer notice')
-    const legacy = attrsOf(all.find((n) => attrsOf(n).class === 'stale-banner legacy-hybrid-banner'))
-    assert.equal(legacy['v-else-if'], 'isHybridSession && !parentSessionId')
-    assert.ok('v-footer-enter' in legacy, 'the legacy hybrid banner carries v-footer-enter')
-    assert.doesNotMatch(read(LIST), /isClaudeHybridEnabled/, 'no reader of the removed feature flag')
     for (const cls of ['stale-banner', 'provider-disabled-banner']) {
         const banner = attrsOf(all.find((n) => attrsOf(n).class === cls))
         assert.ok('v-else-if' in banner, `${cls} keeps its v-else-if`)
@@ -262,24 +254,6 @@ test('6. SessionItemsList: the switch gate, the controller, the mount-source cap
         + "() => capturePin(), { flush: 'pre' }, )",
     ), 'the pre watcher on the two mount sources')
     assert.match(script, /function getScrollerElement\(\) \{ return scrollerRef\.value\?\.\$el \?\? null \}/)
-})
-
-test('6b. SessionItemsList: the footer accordion has no terminal panel (hybrid CLI mode removed)', () => {
-    const sfc = read(LIST)
-    const script = scriptOf(sfc)
-    for (const name of ['hybridTerminalRef', 'hybridTerminalVisible', 'hybridTerminalAttention', 'onHybridTerminalState',
-        'gotoTerminal', 'toggleTerminal', 'toggleHybrid']) {
-        assert.doesNotMatch(script, new RegExp(`\\b${name}\\b`), `no ${name}`)
-    }
-    for (const event of ['twicc:goto-terminal', 'twicc:toggle-terminal', 'twicc:toggle-hybrid']) {
-        assert.ok(!script.includes(event), `no ${event} listener`)
-    }
-    assert.ok(!sfc.includes("'terminal'"), "no 'terminal' accordion panel id")
-    assert.ok(!sfc.includes('hybrid_terminal'), 'no hybrid_terminal request filter')
-    assert.ok(!sfc.includes('hybrid-terminal-block'), 'no hybrid terminal block selector')
-    for (const attr of [':terminal-visible', ':terminal-attention', '@open-terminal']) {
-        assert.ok(!sfc.includes(attr), `the composer gets no ${attr}`)
-    }
 })
 
 test('7. SessionItemsList: the restoring rule, pinned whole, right after the maximized static rule (ยง4.4)', () => {

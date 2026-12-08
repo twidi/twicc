@@ -263,14 +263,11 @@ test('a duplicate gate status preserves the snapshot and blocks Retry, Edit and 
     assert.match(gateStatus, /retainMoveSends/)
 })
 
-// Spec 2026-12-08 D4 (browser side): a failed send stored before the hybrid removal can
-// carry `switchToHybrid: true`. Retry and Edit ignore it. The Retry case also pins the
-// reuse of the request ID and the attachment refs of an unconfirmed ordinary send.
-test('a legacy failed send retries without the hybrid switch', async () => {
+test('retry of an unconfirmed ordinary send preserves its request ID and attachment refs', async () => {
     const { readFileSync } = await import('node:fs')
     const source = readFileSync(new URL('../components/session/detail/items/FailedSendBanner.vue', import.meta.url), 'utf8')
     const body = source.slice(source.indexOf('async function retry()'), source.indexOf('/** Put the message back'))
-    const entry = { code: 'delivery_unconfirmed', requestId: 'original', text: 'message', switchToHybrid: true, attachments: [{ id: 'a', bucket: 'b' }] }
+    const entry = { code: 'delivery_unconfirmed', requestId: 'original', text: 'message', attachments: [{ id: 'a', bucket: 'b' }] }
     const frames = [], removed = [], snapshots = []
     const store = { getSession: () => session, applyDraftCreationSettings() {},
         registerOutgoingSend(sessionId, projectId, requestId, snapshot) { snapshots.push(snapshot) },
@@ -281,50 +278,17 @@ test('a legacy failed send retries without the hybrid switch', async () => {
         sendWsMessage: frame => { frames.push(frame); return true }, toast: { error() {} }, t: key => key }
     await new Function(...Object.keys(deps), body + '; return retry()')(...Object.values(deps))
     assert.equal(frames[0].request_id, 'original')
-    assert.equal('switch_to_hybrid' in frames[0], false)
     assert.deepEqual(frames[0].attachments, entry.attachments)
     assert.equal(snapshots.length, 1)
-    assert.equal('switchToHybrid' in snapshots[0], false)
     assert.deepEqual(removed, [['s', 'original', { preserveSnapshot: true }]])
 })
 
-test('a legacy failed question send retries without the hybrid switch', async () => {
-    const { readFileSync } = await import('node:fs')
-    const source = readFileSync(new URL('../components/session/detail/items/FailedSendBanner.vue', import.meta.url), 'utf8')
-    const body = source.slice(source.indexOf('async function retry()'), source.indexOf('/** Put the message back'))
-    const asyncQuestions = { batch_ids: ['q1'], answers: { q1: 'yes' } }
-    const entry = { code: 'send_failed', requestId: 'original', text: 'message', switchToHybrid: true, asyncQuestions,
-        attachments: [{ id: 'a', bucket: 'b' }] }
-    const sends = [], errors = []
-    const store = { getSession: () => session, applyDraftCreationSettings() {},
-        async sendAsyncQuestionMessage(sessionId, projectId, requestId, payload, snapshot, options) {
-            sends.push({ requestId, payload, options })
-        },
-        registerOutgoingSend() { assert.fail('a question send uses the staged action') },
-        removeFailedSend() { assert.fail('the staged action owns the failed entry') } }
-    const deps = { getEntry: () => entry, retryState: { value: { canRetry: true, text: entry.text, asyncQuestions } }, store,
-        props: { sessionId: 's', projectId: 'src' }, generateUUID: () => 'new',
-        snapshotAttachmentRefs: value => value.attachments, mediasToSdkFormat: () => ({ images: [], documents: [] }),
-        resizeMediasForSend: async values => values, getProviderHelpers: () => ({}), getProviderStore: () => ({}),
-        sendWsMessage: () => assert.fail('a question send uses the staged action'),
-        toast: { error: message => errors.push(message) }, t: key => key }
-    await new Function(...Object.keys(deps), body + '; return retry()')(...Object.values(deps))
-    assert.deepEqual(errors, [])
-    assert.equal(sends.length, 1)
-    assert.equal('switch_to_hybrid' in sends[0].payload, false)
-    assert.deepEqual(sends[0].payload.async_questions, asyncQuestions)
-    assert.deepEqual(sends[0].payload.attachments, entry.attachments)
-    assert.equal(sends[0].requestId, 'new')
-    assert.equal(sends[0].options.retryRequestId, 'original')
-})
-
-test('a legacy failed send is edited without a staged hybrid switch', async () => {
+test('edit of a failed send puts its text and attachments back in the composer', async () => {
     const { readFileSync } = await import('node:fs')
     const source = readFileSync(new URL('../components/session/detail/items/FailedSendBanner.vue', import.meta.url), 'utf8')
     const body = source.slice(source.indexOf('async function edit()'), source.indexOf('/** Delete the failed message'))
-    const entry = { code: 'send_failed', requestId: 'original', text: 'message', switchToHybrid: true, attachments: [{ id: 'a', bucket: 'b' }] }
+    const entry = { code: 'send_failed', requestId: 'original', text: 'message', attachments: [{ id: 'a', bucket: 'b' }] }
     const inserted = [], restored = [], removed = [], errors = [], expanded = []
-    // The store of today: no staged hybrid switch exists any more.
     const store = {
         async restoreDraftAttachmentRefs(...args) { restored.push(args) },
         removeFailedSend(...args) { removed.push(args) },
@@ -808,7 +772,7 @@ for (const transition of ['same session', 'another session', 'row change', 'targ
             move.refresh()
             reply(transition === 'targets source change'
                 ? { phase: 'targets', source_id: 'other', target_ids: ['b'] }
-                : { phase: 'failed', code: 'session_hybrid' })
+                : { phase: 'failed', code: 'session_stale' })
         }
         const count = sent.length
         move.resolveCreation(token, 'late')

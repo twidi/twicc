@@ -8,10 +8,9 @@ const recoveryError = { ui_message: { key: 'backend.sessionMove.recovery' } }
 const changedError = { ui_message: { key: 'backend.sessionMove.changed' } }
 const offlineError = { ui_message: { key: 'session.move.offline' } }
 const invalidTargetError = { ui_message: { key: 'backend.sessionMove.target' } }
-// `session_hybrid`: legacy of the removed hybrid CLI mode (D1), a former hybrid session cannot move.
 const unavailableSessionCodes = new Set([
     'session_not_found', 'session_subagent', 'session_unavailable', 'session_stale',
-    'session_hybrid', 'provider_unsupported', 'provider_disabled',
+    'provider_unsupported', 'provider_disabled',
 ])
 
 function initialState() {
