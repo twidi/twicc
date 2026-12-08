@@ -206,14 +206,27 @@ test('an unsent ephemeral draft becomes a normal draft', async () => {
 })
 
 test('a draft that carries the launch id of a purged entry is never purged', async () => {
+    const keptSend = { sessionId: 'launched-draft', text: 'Typed again', sentAt: recent(),
+        failed: { code: 'send_failed', message: 'x' } }
     const { store, db, calls } = fixture({
         drafts: { launched: LAUNCHED, 'launched-draft': UNSENT },
         messages: { 'launched-draft': { message: 'Typed again' } },
+        inflight: { keptSend },
     })
     await store.hydrateDraftSessions()
     assert.equal(store.sessions['launched-draft'].draft, true)
     assert.deepEqual(calls.deleteDraftSession, ['launched'])
+    assert.deepEqual(calls.deleteDraftMessage, ['launched'])
+    assert.deepEqual(calls.deleteAllDraftMediasForSession, ['launched'])
+    assert.deepEqual(calls.deleteDraftAttachmentsBySession, ['launched'])
+    assert.deepEqual(calls.sweepPendingRequestDrafts.map(([, , id]) => id), ['launched'])
     assert.deepEqual(db.draftMessages.get('launched-draft'), { message: 'Typed again' })
+
+    // Its in-flight record is not a purged entry's: it survives with its bubble.
+    await store.hydrateInflightSends()
+    assert.deepEqual(calls.deleteInflightSend, [])
+    assert.ok(db.inflightSends.has('keptSend'))
+    assert.ok(store.localState.failedSends['launched-draft']?.keptSend)
 })
 
 test('a kept draft keeps its flagged failed send', async () => {

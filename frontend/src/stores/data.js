@@ -8016,7 +8016,9 @@ export const useDataStore = defineStore('data', {
          * the hydrations that run next read every record. Its staged
          * attachments are forgotten, never released (the backend reaper drops
          * them). The purged ids stay in ``this._purgedLaunchedIds`` for
-         * ``hydrateInflightSends`` only, which reads and clears them.
+         * ``hydrateInflightSends`` only, which reads and clears them. If its
+         * ``getAllInflightSends()`` read fails, the in-flight records of the
+         * purged entries stay until the 7-day TTL (spec §11).
          */
         async hydrateDraftSessions() {
             const purgedIds = new Set()

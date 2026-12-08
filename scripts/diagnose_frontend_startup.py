@@ -214,8 +214,11 @@ def check_case(browser, origin, kind, mode, timeout, screenshot_dir):
             route.fulfill(json=[])
         elif path == "/api/uploads/":
             route.fulfill(json={"uploads": []})
-        elif path in ("/api/sessions/", "/api/projects/projectless/sessions/"):
+        elif path == "/api/sessions/":
             route.fulfill(json={"sessions": [], "has_more": False})
+        elif path == "/api/projects/projectless/sessions/":
+            # Same shape as the real project view: the covered project ids come with the page.
+            route.fulfill(json={"sessions": [], "has_more": False, "scope_project_ids": ["projectless"]})
         elif path == "/api/artifact-bookmarks/":
             route.fulfill(json={"bookmarks": []})
         elif path == "/api/mcp/":
