@@ -3,10 +3,6 @@
 Every protocol literal (tags, intro, headers, entry grammar, escaping) lives in
 this module. Providers build the block with ``build_manifest`` and ingestion
 reads it back with ``parse_manifest``. Both are pure functions: no I/O.
-
-``parse_manifest`` also reads the variant the former hybrid CLI mode wrote (legacy read
-side): a :data:`INLINE_LINE_REFERENCE` header, and inline entries that end with an ``@``
-reference. Nothing builds that variant any more.
 """
 
 import re
@@ -17,17 +13,13 @@ OPEN_TAG = "<twicc:attachments>"
 CLOSE_TAG = "</twicc:attachments>"
 INTRO_LINE = "Files the user attached to this message, in the order they attached them."
 INLINE_LINE_SDK = "inline = sent to you with this message; the inline files appear above, in this same order."
-# Legacy read side: the inline header of the blocks the former hybrid CLI mode wrote.
-INLINE_LINE_REFERENCE = "inline = attached to this message through the @ reference at the end of its line."
 FILE_LINE_PREFIX = "file = "
 
 KINDS = ("image", "PDF", "text", "video", "audio", "other")
 
-# ASCII digits only, without leading zeros (the builder never emits anything else). The legacy
-# ``@`` reference uses Unicode-aware ``\S``, so a reference never holds Unicode whitespace.
+# ASCII digits only, without leading zeros (the builder never emits anything else).
 _ENTRY_RE = re.compile(
-    r"([1-9]\d*)\. (.+) \((image|PDF|text|video|audio|other) ([1-9]\d*) of ([1-9]\d*), (inline|file)\)"
-    r"(?:: @((?u:\S+)))?",
+    r"([1-9]\d*)\. (.+) \((image|PDF|text|video|audio|other) ([1-9]\d*) of ([1-9]\d*), (inline|file)\)",
     re.ASCII,
 )
 _ENTITY_RE = re.compile(r"&(amp|lt|gt|#64);")
@@ -81,10 +73,8 @@ def parse_manifest(text: str) -> ParsedManifest | None:
         return None
     body = lines[2:-1]
 
-    has_references = False
     has_inline_line = False
-    if body and body[0] in (INLINE_LINE_SDK, INLINE_LINE_REFERENCE):
-        has_references = body[0] == INLINE_LINE_REFERENCE
+    if body and body[0] == INLINE_LINE_SDK:
         has_inline_line = True
         body = body[1:]
     directory = None
@@ -97,26 +87,19 @@ def parse_manifest(text: str) -> ParsedManifest | None:
         return None
 
     entries: list[ManifestEntry] = []
-    paths: list[str | None] = []
     for index, line in enumerate(body):
         match = _ENTRY_RE.fullmatch(line)
         if match is None:
             return None
-        n, name, kind, rank, of, mode, path = match.groups()
+        n, name, kind, rank, of, mode = match.groups()
         n, rank, of = int(n), int(rank), int(of)
         if n != index + 1 or not 1 <= rank <= of:
             return None
-        if mode == "inline":
-            if has_references != (path is not None):
-                return None
-        elif path is not None:
-            return None
         name = _unescape_name(name)
         entries.append(ManifestEntry(n, name, kind, rank, of, mode, name if mode == "file" else None))
-        paths.append(path)
 
     if has_inline_line != any(entry.mode == "inline" for entry in entries):
         return None
     if (directory is not None) != any(entry.mode == "file" for entry in entries):
         return None
-    return ParsedManifest(tuple(entries), directory, tuple(paths), has_references)
+    return ParsedManifest(tuple(entries), directory)

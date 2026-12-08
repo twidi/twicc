@@ -194,11 +194,8 @@ ATTACHMENTS_BLOCK_MARKER = OPEN_TAG
 _ATTACHMENTS_BLOCK_RE = re.compile(
     rf"{re.escape(OPEN_TAG)}\n.*?\n{re.escape(CLOSE_TAG)}", re.DOTALL,
 )
-# Legacy read side: the ``@`` reference that the former hybrid CLI mode wrote at
-# the end of an inline entry, a copy under ``<data>/hybrid/<owner>/``. Suffixes
-# only: a worktree and the main instance ingest the same provider JSONL with
-# different data dirs.
-_LEGACY_CLI_REFERENCE_RE = re.compile(r"/hybrid/([^/]+)/(att_[0-9a-f]{12}(?:\.[A-Za-z0-9]+)?)$")
+# Suffix only: a worktree and the main instance ingest the same provider JSONL
+# with different data dirs.
 _FILE_DIRECTORY_RE = re.compile(r"/artifacts/([^/]+)/attachments/$")
 # The wrapper the bundled Claude CLI puts around a whole multi-line paste (the whole
 # string, apart from surrounding whitespace; the id is optional and repeated on the closing tag).
@@ -215,21 +212,17 @@ _ARRAY_SLOT_TYPES: dict[str, tuple[str, frozenset[str]]] = {
     "codex_response": ("input_text", frozenset({"input_image"})),
     "codex_canonical": ("text", frozenset({"image", "local_image"})),
 }
-# A user message stored as a plain string (not a content array): the CLI's own
-# lines, incl. those of the former hybrid CLI mode (legacy read side).
+# A user message stored as a plain string (not a content array): the CLI's own lines.
 _STRING_FORMAT = "string"
 
 
 class _LocatedBlock(NamedTuple):
-    """Where a candidate block sits in a slot, and what removing it leaves."""
+    """Where a candidate block sits in a slot."""
 
     slot: UserTextSlot
     block: str
-    # Array slots: index of the block entry, and media slots before it.
-    index: int | None
-    media_count: int
-    # String slots: the string once the block and its blank line are removed.
-    remaining: str | None
+    # Index of the block entry: also the count of the media entries before it.
+    index: int
 
 
 def _slot_texts(slot: UserTextSlot) -> list[str]:
@@ -273,7 +266,7 @@ def _locate_in_array(slot: UserTextSlot) -> _LocatedBlock | None:
             if entry_text.startswith(_IMAGE_PLACEHOLDER_PREFIX):
                 continue
             if _is_whole_block(entry_text):
-                return _LocatedBlock(slot, entry_text, index, index, None)
+                return _LocatedBlock(slot, entry_text, index)
         return None
     return None
 
@@ -286,9 +279,7 @@ def unwrap_cli_paste_in_slots(slots: tuple[UserTextSlot, ...]) -> bool:
     (observed on 2.1.286, the closing tag repeats the id). That wrapper is the CLI's own
     bookkeeping: for TwiCC the message is the pasted text, with or without attachments. Only a
     wrapper that is the whole string, apart from surrounding whitespace, is removed (typed text
-    around it means a different message). It covers the lines of the former hybrid CLI mode
-    (TwiCC pasted each message in one go) and the pastes of a plain ``claude`` CLI run outside
-    TwiCC.
+    around it means a different message).
     """
     changed = False
     for slot in slots:
@@ -302,22 +293,6 @@ def unwrap_cli_paste_in_slots(slots: tuple[UserTextSlot, ...]) -> bool:
             slot.parent[slot.key] = match.group(1)
             changed = True
     return changed
-
-
-def _locate_in_string(slot: UserTextSlot) -> _LocatedBlock | None:
-    """A block at the end of the string after a blank line, or the whole trimmed string."""
-    value = slot.parent.get(slot.key)
-    if not isinstance(value, str):
-        return None
-    if _is_whole_block(value):
-        return _LocatedBlock(slot, value, None, 0, "")
-    start = value.rfind(OPEN_TAG)
-    if start < 2 or value[start - 2:start] != "\n\n":
-        return None
-    block = value[start:]
-    if not block.rstrip().endswith(CLOSE_TAG):
-        return None
-    return _LocatedBlock(slot, block, None, 0, value[:start - 2])
 
 
 def _accepted_owner(match: re.Match | None, accepted_owners: set[str]) -> str | None:
@@ -334,26 +309,23 @@ def extract_attachments_block(
     ``slots`` are the record's user-message containers (provider hook
     ``user_text_slots``): a whole string, or a whole content array with
     its media entries. The block must sit where TwiCC writes it — right after
-    the native media entries of an array, or at the end of a string (legacy
-    read side: the former hybrid CLI mode wrote such strings) — parse with the
-    shared parser, match the media count (arrays) or carry accepted ``@``
-    references (strings), and name an accepted owner in its ``file =`` line. A
+    the native media entries of an array — parse with the shared parser, match
+    the media count, and name an accepted owner in its ``file =`` line. A
     record holds at most one block: a second complete block anywhere in its
     slots rejects both.
 
-    On success the block (and, for a string, its blank line; for an array, its
-    entry) is removed in place and ``{owner, entries}`` is returned. On any
-    failure nothing is modified and ``None`` is returned. The stored owner is
-    the ``file =`` owner, else the first ``@`` reference owner, else
-    ``session_id``.
+    On success the block entry is removed in place and ``{owner, entries}`` is
+    returned. On any failure nothing is modified and ``None`` is returned. The
+    stored owner is the ``file =`` owner, else ``session_id``.
     """
     block_count = sum(len(_ATTACHMENTS_BLOCK_RE.findall(text)) for slot in slots for text in _slot_texts(slot))
     if block_count != 1:
         return None
     located = None
     for slot in slots:
-        locate = _locate_in_string if slot.format == _STRING_FORMAT else _locate_in_array
-        located = locate(slot)
+        if slot.format == _STRING_FORMAT:
+            continue
+        located = _locate_in_array(slot)
         if located is not None:
             break
     if located is None:
@@ -362,28 +334,8 @@ def extract_attachments_block(
     if manifest is None:
         return None
 
-    inline_paths = [
-        path for entry, path in zip(manifest.entries, manifest.reference_paths) if entry.mode == "inline"
-    ]
-    reference_owner = None
-    # Basename of each inline entry's ``@`` reference, by entry index (string slots only):
-    # the client uses it to find the CLI's own record of that file. Never a path.
-    references: dict[int, str] = {}
-    if located.slot.format == _STRING_FORMAT:
-        # Every inline line needs an accepted ``@`` reference; an all-file
-        # block has none and parses without the reference header.
-        for index, (entry, path) in enumerate(zip(manifest.entries, manifest.reference_paths)):
-            if entry.mode != "inline":
-                continue
-            match = _LEGACY_CLI_REFERENCE_RE.search(path) if path else None
-            owner = _accepted_owner(match, accepted_owners)
-            if owner is None:
-                return None
-            references[index] = match.group(2)
-            reference_owner = reference_owner or owner
-    else:
-        if manifest.has_references or len(inline_paths) != located.media_count:
-            return None
+    if sum(entry.mode == "inline" for entry in manifest.entries) != located.index:
+        return None
 
     directory_owner = None
     if manifest.directory is not None:
@@ -391,16 +343,10 @@ def extract_attachments_block(
         if directory_owner is None:
             return None
 
-    if located.index is not None:
-        del located.slot.parent[located.slot.key][located.index]
-    else:
-        located.slot.parent[located.slot.key] = located.remaining
+    del located.slot.parent[located.slot.key][located.index]
     return {
-        "owner": directory_owner or reference_owner or session_id,
-        "entries": [
-            {**entry._asdict(), "reference": references[index]} if index in references else entry._asdict()
-            for index, entry in enumerate(manifest.entries)
-        ],
+        "owner": directory_owner or session_id,
+        "entries": [entry._asdict() for entry in manifest.entries],
     }
 
 

@@ -6,9 +6,7 @@ only in validated user-message slots, at the exact position TwiCC writes it.
 Every other record, and every block that fails a check, stays untouched.
 
 Manifests are built with the shared builder (§7.4) and wrapped in the record
-shapes the providers really write (Claude Code 2.1.286, Codex 0.160). The legacy
-blocks of the former hybrid CLI mode (string slots, ``@`` references) are written
-as literal text: nothing builds them any more.
+shapes the providers really write (Claude Code 2.1.286, Codex 0.160).
 """
 
 from __future__ import annotations
@@ -26,11 +24,10 @@ from tests.content_storage_helpers import read_current
 from django.test import AsyncClient
 
 from tests.live_sync_helpers import drain_live_sync
-from twicc.context_injection import extract_attachments_block
 from twicc.core.enums import ItemKind, Provider
 from twicc.core.models import Project, Session, SessionItem, SessionType
 from twicc.core.services.attachments.manifest import build_manifest
-from twicc.core.services.attachments.types import AttachmentManifest, ManifestEntry, UserTextSlot
+from twicc.core.services.attachments.types import AttachmentManifest, ManifestEntry
 from twicc.providers.claude_code.compute import ClaudeCodeSessionCompute
 from twicc.providers.claude_code.helpers import ClaudeCodeHelpers
 from twicc.providers.codex.canonical import (
@@ -69,45 +66,9 @@ def directory(owner: str) -> Path:
     return Path(f"{DATA}/artifacts/{owner}/attachments")
 
 
-def legacy_cli_path(owner: str, hex12: str = "0123456789ab", ext: str = ".png") -> str:
-    return f"{DATA}/hybrid/{owner}/att_{hex12}{ext}"
-
-
-def legacy_reference_manifest(manifest: AttachmentManifest, paths: tuple[str | None, ...]) -> str:
-    """The literal block the former hybrid CLI mode wrote: each inline entry ends with its ``@`` reference.
-
-    Names are written as is, without the builder's entity escaping: they must not contain ``&<>@``
-    (the helper reproduces the old builder only for plain names).
-    """
-    lines = [
-        "<twicc:attachments>",
-        "Files the user attached to this message, in the order they attached them.",
-        "inline = attached to this message through the @ reference at the end of its line.",
-    ]
-    if manifest.directory is not None:
-        lines.append(f"file = {manifest.directory.as_posix()}/")
-    for e, path in zip(manifest.entries, paths):
-        line = f"{e.n}. {e.artifact_name or e.name} ({e.kind} {e.rank} of {e.of}, {e.mode})"
-        lines.append(f"{line}: @{path}" if e.mode == "inline" else line)
-    lines.append("</twicc:attachments>")
-    return "\n".join(lines)
-
-
 def sdk_block(owner: str, *entries: ManifestEntry) -> str:
     has_file = any(e.mode == "file" for e in entries)
     return build_manifest(AttachmentManifest(owner, directory(owner) if has_file else None, entries))
-
-
-def legacy_cli_block(owner: str, *entries: ManifestEntry, paths=None) -> str:
-    has_file = any(e.mode == "file" for e in entries)
-    if paths is None:
-        paths = tuple(legacy_cli_path(owner, f"{index:012x}") if e.mode == "inline" else None
-                      for index, e in enumerate(entries))
-    if not any(e.mode == "inline" for e in entries):
-        return build_manifest(AttachmentManifest(owner, directory(owner), entries))
-    return legacy_reference_manifest(
-        AttachmentManifest(owner, directory(owner) if has_file else None, entries), tuple(paths),
-    )
 
 
 MIXED = (
@@ -120,14 +81,6 @@ ALL_FILE = (entry(1, "movie.mp4", "video", 1, 1, "file", "movie.mp4"),)
 
 def expected_entries(*entries: ManifestEntry) -> list[dict]:
     return [e._asdict() for e in entries]
-
-
-def expected_legacy_cli_entries(*entries: ManifestEntry) -> list[dict]:
-    """Legacy CLI entries: each inline one also keeps the basename of its ``@`` reference (``legacy_cli_block`` defaults)."""
-    return [
-        {**e._asdict(), "reference": f"att_{index:012x}.png"} if e.mode == "inline" else e._asdict()
-        for index, e in enumerate(entries)
-    ]
 
 
 # ---------------------------------------------------------------------------
@@ -250,7 +203,7 @@ def transform(compute, record: dict, *, session_id: str, line_num: int = 5, in_m
 
 
 # ---------------------------------------------------------------------------
-# Claude SDK, legacy CLI lines, queued_command
+# Claude SDK, CLI lines, queued_command
 # ---------------------------------------------------------------------------
 
 
@@ -306,97 +259,23 @@ def test_claude_file_only_message_without_text_stays_a_user_message():
     assert helpers.extract_indexable_text_from_parsed(record) == ""
 
 
-def test_claude_legacy_cli_string_with_text_strips_the_trailing_block():
-    compute = ClaudeCodeSessionCompute()
-    entries = (
-        entry(1, "shot.png", "image", 1, 1, "inline"),
-        entry(2, "movie.mp4", "video", 1, 1, "file", "movie.mp4"),
-    )
-    record = claude_user(f"Look at this\n\n{legacy_cli_block(CLAUDE_SID, *entries)}")
-
-    transform(compute, record, session_id=CLAUDE_SID)
-
-    assert record["message"]["content"] == "Look at this"
-    assert record["twicc_attachments"] == {"owner": CLAUDE_SID, "entries": expected_legacy_cli_entries(*entries)}
-
-
-def test_claude_legacy_cli_string_without_text_becomes_an_empty_user_message():
-    compute = ClaudeCodeSessionCompute()
-    entries = (entry(1, "shot.png", "image", 1, 1, "inline"),)
-    record = claude_user(legacy_cli_block(CLAUDE_SID, *entries))
-
-    transform(compute, record, session_id=CLAUDE_SID)
-
-    assert record["message"]["content"] == ""
-    assert record["twicc_attachments"]["owner"] == CLAUDE_SID
-    assert compute.compute_item_kind(record) == ItemKind.USER_MESSAGE
-
-
-def test_claude_legacy_cli_all_file_block_parses_without_the_inline_header():
-    """An all-file legacy CLI block has no inline header; the slot type selects the target."""
-    compute = ClaudeCodeSessionCompute()
-    record = claude_user(f"Here\n\n{legacy_cli_block(CLAUDE_SID, *ALL_FILE)}")
-
-    transform(compute, record, session_id=CLAUDE_SID)
-
-    assert record["message"]["content"] == "Here"
-    assert record["twicc_attachments"]["entries"] == expected_entries(*ALL_FILE)
-
-
 def cli_paste_wrapper(inner: str, paste_id: str = "f79f") -> str:
     """The shape the bundled CLI (2.1.286) stores for a whole multi-line paste: the closing tag repeats the id."""
     return f'\n\n<pasted_content id="{paste_id}">\n{inner}\n</pasted_content id="{paste_id}">\n'
 
 
-def test_legacy_cli_string_wrapped_by_the_cli_paste_tag_is_extracted_and_unwrapped():
-    """Observed on a real session of the former hybrid CLI mode: the manifest is not at the end of the stored string."""
-    compute = ClaudeCodeSessionCompute()
-    entries = (
-        entry(1, "shot.png", "image", 1, 1, "inline"),
-        entry(2, "notes.txt", "text", 1, 1, "file", "notes.txt"),
-    )
-    record = claude_user(cli_paste_wrapper(f"Look at this\n\n{legacy_cli_block(CLAUDE_SID, *entries)}"))
-
-    transform(compute, record, session_id=CLAUDE_SID)
-
-    assert record["message"]["content"] == "Look at this"
-    assert record["twicc_attachments"] == {"owner": CLAUDE_SID, "entries": expected_legacy_cli_entries(*entries)}
-
-
-def test_wrapped_legacy_cli_string_without_text_becomes_an_empty_user_message():
-    compute = ClaudeCodeSessionCompute()
-    entries = (entry(1, "shot.png", "image", 1, 1, "inline"),)
-    record = claude_user(cli_paste_wrapper(legacy_cli_block(CLAUDE_SID, *entries)))
-
-    transform(compute, record, session_id=CLAUDE_SID)
-
-    assert record["message"]["content"] == ""
-    assert record["twicc_attachments"]["owner"] == CLAUDE_SID
-    assert compute.compute_item_kind(record) == ItemKind.USER_MESSAGE
-
-
-def test_wrapped_all_file_legacy_cli_block_is_extracted():
-    compute = ClaudeCodeSessionCompute()
-    record = claude_user(cli_paste_wrapper(f"Here\n\n{legacy_cli_block(CLAUDE_SID, *ALL_FILE)}", "a1b2"))
-
-    transform(compute, record, session_id=CLAUDE_SID)
-
-    assert record["message"]["content"] == "Here"
-    assert record["twicc_attachments"]["entries"] == expected_entries(*ALL_FILE)
-
-
 def test_a_wrapper_without_the_paste_id_is_also_unwrapped():
     compute = ClaudeCodeSessionCompute()
-    record = claude_user(f"<pasted_content>\nHere\n\n{legacy_cli_block(CLAUDE_SID, *ALL_FILE)}\n</pasted_content>")
+    record = claude_user("<pasted_content>\nline one\nline two\n</pasted_content>")
 
     transform(compute, record, session_id=CLAUDE_SID)
 
-    assert record["message"]["content"] == "Here"
-    assert "twicc_attachments" in record
+    assert record["message"]["content"] == "line one\nline two"
+    assert "twicc_attachments" not in record
 
 
-def test_a_paste_wrapper_goes_even_without_any_manifest():
-    """For TwiCC the message is the pasted text, attachments or not (the wrapper is the CLI's bookkeeping)."""
+def test_the_cli_paste_wrapper_is_unwrapped():
+    """For TwiCC the message is the pasted text (the wrapper is the CLI's bookkeeping)."""
     compute = ClaudeCodeSessionCompute()
     record = claude_user(cli_paste_wrapper("line one\nline two"))
 
@@ -406,69 +285,15 @@ def test_a_paste_wrapper_goes_even_without_any_manifest():
     assert "twicc_attachments" not in record
 
 
-def test_wrapped_block_with_a_wrong_owner_loses_the_wrapper_but_keeps_the_text():
-    """No metadata is extracted (the block is not ours), but the wrapper is still the CLI's, not the user's."""
-    compute = ClaudeCodeSessionCompute()
-    entries = (entry(1, "shot.png", "image", 1, 1, "inline"),)
-    inner = f"hi\n\n{legacy_cli_block(OTHER_SID, *entries)}"
-    record = claude_user(cli_paste_wrapper(inner))
-
-    transform(compute, record, session_id=CLAUDE_SID)
-
-    assert record["message"]["content"] == inner
-    assert "twicc_attachments" not in record
-
-
 def test_text_outside_the_paste_wrapper_is_not_unwrapped():
     """Only a wrapper that is the whole string counts: typed text around it means a different message."""
     compute = ClaudeCodeSessionCompute()
-    entries = (entry(1, "shot.png", "image", 1, 1, "inline"),)
-    content = f"typed before {cli_paste_wrapper(legacy_cli_block(CLAUDE_SID, *entries))}"
+    content = f"typed before {cli_paste_wrapper('line one\nline two')}"
     record = claude_user(content)
 
     transform(compute, record, session_id=CLAUDE_SID)
 
     assert record["message"]["content"] == content
-    assert "twicc_attachments" not in record
-
-
-def test_legacy_cli_owner_comes_from_the_reference_when_no_file_line():
-    entries = (entry(1, "shot.png", "image", 1, 1, "inline"),)
-    message = {"content": f"x\n\n{legacy_cli_block(FORK_PARENT, *entries)}"}
-
-    result = extract_attachments_block(
-        (UserTextSlot(message, "content", "string"),), {CODEX_SID, FORK_PARENT}, session_id=CODEX_SID,
-    )
-
-    assert result == {"owner": FORK_PARENT, "entries": expected_legacy_cli_entries(*entries)}
-
-
-def test_legacy_cli_reference_keeps_the_basename_only():
-    entries = (entry(1, "shot.png", "image", 1, 1, "inline"), entry(2, "scan", "image", 2, 2, "inline"))
-    paths = (legacy_cli_path(CLAUDE_SID, "aaaaaaaaaaaa"), legacy_cli_path(CLAUDE_SID, "bbbbbbbbbbbb", ""))
-    message = {"content": f"x\n\n{legacy_cli_block(CLAUDE_SID, *entries, paths=paths)}"}
-
-    result = extract_attachments_block((UserTextSlot(message, "content", "string"),), {CLAUDE_SID}, session_id=CLAUDE_SID)
-
-    assert [e["reference"] for e in result["entries"]] == ["att_aaaaaaaaaaaa.png", "att_bbbbbbbbbbbb"]
-
-
-def test_file_directory_owner_wins_over_the_legacy_cli_reference_owner():
-    entries = (
-        entry(1, "shot.png", "image", 1, 1, "inline"),
-        entry(2, "movie.mp4", "video", 1, 1, "file", "movie.mp4"),
-    )
-    block = legacy_reference_manifest(
-        AttachmentManifest(FORK_PARENT, directory(FORK_PARENT), entries),
-        (legacy_cli_path(CODEX_SID), None),
-    )
-    message = {"content": block}
-
-    result = extract_attachments_block(
-        (UserTextSlot(message, "content", "string"),), {CODEX_SID, FORK_PARENT}, session_id=CODEX_SID,
-    )
-
-    assert result["owner"] == FORK_PARENT
 
 
 def test_claude_queued_command_prompt_array_is_extracted():
@@ -576,21 +401,8 @@ INVALID_RECORDS = {
     "misplaced_before_media": lambda: claude_user([text(GOOD), IMAGE_BLOCK, DOCUMENT_BLOCK, text("hi")]),
     "extra_block": lambda: claude_user([IMAGE_BLOCK, DOCUMENT_BLOCK, text(GOOD), text(f"hi\n\n{GOOD}")]),
     "crlf": lambda: _sdk_with(GOOD.replace("\n", "\r\n")),
-    "legacy_cli_header_in_array": lambda: _sdk_with(legacy_cli_block(CLAUDE_SID, *MIXED)),
     "block_shares_its_entry": lambda: claude_user([IMAGE_BLOCK, DOCUMENT_BLOCK, text(f"{GOOD}\nhi")]),
-    "legacy_cli_wrong_reference_owner": lambda: claude_user(
-        f"hi\n\n{legacy_cli_block(CLAUDE_SID, *MIXED[:1], paths=(legacy_cli_path(OTHER_SID),))}"),
-    "legacy_cli_wrong_reference_name": lambda: claude_user(
-        f"hi\n\n{legacy_cli_block(CLAUDE_SID, *MIXED[:1], paths=(f'{DATA}/hybrid/{CLAUDE_SID}/shot.png',))}"),
-    "legacy_cli_wrong_reference_hex": lambda: claude_user(
-        f"hi\n\n{legacy_cli_block(CLAUDE_SID, *MIXED[:1], paths=(legacy_cli_path(CLAUDE_SID, '0123456789AB'),))}"),
-    "legacy_cli_wrong_reference_folder": lambda: claude_user(
-        f"hi\n\n{legacy_cli_block(CLAUDE_SID, *MIXED[:1], paths=(f'{DATA}/other/{CLAUDE_SID}/att_0123456789ab.png',))}"),
-    "legacy_cli_sdk_header": lambda: claude_user(f"hi\n\n{sdk_block(CLAUDE_SID, *MIXED[:1])}"),
-    "legacy_cli_no_blank_line": lambda: claude_user(f"hi\n{legacy_cli_block(CLAUDE_SID, *ALL_FILE)}"),
-    "legacy_cli_block_not_last": lambda: claude_user(f"hi\n\n{legacy_cli_block(CLAUDE_SID, *ALL_FILE)}\n\nmore"),
-    "legacy_cli_two_blocks": lambda: claude_user(
-        f"{legacy_cli_block(CLAUDE_SID, *ALL_FILE)}\n\n{legacy_cli_block(CLAUDE_SID, *ALL_FILE)}"),
+    "string_content": lambda: claude_user(f"hi\n\n{sdk_block(CLAUDE_SID, *MIXED[:1])}"),
     "bad_entry_numbering": lambda: _sdk_with(GOOD.replace("3. spec.pdf", "4. spec.pdf")),
 }
 
@@ -868,7 +680,7 @@ def test_one_compute_instance_keeps_fork_owners_per_session():
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("provider", ["claude", "legacy_cli", "codex"])
+@pytest.mark.parametrize("provider", ["claude", "codex"])
 def test_user_text_readers_never_see_the_block(tmp_path, settings, provider):
     settings.TWICC_PASSWORD_HASH = ""
     project = Project.objects.create(id="-home-u-project", directory="/home/u/project")
@@ -883,13 +695,10 @@ def test_user_text_readers_never_see_the_block(tmp_path, settings, provider):
         compute, helpers = CodexSessionCompute(), CodexHelpers()
     else:
         session_id, provider_value = CLAUDE_SID, Provider.CLAUDE_CODE
-        if provider == "claude":
-            first = claude_user([IMAGE_BLOCK, text(sdk_block(CLAUDE_SID, *MIXED[:2])), text("Please review")])
-            second = claude_user([text(sdk_block(CLAUDE_SID, *ALL_FILE))])
-        else:
-            first = claude_user(f"Please review\n\n{legacy_cli_block(CLAUDE_SID, *MIXED[:2])}")
-            second = claude_user(legacy_cli_block(CLAUDE_SID, *ALL_FILE))
-        records = [first, second]
+        records = [
+            claude_user([IMAGE_BLOCK, text(sdk_block(CLAUDE_SID, *MIXED[:2])), text("Please review")]),
+            claude_user([text(sdk_block(CLAUDE_SID, *ALL_FILE))]),
+        ]
         compute, helpers = ClaudeCodeSessionCompute(), ClaudeCodeHelpers()
     session = Session.objects.create(id=session_id, project=project, provider=provider_value)
     for line_num, record in enumerate(records, start=1):
@@ -913,99 +722,3 @@ def test_user_text_readers_never_see_the_block(tmp_path, settings, provider):
     response = asyncio.run(AsyncClient().get(f"/api/projects/{project.id}/sessions/{session_id}/user-messages/"))
     assert response.status_code == 200
     assert [message["text"] for message in orjson.loads(response.content)["messages"]] == ["Please review"]
-
-
-
-# ---------------------------------------------------------------------------
-# Legacy CLI lines: the re-ingest result is pinned (spec D2)
-# ---------------------------------------------------------------------------
-
-# A real transcript of the former hybrid CLI mode (bundled CLI 2.1.332): its user prompt is a string.
-LEGACY_CLI_TRANSCRIPT = Path(__file__).parent / "fixtures" / "claude_code_mode" / "hybrid_session.jsonl"
-LEGACY_CLI_SID = "507f6c57-de52-445d-a87d-0ec63278eadf"
-
-# Manifests as the former hybrid CLI mode wrote them, in literal text: inline entries end with an
-# ``@`` reference into ``<data>/hybrid/<owner>/``.
-LEGACY_REFERENCE_MANIFEST = (
-    "<twicc:attachments>\n"
-    "Files the user attached to this message, in the order they attached them.\n"
-    "inline = attached to this message through the @ reference at the end of its line.\n"
-    f"file = {DATA}/artifacts/{LEGACY_CLI_SID}/attachments/\n"
-    f"1. login.png (image 1 of 1, inline): @{DATA}/hybrid/{LEGACY_CLI_SID}/att_0123456789ab.png\n"
-    "2. movie.mp4 (video 1 of 1, file)\n"
-    f"3. scan (image 2 of 2, inline): @{DATA}/hybrid/{LEGACY_CLI_SID}/att_abcdef012345\n"
-    "</twicc:attachments>"
-)
-LEGACY_INLINE_ONLY_MANIFEST = (
-    "<twicc:attachments>\n"
-    "Files the user attached to this message, in the order they attached them.\n"
-    "inline = attached to this message through the @ reference at the end of its line.\n"
-    f"1. shot.png (image 1 of 1, inline): @{DATA}/hybrid/{LEGACY_CLI_SID}/att_00000000000f.png\n"
-    "</twicc:attachments>"
-)
-_LEGACY_CLI_FIELDS = {"session_id": LEGACY_CLI_SID, "entrypoint": "cli", "version": "2.1.332"}
-LEGACY_CLI_LINES = (
-    claude_user(cli_paste_wrapper(f"Look at this\n\n{LEGACY_REFERENCE_MANIFEST}"), **_LEGACY_CLI_FIELDS),
-    claude_user(LEGACY_INLINE_ONLY_MANIFEST, **_LEGACY_CLI_FIELDS),
-    claude_user(cli_paste_wrapper("line one\nline two", "a1b2"), **_LEGACY_CLI_FIELDS),
-)
-
-
-# The stored content of each appended legacy line, byte for byte (captured before the D2 renames).
-_COMMON_HEAD = (
-    '{"parentUuid":"9d1d884d-175b-4ae5-b8c5-b4b16abe9866","isSidechain":false,'
-    '"promptId":"b0a1c2d3-e4f5-4a6b-8c7d-9e0f1a2b3c4d","type":"user","message":{"role":"user","content":'
-)
-_COMMON_TAIL = (
-    ',"uuid":"41facacc-b8b1-45df-a3ea-62eaf3aae76f","timestamp":"2026-10-04T11:13:19.093Z","userType":"external",'
-    '"entrypoint":"cli","cwd":"/home/u/project","sessionId":"507f6c57-de52-445d-a87d-0ec63278eadf",'
-    '"version":"2.1.332","gitBranch":"main"'
-)
-LEGACY_CLI_STORED = (
-    _COMMON_HEAD + '"Look at this"}' + _COMMON_TAIL
-    + ',"twicc_attachments":{"owner":"507f6c57-de52-445d-a87d-0ec63278eadf","entries":['
-    '{"n":1,"name":"login.png","kind":"image","rank":1,"of":1,"mode":"inline","artifact_name":null,'
-    '"reference":"att_0123456789ab.png"},'
-    '{"n":2,"name":"movie.mp4","kind":"video","rank":1,"of":1,"mode":"file","artifact_name":"movie.mp4"},'
-    '{"n":3,"name":"scan","kind":"image","rank":2,"of":2,"mode":"inline","artifact_name":null,'
-    '"reference":"att_abcdef012345"}]}}',
-    _COMMON_HEAD + '""}' + _COMMON_TAIL
-    + ',"twicc_attachments":{"owner":"507f6c57-de52-445d-a87d-0ec63278eadf","entries":['
-    '{"n":1,"name":"shot.png","kind":"image","rank":1,"of":1,"mode":"inline","artifact_name":null,'
-    '"reference":"att_00000000000f.png"}]}}',
-    _COMMON_HEAD + '"line one\\nline two"}' + _COMMON_TAIL + '}',
-)
-
-
-@pytest.mark.django_db
-def test_legacy_cli_lines_reingest_to_the_same_stored_content():
-    """A DB rebuild of a former hybrid transcript stores what it stored before the D2 renames.
-
-    The transcript's string user lines stay byte-identical to the raw JSONL; the appended
-    legacy lines lose their paste wrapper and manifest, and keep each ``reference`` key.
-    """
-    raw_lines = LEGACY_CLI_TRANSCRIPT.read_text(encoding="utf-8").splitlines()
-    first_appended = len(raw_lines) + 1
-    raw_lines += [orjson.dumps(record).decode() for record in LEGACY_CLI_LINES]
-    project = Project.objects.create(id="-tmp-legacy-cli-transcript")
-    session = Session.objects.create(id=LEGACY_CLI_SID, project=project, provider=Provider.CLAUDE_CODE)
-    for line_num, raw in enumerate(raw_lines, start=1):
-        SessionItem.objects.create(session=session, line_num=line_num, content=raw)
-    compute = ClaudeCodeSessionCompute()
-    result_queue = queue.Queue()
-
-    compute.compute_session_metadata(LEGACY_CLI_SID, result_queue, run_id=0)
-    _drain(result_queue, compute)
-
-    string_user_lines = [
-        line_num for line_num, raw in enumerate(raw_lines[:first_appended - 1], start=1)
-        if orjson.loads(raw).get("type") == "user" and isinstance(orjson.loads(raw)["message"]["content"], str)
-    ]
-    assert string_user_lines == [7, 50]
-    for line_num in string_user_lines:
-        assert read_current(SessionItem.objects.get(session=session, line_num=line_num)) == raw_lines[line_num - 1]
-    stored = [
-        read_current(SessionItem.objects.get(session=session, line_num=line_num))
-        for line_num in range(first_appended, len(raw_lines) + 1)
-    ]
-    assert stored == list(LEGACY_CLI_STORED)

@@ -904,9 +904,8 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
     def user_text_slots(self, parsed: dict) -> tuple[UserTextSlot, ...]:
         # The user's own message (design §10.1): a ``user`` record that is
         # neither sidechain, meta, nor a compact summary — its whole message
-        # content (an array in SDK; a string in the CLI's own lines, incl. those
-        # of the former hybrid CLI mode, legacy read side; an array holding a
-        # tool_result is not a user message) — and the prompt of a
+        # content (an array in SDK; a string in the CLI's own lines; an array
+        # holding a tool_result is not a user message) — and the prompt of a
         # ``queued_command`` attachment with ``commandMode: "prompt"`` (how an
         # SDK send accepted mid-turn is recorded). Never ``last-prompt``,
         # ``rendered`` copies, or any other record.

@@ -101,10 +101,6 @@ class AttachmentContent(NamedTuple):
 class ParsedManifest(NamedTuple):
     entries: tuple[ManifestEntry, ...]
     directory: str | None
-    # Legacy read side (old CLI transcripts): the ``@`` reference of each inline entry
-    # (``None`` for the others); ``has_references`` when the block uses that header.
-    reference_paths: tuple[str | None, ...]
-    has_references: bool
 
 
 class UserTextSlot(NamedTuple):

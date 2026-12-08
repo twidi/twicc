@@ -102,7 +102,7 @@ def test_parse_repl_output_with_tools_used_and_logs():
 
 
 def test_parse_repl_output_skips_tools_used_line():
-    event = parse_repl_output(first_result_content(fixture_line("hybrid_session.jsonl", 42)))
+    event = parse_repl_output(first_result_content(fixture_line("cli_session.jsonl", 42)))
     assert event.result == "sam. 28 nov 2026 19:40:32 CET\n"
     assert event.logs == ()
 

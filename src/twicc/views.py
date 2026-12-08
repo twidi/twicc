@@ -2,7 +2,6 @@
 
 import asyncio
 import functools
-import base64
 import hashlib
 import logging
 import os
@@ -1932,70 +1931,6 @@ async def session_items(request, project_id, session_id, parent_session_id=None)
     await aload_current(items)
     data = [serialize_session_item(item) for item in items]
     return JsonResponse(data, safe=False)
-
-
-# Legacy attachment images (read side of the lines the former hybrid CLI mode wrote): the
-# basename TwiCC gave the copies it wrote for the CLI (``twicc_attachments.entries[].reference``),
-# and the raster types served back.
-_LEGACY_ATTACHMENT_REFERENCE_RE = re.compile(r"att_[0-9a-f]{12}(?:\.[A-Za-z0-9]+)?")
-_LEGACY_ATTACHMENT_IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
-# How far after the user line the CLI's ``attachment`` records are searched.
-_LEGACY_ATTACHMENT_WINDOW = 500
-
-
-def _legacy_attachment_image(session, line_num, reference):
-    """``(media_type, bytes)`` of the image the CLI recorded for ``reference`` after ``line_num``, or None."""
-    candidates = session.items.filter(
-        line_num__gt=line_num,
-        line_num__lte=line_num + _LEGACY_ATTACHMENT_WINDOW,
-    ).order_by("line_num")
-    candidates = iter_matching_items(candidates, [f'/{reference}"'], limit=5)
-    for item in candidates:
-        try:
-            record = orjson.loads(effective_current(item))
-        except orjson.JSONDecodeError:
-            continue
-        attachment = record.get("attachment") if isinstance(record, dict) else None
-        if not isinstance(attachment, dict) or attachment.get("type") != "file":
-            continue
-        filename = attachment.get("filename")
-        content = attachment.get("content")
-        file_info = content.get("file") if isinstance(content, dict) and content.get("type") == "image" else None
-        if not isinstance(filename, str) or not filename.endswith(f"/{reference}") or not isinstance(file_info, dict):
-            continue
-        media_type, data = file_info.get("type"), file_info.get("base64")
-        if media_type not in _LEGACY_ATTACHMENT_IMAGE_TYPES or not isinstance(data, str):
-            continue
-        try:
-            return media_type, base64.b64decode(data, validate=True)
-        except ValueError:
-            continue
-    return None
-
-
-async def legacy_attachment_image(request, project_id, session_id, line_num, reference):
-    """GET /api/projects/<id>/sessions/<session_id>/items/<line_num>/attachments/<reference>
-
-    The image behind an inline attachment of a user message that the former hybrid CLI
-    mode wrote (legacy read side): the CLI read the ``@``-referenced copy and wrote its
-    bytes in a separate ``attachment`` record after the user line. That record is DEBUG_ONLY
-    (never loaded by the client), so the thumbnail comes from here. ``reference`` is the
-    manifest entry's basename.
-    """
-    session = await _resolve_session_or_404(session_id, project_id, None)
-    if (refused := await arefuse_unavailable(session)) is not None:
-        return refused
-    if not _LEGACY_ATTACHMENT_REFERENCE_RE.fullmatch(reference):
-        raise Http404("Attachment not found")
-    found = await sync_to_async(_legacy_attachment_image)(session, line_num, reference)
-    if found is None:
-        raise Http404("Attachment not found")
-    media_type, data = found
-    response = HttpResponse(data, content_type=media_type)
-    response["X-Content-Type-Options"] = "nosniff"
-    # The record is append-only: the bytes for a given line and reference never change.
-    response["Cache-Control"] = "private, max-age=31536000, immutable"
-    return response
 
 
 async def session_items_metadata(request, project_id, session_id, parent_session_id=None):

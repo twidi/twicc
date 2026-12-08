@@ -1,5 +1,4 @@
 """Consumer contracts remain stable across legacy, plain, and compressed storage."""
-import base64
 from datetime import UTC, datetime
 
 import orjson
@@ -18,7 +17,6 @@ from twicc.providers.history_facts import (
     iter_history_items,
     iter_resolver_items,
 )
-from twicc.views import _legacy_attachment_image
 
 pytestmark = pytest.mark.django_db
 
@@ -86,18 +84,6 @@ def test_late_image_after_nonmatching_rows_survives_prefilter_limit(owner, conte
     hits = list(provider.iter_images_backward(session_id=owner.id, before_line_num=20, images_needed=1,
                                              in_memory_items=memory))
     assert [hit.source_line_num for hit in hits] == [19]
-
-
-def test_attachment_first_five_matching_rows_within_500_lines(owner, content_row_factory):
-    ref = 'att_123456789abc.png'
-    for line in range(2, 6):
-        put(owner, line, orjson.dumps({'mention': '/' + ref, 'line': line}).decode(), content_row_factory, 'zstd' if line == 2 else 'plain')
-    raw = orjson.dumps({'attachment': {'type': 'file', 'filename': '/' + ref,
-        'content': {'type': 'image', 'file': {'type': 'image/png', 'base64': base64.b64encode(b'image').decode()}}}}).decode()
-    put(owner, 6, raw, content_row_factory, 'zstd')
-    assert _legacy_attachment_image(owner, 1, ref) == ('image/png', b'image')
-    put(owner, 1, orjson.dumps({'mention': '/' + ref, 'early': True}).decode(), content_row_factory, 'plain')
-    assert _legacy_attachment_image(owner, 0, ref) is None
 
 
 @pytest.mark.parametrize('kind', [HistoryFactKind.TURN_START, HistoryFactKind.AGENT_SPAWN])
