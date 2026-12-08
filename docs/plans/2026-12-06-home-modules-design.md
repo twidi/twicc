@@ -17,7 +17,7 @@ wrap existing components. New modules plug into the same registry later.
 | Module | One block of a home: `{ key, type, span, column? }`. |
 | Module type | An entry of the module registry: component, icon, allowed spans. |
 | Span | Number of grid columns a module covers: `1`..`6` or `"full"`. |
-| Column | The position across the width of a module: `{ index, of }`, "column `index` (from 0) of a grid of `of` columns". Official homes set it for every module; the user changes it in edit mode. Absent: placed automatically, as a fallback (data written before the columns; the `overview` home until its columns are set). |
+| Column | The position across the width of a module: `{ index, of }`, "column `index` (from 0) of a grid of `of` columns". Official homes set it for every module; the user changes it in edit mode. Absent: placed automatically, as a fallback (data written before the columns, a column dropped as invalid). |
 | Column limit | `maxColumns`: the most columns a home's grid shows (1..6), whatever the screen width. The home's width follows it. |
 
 ## Data
@@ -38,8 +38,8 @@ wrap existing components. New modules plug into the same registry later.
     }
   ],
   "defaultHomeId": "custom-my-home",
-  "hiddenHomeIds": ["overview"],
-  "order": ["custom-my-home", "classic", "overview"]
+  "hiddenHomeIds": ["complete"],
+  "order": ["custom-my-home", "classic", "complete"]
 }
 ```
 
@@ -99,12 +99,16 @@ shows the default home. The home menu has "Make it the default home".
 
 ## Official homes
 
-Official homes give every module its column, like a home the user arranged: a copy keeps them. The modules are listed column by column, so the order on one column (a phone) reads column 1, then column 2, then column 3.
+Official homes give every module its column, like a home the user arranged: a copy keeps them. The list order is the order on one column (a phone), and the order inside each column on the others.
+
+A module's `column` may use its own reference grid (`of`): modules of one home do not need the same one. The complete home uses it so that each module keeps its side on 4, 3 and 2 columns.
+
+On 2 columns, a module of span 2 covers the whole width, and every module listed before it stays above it. A home whose modules of span 2 sit in the middle of the list leaves a hole beside the modules above them; listing them first avoids it.
 
 | Id | Column limit | Modules |
 | --- | --- | --- |
-| `classic` (default) | 3 | Composer (full width). Column 1: attention, recent, projectless. Column 2: workspaces, projects. Column 3: quotas, timeline, peerInbox. Statistics (full width). On 2 columns, columns 1 and 2 merge. Shown as "Default home": the name tells the user it can be changed. The id stays `classic` (stored as `defaultHomeId`). |
-| `overview` | 6 | composer (full), attention (1), drafts (1), recent (1), active (1), pinned (1), bookmarks (1), peerInbox (1), shares (1), projectless (1), projects (2), timeline (1), workspaces (2), quotas (1), quotaDetails (full), statistics (full). Every new module type is added here, so the user can see it. Its columns are not set yet: it is placed automatically until it gets them. |
+| `classic` (default) | 3 | The useful modules, kept simple. Listed column by column. Composer (full width). Column 1: attention, recent, projectless. Column 2: workspaces, projects. Column 3: quotas, timeline. Statistics (full width). On 2 columns, columns 1 and 2 merge. Shown as "Default home": the name tells the user it can be changed. The id stays `classic` (stored as `defaultHomeId`). |
+| `complete` | 4 | Every module type, so the user sees all a home can show. Every new module type is added here. Shown as "Complete home". Composer (full width), then, on 4 columns: column 1, quotas then the sessions (attention, active, pinned, drafts, recent, projectless; `0/4`); columns 2 and 3, the card modules on span 2 (workspaces, projects, quotaDetails; `1/3`), then bookmarks below them in column 2 (`1/3`), peerInbox in column 3 (`2/4`); column 4, timeline and shares (`3/4`). Statistics (full width). The card modules come first in the list (see above), so on a phone they come right after the composer. On 3 columns: quotas, sessions · card modules on columns 2 and 3, then bookmarks, peerInbox below them in column 2, timeline, shares in column 3. On 2: card modules on the whole width, then quotas, sessions, bookmarks · peerInbox, timeline, shares. The simple quotas are away from the quota details: right below them, they would repeat them. The columns come from an exhaustive search: every module on a reference grid of 2, 3 or 4 columns, scored on the gap between the longest and the shortest column on 4, 3 and 2 columns, for four profiles (a new user, a usual one, two advanced ones with short or full lists), with no hole, the quota details on 2 columns, the sessions at the top left with projectless, and the simple quotas away from the quota details. Every best result keeps the card modules on a grid of 3. Weak case: a new user on 3 columns (the sessions column is short, the timeline goes below the card modules). It replaced an `overview` home placed automatically, never released. |
 
 Official ids never start with `custom-`. Custom ids always do. A future official
 home cannot collide with a home a user already created.
@@ -313,7 +317,7 @@ home cannot collide with a home a user already created.
    `placeholderHeight`, lazy `load`). A module that loads its own data calls
    `holdHomeModuleUntil()` (see "Loading").
 3. Add `home.modules.<type>.label` to every catalog.
-4. Add it to the `overview` official home.
+4. Add it to the `complete` official home, with its column.
 
 `homeConfig.test.js` checks the catalog keys and the official homes.
 

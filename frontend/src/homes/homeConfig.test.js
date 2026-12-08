@@ -14,7 +14,7 @@ import {
     visibleHomes,
 } from './homeConfig.js'
 import { cleanColumn, FULL_SPAN } from './masonry.js'
-import { CUSTOM_HOME_ID_PREFIX, DEFAULT_HOME_ID, OFFICIAL_HOMES } from './officialHomes.js'
+import { COMPLETE_HOME_ID, CUSTOM_HOME_ID_PREFIX, DEFAULT_HOME_ID, OFFICIAL_HOMES } from './officialHomes.js'
 import { HOME_MODULE_TYPES, getHomeModuleType, homeModuleLabelKey } from './moduleRegistry.js'
 
 const translate = (key) => `t:${key}`
@@ -30,7 +30,7 @@ test('normalize keeps a valid configuration and drops bad entries', () => {
             { id: 'custom-b', name: 'B', maxColumns: 9, modules: [{ key: 'x', type: 'x', span: 9 }, 'bad'] },
         ],
         defaultHomeId: 4,
-        hiddenHomeIds: ['overview', 'overview', ''],
+        hiddenHomeIds: ['complete', 'complete', ''],
         order: 'bad',
     })
     assert.deepEqual(config, {
@@ -39,16 +39,16 @@ test('normalize keeps a valid configuration and drops bad entries', () => {
             { id: 'custom-b', name: 'B', maxColumns: 6, modules: [{ key: 'x', type: 'x', span: 1 }] },
         ],
         defaultHomeId: null,
-        hiddenHomeIds: ['overview'],
+        hiddenHomeIds: ['complete'],
         order: [],
     })
 })
 
 test('the list puts the ordered ids first, then official homes, then custom homes', () => {
-    const config = normalizeHomesConfig({ homes: [custom('custom-a'), custom('custom-b')], order: ['custom-b', 'gone', 'overview'] })
+    const config = normalizeHomesConfig({ homes: [custom('custom-a'), custom('custom-b')], order: ['custom-b', 'gone', COMPLETE_HOME_ID] })
     const homes = listHomes(config, translate)
-    const officialRest = OFFICIAL_HOMES.map((home) => home.id).filter((id) => id !== 'overview')
-    assert.deepEqual(homes.map((home) => home.id), ['custom-b', 'overview', ...officialRest, 'custom-a'])
+    const officialRest = OFFICIAL_HOMES.map((home) => home.id).filter((id) => id !== COMPLETE_HOME_ID)
+    assert.deepEqual(homes.map((home) => home.id), ['custom-b', COMPLETE_HOME_ID, ...officialRest, 'custom-a'])
     const classic = homes.find((home) => home.id === DEFAULT_HOME_ID)
     assert.equal(classic.official, true)
     assert.equal(classic.name, `t:${OFFICIAL_HOMES[0].nameKey}`)
@@ -137,6 +137,15 @@ test('the default home gives every module its column, on a grid of its column li
     // Column by column: the list order is the order on one column (a phone).
     const starts = home.modules.filter((module) => module.span !== FULL_SPAN).map((module) => module.column.index)
     assert.deepEqual(starts, [...starts].sort((a, b) => a - b))
+})
+
+test('the complete home shows every module type once, each with its column', () => {
+    const home = OFFICIAL_HOMES.find((entry) => entry.id === COMPLETE_HOME_ID)
+    assert.deepEqual(home.modules.map((module) => module.type).sort(), HOME_MODULE_TYPES.map((entry) => entry.type).sort())
+    for (const module of home.modules) {
+        assert.deepEqual(cleanColumn(module.column), module.column, module.key)
+        assert.ok(module.column.of <= home.maxColumns, module.key)
+    }
 })
 
 test('every module type and official home has its message in the English catalog', () => {

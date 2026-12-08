@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createPinia, setActivePinia } from 'pinia'
 import { i18n } from '../i18n/index.js'
 import { homesTransport, useHomesStore } from './homes.js'
-import { DEFAULT_HOME_ID } from '../homes/officialHomes.js'
+import { COMPLETE_HOME_ID, DEFAULT_HOME_ID } from '../homes/officialHomes.js'
 
 function setup(context) {
     setActivePinia(createPinia())
@@ -146,10 +146,10 @@ test('the default home is always visible, and deleting it falls back to the buil
 
 test('a hidden home is not offered and not shown', (context) => {
     const { store } = setup(context)
-    store.showHome('overview')
-    assert.equal(store.currentHome.id, 'overview')
-    store.setHomeHidden('overview', true)
-    assert.ok(!store.switcherHomes.some((home) => home.id === 'overview'))
+    store.showHome(COMPLETE_HOME_ID)
+    assert.equal(store.currentHome.id, COMPLETE_HOME_ID)
+    store.setHomeHidden(COMPLETE_HOME_ID, true)
+    assert.ok(!store.switcherHomes.some((home) => home.id === COMPLETE_HOME_ID))
     assert.equal(store.currentHome.id, DEFAULT_HOME_ID)
 })
 
