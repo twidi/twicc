@@ -8013,7 +8013,9 @@ export const useDataStore = defineStore('data', {
          * the store (spec 2026-12-07 D5): it is classified on its raw stored
          * fields, before the draft normalization below. Its records, keyed by
          * its id and by its launch draft id, are deleted before this returns:
-         * the hydrations that run next read every record. Its staged
+         * the hydrations that run next read every record. If a deletion fails,
+         * the entry's draft-session record stays (its content records are
+         * deleted first), so the next load classifies it and retries. Its staged
          * attachments are forgotten, never released (the backend reaper drops
          * them). The purged ids stay in ``this._purgedLaunchedIds`` for
          * ``hydrateInflightSends`` only, which reads and clears them. If its
