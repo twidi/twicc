@@ -850,9 +850,9 @@ class BaseSessionsWatcher:
 
         Default implementation is a no-op. Codex overrides this to watch a
         ``/goal`` continuation leave ``active`` in the just-computed items.
-        Live incremental-sync path only, like
-        :meth:`_after_compaction_synced`. Implementations must never block
-        the ingest path on agent locks (fire-and-forget a task instead).
+        Live incremental-sync path only, like :meth:`_after_compaction_synced`.
+        Implementations must never block the ingest path on agent locks
+        (fire-and-forget a task instead).
         """
         return
 
