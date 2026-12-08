@@ -273,6 +273,16 @@ function handleUnarchive() {
             </div>
         </div>
 
+        <!-- "Go up" links on their own line (compact height only): the full header has them in its
+             navigation list. -->
+        <ProjectDetailNavList
+            v-if="compactHeight && !isAllProjectsMode"
+            :project-id="projectId"
+            up-only
+            class="detail-up-list"
+            @click="isCompactExpanded = false"
+        />
+
         <!-- Collapsible rows: sparkline, directory, meta (overlay on small viewports) -->
         <div class="detail-collapsible-rows" :class="{ 'glass-surface': compactHeight }">
             <!-- Identity: directory (single project only; cut from the left so the last folder stays
@@ -724,6 +734,14 @@ function handleUnarchive() {
     pointer-events: auto;
     --twicc-reveal: 1;
     translate: 0 0;
+}
+
+/* The title row and the "go up" line bring their own spacing, in the closed and the opened header. */
+:where(html.compact-height) .detail-header {
+    gap: 0;
+}
+:where(html.compact-height) .detail-up-list {
+    padding-bottom: var(--wa-space-xs);
 }
 
 :where(html.compact-height) .detail-title-row {

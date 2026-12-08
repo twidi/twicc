@@ -8,6 +8,11 @@ const { t } = useI18n()
 // - Workspace mode: ↑ All Projects + projects in the workspace's custom order
 // - Single project mode: ↑ All Projects + ↑ workspaces the project belongs to + ↑ the main repository this project is a worktree of (if any) + this project's own worktrees (if any, shown like workspace members), store order, respecting archived setting
 //
+// With `upOnly` (compact header), only the "go up" links:
+// - Workspace mode: ↑ All Projects
+// - Single project mode: ↑ All Projects + ↑ its workspaces; a worktree only gets ↑ its main repository
+// - "All Projects" mode: nothing
+//
 // Each item shows an icon (layer-group for workspaces, colored dot for projects),
 // the name, and aggregated indicators (CodeCommentsIndicator + AggregatedProcessIndicator).
 
@@ -27,6 +32,11 @@ const props = defineProps({
         type: String,
         required: true,
     },
+    /** Only the "go up" links. */
+    upOnly: {
+        type: Boolean,
+        default: false,
+    },
 })
 
 const dataStore = useDataStore()
@@ -39,6 +49,7 @@ const workspaceId = computed(() => isWorkspaceMode.value ? extractWorkspaceId(pr
 
 const items = computed(() => {
     const result = []
+    if (props.upOnly && isAllProjectsMode.value) return result
 
     if (isAllProjectsMode.value) {
         // 1. The projectless project: an explicit entry, as the listable
@@ -107,6 +118,8 @@ const items = computed(() => {
             to: { name: 'projects-all' },
         })
 
+        if (props.upOnly) return result
+
         // Projects in workspace's custom order (worktree links excluded)
         const projectIds = workspacesStore.getVisibleProjectIds(workspaceId.value)
             .filter(pid => !dataStore.getProject(pid)?.worktree_of)
@@ -124,6 +137,18 @@ const items = computed(() => {
             })
         }
     } else {
+        const parentId = dataStore.getProject(props.projectId)?.worktree_of
+        const parent = parentId && dataStore.getProject(parentId)
+        const parentUpItem = parent && {
+            type: 'project',
+            isUp: true,
+            id: parentId,
+            projectIds: [parentId],
+            to: { name: 'project', params: { projectId: parentId } },
+        }
+        // A worktree's next level is its main repository, nothing else.
+        if (props.upOnly && parentUpItem) return [parentUpItem]
+
         // Go-up item: All Projects
         result.push({
             type: 'up',
@@ -154,21 +179,14 @@ const items = computed(() => {
 
         // Worktree → main repository link (go up to the repo this worktree was
         // checked out from). Comes after the workspaces.
-        const parentId = dataStore.getProject(props.projectId)?.worktree_of
-        if (parentId && dataStore.getProject(parentId)) {
-            upItems.push({
-                type: 'project',
-                isUp: true,
-                id: parentId,
-                projectIds: [parentId],
-                to: { name: 'project', params: { projectId: parentId } },
-            })
-        }
+        if (parentUpItem) upItems.push(parentUpItem)
 
         if (upItems.length) {
             result.push({ type: 'divider' })
             result.push(...upItems)
         }
+
+        if (props.upOnly) return result
 
         // This project's own worktrees (when it is a main repository), shown on
         // their own line, prefixed by a "Worktrees" label (code-branch icon).
