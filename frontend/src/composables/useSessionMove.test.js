@@ -272,7 +272,7 @@ test('a legacy failed send retries without the hybrid switch', async () => {
     const body = source.slice(source.indexOf('async function retry()'), source.indexOf('/** Put the message back'))
     const entry = { code: 'delivery_unconfirmed', requestId: 'original', text: 'message', switchToHybrid: true, attachments: [{ id: 'a', bucket: 'b' }] }
     const frames = [], removed = [], snapshots = []
-    const store = { getSession: () => session, applyCreationSendMode() {},
+    const store = { getSession: () => session, applyDraftCreationSettings() {},
         registerOutgoingSend(sessionId, projectId, requestId, snapshot) { snapshots.push(snapshot) },
         removeFailedSend(...args) { removed.push(args) } }
     const deps = { getEntry: () => entry, retryState: { value: { canRetry: true, text: entry.text } }, store,
@@ -296,7 +296,7 @@ test('a legacy failed question send retries without the hybrid switch', async ()
     const entry = { code: 'send_failed', requestId: 'original', text: 'message', switchToHybrid: true, asyncQuestions,
         attachments: [{ id: 'a', bucket: 'b' }] }
     const sends = [], errors = []
-    const store = { getSession: () => session, applyCreationSendMode() {},
+    const store = { getSession: () => session, applyDraftCreationSettings() {},
         async sendAsyncQuestionMessage(sessionId, projectId, requestId, payload, snapshot, options) {
             sends.push({ requestId, payload, options })
         },

@@ -31,7 +31,7 @@ function fixture({ collapsed = false, text = 'draft ', connected = true, overrid
         getComposerAttachments: () => records.value,
         getAttachmentPreviewUrl: () => null,
         forgetAttachments: async () => {}, registerOutgoingSend: () => events.push('registered'),
-        clearDraftMessage: () => events.push('cleared'), applyCreationSendMode: () => {},
+        clearDraftMessage: () => events.push('cleared'), applyDraftCreationSettings: () => {},
         deleteDraftSession: () => {}, getDraftMessage: () => null,
         getPendingAsyncQuestionIds: () => [], reserveAsyncQuestionSend: () => true,
     }

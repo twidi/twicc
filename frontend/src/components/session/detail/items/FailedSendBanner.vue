@@ -128,7 +128,7 @@ async function retry() {
         if (refs.length) payload.attachments = refs
         if (images.length) payload.images = images
         if (documents.length) payload.documents = documents
-        store.applyCreationSendMode(payload)
+        store.applyDraftCreationSettings(payload)
         // The staged refs travel with the new send (their snapshot keeps them);
         // nothing is released: the server reuses its promotion tombstones.
         if (payload.async_questions) {

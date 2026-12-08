@@ -331,7 +331,7 @@ it('production composer sends answers and attachment refs in one frame and keeps
     const store = {
         localState: { attachmentRuntime: {} }, getPendingAsyncQuestionIds: () => [], getAttachmentPreviewUrl: () => null,
         reserveAsyncQuestionSend: () => true,
-        applyCreationSendMode() {},
+        applyDraftCreationSettings() {},
         async sendAsyncQuestionMessage(s, p, id, payload, send, options) {
             frames.push(payload)
             assert.equal(payload.text, '')
@@ -383,7 +383,7 @@ it('a failed question dispatch keeps the attachment records and releases nothing
     const ref = value => ({ value }), forgotten = []
     const store = {
         localState: { attachmentRuntime: {} }, getPendingAsyncQuestionIds: () => [], getAttachmentPreviewUrl: () => null,
-        reserveAsyncQuestionSend: () => true, applyCreationSendMode() {},
+        reserveAsyncQuestionSend: () => true, applyDraftCreationSettings() {},
         sendAsyncQuestionMessage: async () => false,
         forgetAttachments: async (s, { ids }) => forgotten.push(ids),
         releaseAttachments() { assert.fail('A failed send never releases its refs') },
@@ -419,7 +419,7 @@ it('production Retry sends raw text and structured answers under a fresh identit
         resizeMediasForSend: async values => values, getProviderHelpers: () => ({}), getProviderStore: () => ({}),
         mediasToSdkFormat: () => ({ images: [], documents: [] }),
         toast: { error: message => assert.fail(message) },
-        store: { getSession: () => ({ provider: 'codex' }), applyCreationSendMode() {},
+        store: { getSession: () => ({ provider: 'codex' }), applyDraftCreationSettings() {},
             sendAsyncQuestionMessage: async (...args) => { sent = args } },
     }
     await new Function(...Object.keys(deps), `${source.slice(start, end)}; return retry`)(...Object.values(deps))()
@@ -466,7 +466,7 @@ function delayedComposer({ sendWsMessage, ...overrides } = {}) {
     const start = source.indexOf('async function handleSend()'), end = source.indexOf('\n/**', start)
     Object.assign(h.state, createSendFailureActions(h.pending, { deleteInflight: async id => { delete h.disk.sends[id] } }))
     Object.assign(h.state, {
-        applyCreationSendMode() {}, getAttachmentPreviewUrl: () => null, clearDraftMessage() {},
+        applyDraftCreationSettings() {}, getAttachmentPreviewUrl: () => null, clearDraftMessage() {},
         getDraftMessage: () => h.state.localState.draftMessages.s,
         forgetAttachments: async (s, { ids }) => {
             forgotten.push(...ids)
@@ -558,7 +558,7 @@ async function retryCaptured(h, captured = outgoing()) {
     h.state.localState.failedSends.s = { failed: entry }
     h.disk.sends.failed = structuredClone(entry)
     h.state.getSession = () => ({ provider: 'codex' })
-    h.state.applyCreationSendMode = () => {}
+    h.state.applyDraftCreationSettings = () => {}
     const deps = { i18n, t: i18n.global.t, getEntry: () => entry, snapshotAttachmentRefs,
         retryState: { value: questions.asyncQuestionRetryState(entry, ready()) }, props: { sessionId: 's', projectId: 'p' },
         generateUUID: () => 'retry', resizeMediasForSend: async values => values, getProviderHelpers: () => ({}),
@@ -757,7 +757,7 @@ it('Retry of a failed send with answers and refs re-sends both under a fresh ide
         mediasToSdkFormat: () => ({ images: [], documents: [] }),
         toast: { error: message => assert.fail(message) },
         sendWsMessage: () => assert.fail('A question send uses the staged action'),
-        store: { getSession: () => ({ provider: 'codex' }), applyCreationSendMode() {},
+        store: { getSession: () => ({ provider: 'codex' }), applyDraftCreationSettings() {},
             releaseAttachments: () => assert.fail('Retry never releases the refs it re-sends'),
             sendAsyncQuestionMessage: async (...args) => { sent = args } },
     }

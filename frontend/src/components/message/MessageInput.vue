@@ -1571,7 +1571,7 @@ async function handleSend() {
             payload.title = session.value.title
         }
 
-        store.applyCreationSendMode(payload)
+        store.applyDraftCreationSettings(payload)
 
         // For draft sessions without a title, open the rename dialog (non-blocking)
         // The message is still sent, allowing the agent to start working

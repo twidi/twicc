@@ -21,7 +21,7 @@ const action = name => {
     return source.slice(start, end)
 }
 const ACTIONS = ['async hydrateDraftSessions', 'async hydrateInflightSends', 'async cleanupOrphanDraftSessions',
-    '_applySendFailure', '_saveDraftToIndexedDB', 'applyCreationSendMode']
+    '_applySendFailure', '_saveDraftToIndexedDB', 'applyDraftCreationSettings']
 
 // One asynchronous hop: a deletion that is not awaited is still pending after it.
 const later = () => new Promise(resolve => setImmediate(resolve))
@@ -322,7 +322,7 @@ test('a kept draft keeps its flagged failed send', async () => {
     assert.equal(store._purgedLaunchedIds, null, 'the purged set lives for one load only')
 
     // Retry from the bubble: the creation frame of the draft carries no ephemeral flag.
-    const payload = store.applyCreationSendMode({ type: 'send_message', session_id: 'kept', text: bubble.text, request_id: 'retry' })
+    const payload = store.applyDraftCreationSettings({ type: 'send_message', session_id: 'kept', text: bubble.text, request_id: 'retry' })
     assert.equal('ephemeral' in payload, false)
     assert.equal('hybrid' in payload, false)
 })

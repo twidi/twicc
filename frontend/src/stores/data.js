@@ -1904,7 +1904,7 @@ export const useDataStore = defineStore('data', {
          * @param {Object} payload - The `send_message` frame, changed in place.
          * @returns {Object} The same payload.
          */
-        applyCreationSendMode(payload) {
+        applyDraftCreationSettings(payload) {
             const session = this.sessions[payload.session_id]
             if (!session?.draft) return payload
             payload.layout = session.layout || {}
