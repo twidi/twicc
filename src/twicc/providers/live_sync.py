@@ -124,33 +124,3 @@ def read_live_slice(path: Path, *, offset: int, limits: LiveSyncLimits) -> RawLi
             records.append(record)
             consumed += len(record)
             nonempty += bool(record.decode('utf-8', errors='replace').strip())
-
-
-def merge_live_updates(left: LiveSyncUpdates, right: LiveSyncUpdates) -> LiveSyncUpdates:
-    """Combine committed slice payloads for the temporary watcher drain bridge."""
-    new_lines = sorted(set(left.new_line_nums) | set(right.new_line_nums))
-    return LiveSyncUpdates(
-        new_line_nums=new_lines,
-        modified_line_nums=sorted(
-            (set(left.modified_line_nums) | set(right.modified_line_nums)) - set(new_lines)
-        ),
-        agent_link_updates=left.agent_link_updates + right.agent_link_updates,
-        workflow_link_updates=left.workflow_link_updates + right.workflow_link_updates,
-        tool_result_updates=left.tool_result_updates + right.tool_result_updates,
-        agent_stopped_updates=left.agent_stopped_updates + right.agent_stopped_updates,
-        found_compact_summary=left.found_compact_summary or right.found_compact_summary,
-        agent_interaction_updates=left.agent_interaction_updates + right.agent_interaction_updates,
-        agent_run_state_updates=left.agent_run_state_updates + right.agent_run_state_updates,
-        agents_resumed=left.agents_resumed + right.agents_resumed,
-        title_updated_session_ids=tuple(
-            dict.fromkeys((*left.title_updated_session_ids, *right.title_updated_session_ids))
-        ),
-        unresolved_launcher_lookups=tuple(
-            dict.fromkeys((*left.unresolved_launcher_lookups, *right.unresolved_launcher_lookups))
-        ),
-        new_user_messages=left.new_user_messages or right.new_user_messages,
-        search_messages=left.search_messages + right.search_messages,
-        shell_records=left.shell_records + right.shell_records,
-        new_contents=left.new_contents + right.new_contents,
-        folded_ancestor_id=right.folded_ancestor_id or left.folded_ancestor_id,
-    )

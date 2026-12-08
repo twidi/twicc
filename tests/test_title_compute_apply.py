@@ -10,6 +10,7 @@ import pytest
 
 from django.db import transaction
 
+from tests.live_sync_helpers import MERGE_RULES, merge_live_updates
 from tests.statistics_threads import keep_writer_threads
 from twicc import title_echo
 from twicc.core.enums import Provider
@@ -17,7 +18,7 @@ from twicc.core.models import Project, Session, SessionItem, SessionType
 from twicc.providers.claude_code import titles
 from twicc.providers.claude_code.compute import get_compute
 from twicc.providers.compute_base import BaseSessionCompute, ComputeApplyResult
-from twicc.providers.live_sync import LiveSyncLimits, LiveSyncUpdates, RawLiveSlice, merge_live_updates
+from twicc.providers.live_sync import LiveSyncLimits, LiveSyncUpdates, RawLiveSlice
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -141,6 +142,17 @@ def test_merged_slices_keep_the_folded_ancestor():
     assert merge_live_updates(folded, empty).folded_ancestor_id == "root"
     assert merge_live_updates(empty, folded).folded_ancestor_id == "root"
     assert merge_live_updates(empty, empty).folded_ancestor_id is None
+
+
+def test_every_live_sync_field_has_a_merge_rule():
+    assert set(MERGE_RULES) == set(LiveSyncUpdates._fields)
+
+
+def test_merged_slices_keep_the_workflow_signals_of_both():
+    empty = LiveSyncUpdates.empty()
+    left = empty._replace(workflow_signals=("started",))
+    right = empty._replace(workflow_signals=("ended",))
+    assert merge_live_updates(left, right).workflow_signals == ("started", "ended")
 
 
 @pytest.mark.parametrize("path", ["live", "full"])
