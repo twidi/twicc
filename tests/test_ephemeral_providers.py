@@ -328,7 +328,7 @@ def test_ephemeral_provider_state_change_skips_persistent_provider_hooks(monkeyp
     monkeypatch.setattr(BaseAgentManager, "_on_state_change", base)
     from tests.test_claude_completion import make_agent as make_claude
     from tests.test_codex_completion import make_agent as make_codex
-    agent = make_claude() if provider == "claude_code" else make_codex()
+    agent = make_claude(ephemeral=True) if provider == "claude_code" else make_codex(ephemeral=True)
     asyncio.run(Manager()._on_state_change(agent))
     base.assert_awaited_once_with(agent)
 
