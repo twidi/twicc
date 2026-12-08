@@ -31,7 +31,7 @@ export function normalizeChatTimestamp(value) {
  * with an earlier time.
  *
  * The synthetic rows (negative line numbers: failed sends, optimistic, starting,
- * streaming, working, ephemeral result) always end the list and stand for what happens
+ * streaming, working) always end the list and stand for what happens
  * now, so every event renders before them, whatever its time: the events left after
  * the last real line bind to the first synthetic row (`beforeLine: null` only when
  * there is none).

@@ -36,7 +36,7 @@ test('events later than every real line bind to the first synthetic row, whateve
     assert.deepEqual(boundaries(live, [event(1, 15), event(2, 30), event(3, 40)]), [[2, [1]], [-3000, [2, 3]]])
     // Events bound to real lines keep their place.
     assert.deepEqual(boundaries(live, [event(1, 5), event(2, 15)]), [[1, [1]], [2, [2]]])
-    // A timed synthetic row (an ephemeral prompt or result) never takes an event past another one.
+    // A timed synthetic row never takes an event past another one.
     assert.deepEqual(boundaries([source(1, 10), source(-2000, 20), source(-400, 30)], [event(1, 25), event(2, 35)]), [[-2000, [1, 2]]])
     assert.deepEqual(boundaries([source(-2000, null), source(-500, null)], [event(1, 15)]), [[-2000, [1]]])
 })

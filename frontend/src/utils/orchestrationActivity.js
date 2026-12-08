@@ -12,10 +12,10 @@ import { userTurnBackgroundShellCount } from './backgroundWork.js'
  *
  * Out: the session itself, its ancestors and every other branch (the
  * backend's ``spawn_ancestors`` chain decides membership), synthetic subagent
- * states, ephemeral runs, hidden sessions (their activity must never surface
- * on its own — the backend already keeps them out of the broadcasts; the
- * guard covers rows explicitly loaded via show_hidden), and ``user_turn``
- * sessions (the indicator only says that something is being done) — except
+ * states, hidden sessions (their activity must never surface on its own —
+ * the backend already keeps them out of the broadcasts; the guard covers rows
+ * explicitly loaded via show_hidden), and ``user_turn`` sessions (the
+ * indicator only says that something is being done) — except
  * those that still run a background shell behind their finished turn: a
  * process really is running, and the project badges show it. Crons stay out.
  *
@@ -30,7 +30,7 @@ export function descendantActiveProcessStates(processStates, sessions, sessionId
         // Skip the owner before reading its state: replacement is unrelated activity.
         if (id === sessionId) continue
         const ps = processStates[id]
-        if (ps.synthetic || ps.extra?.ephemeral) continue
+        if (ps.synthetic) continue
         if (sessions[id]?.hidden) continue
         if (ps.state === 'user_turn' && userTurnBackgroundShellCount(ps) === 0) continue
         if (!ps.spawn_ancestors?.includes(sessionId)) continue

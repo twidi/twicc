@@ -145,13 +145,6 @@ useGlideInk({
                                 class="session-state-icon session-state-icon--archived"
                             ></wa-icon>
                             <wa-icon
-                                v-if="row.session.ephemeral && !row.session.archived"
-                                name="ghost"
-                                :label="$t('session.status.ephemeral')"
-                                class="session-state-icon session-state-icon--ephemeral"
-                                :class="row.session.ephemeralPhase"
-                            ></wa-icon>
-                            <wa-icon
                                 v-if="row.isDraft && !row.session.archived"
                                 name="pencil"
                                 :label="$t('session.status.draft')"

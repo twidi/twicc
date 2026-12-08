@@ -22,7 +22,7 @@ export function createSessionEventHistoryActions({ fetchPage, eventTarget = () =
     return {
         ensureSessionEventHistory(sessionId) {
             const session = this.sessions[sessionId]
-            if (!session || session.draft || session.hidden || session.ephemeral) return null
+            if (!session || session.draft || session.hidden) return null
             let entries = owners.get(toRaw(this))
             if (!entries) { entries = new Map(); owners.set(toRaw(this), entries) }
             if (entries.has(sessionId)) return entries.get(sessionId).controller

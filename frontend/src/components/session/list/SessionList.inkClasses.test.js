@@ -195,7 +195,7 @@ test('the ink is tinted exactly while a mounted row is open and selected', async
     await flush()
     // A plain p0 row (the process, unread, pinned and tree sessions also show in other scopes).
     const open = list.rowProps.map(props => props.session.id)
-        .find(id => list.mounted.has(id) && !/^(proc|unread|pinned|ephemeral|draft|child|ancestor)/.test(id) && list.rowProps.find(p => p.session.id === id).session.project_id === 'p0')
+        .find(id => list.mounted.has(id) && !/^(proc|unread|pinned|draft|child|ancestor)/.test(id) && list.rowProps.find(p => p.session.id === id).session.project_id === 'p0')
     assert.ok(open)
     assert.doesNotMatch(inkClass(list.root), /glide-ink--selected-active/)
     flags.add(open); await flush()

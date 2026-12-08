@@ -3025,36 +3025,6 @@
           "parameters": [],
           "numberFormats": {}
         },
-        "session.notifications.ephemeral": {
-          "forms": [
-            {
-              "tokens": [
-                {
-                  "type": "text",
-                  "value": "Ephemeral session finished"
-                }
-              ],
-              "parameters": []
-            }
-          ],
-          "parameters": [],
-          "numberFormats": {}
-        },
-        "session.notifications.ephemeralSession": {
-          "forms": [
-            {
-              "tokens": [
-                {
-                  "type": "text",
-                  "value": "Ephemeral session"
-                }
-              ],
-              "parameters": []
-            }
-          ],
-          "parameters": [],
-          "numberFormats": {}
-        },
         "session.notifications.errors.update": {
           "forms": [
             {
@@ -8353,36 +8323,6 @@
                 {
                   "type": "text",
                   "value": "Benachrichtigungen an"
-                }
-              ],
-              "parameters": []
-            }
-          ],
-          "parameters": [],
-          "numberFormats": {}
-        },
-        "session.notifications.ephemeral": {
-          "forms": [
-            {
-              "tokens": [
-                {
-                  "type": "text",
-                  "value": "Flüchtige Sitzung beendet"
-                }
-              ],
-              "parameters": []
-            }
-          ],
-          "parameters": [],
-          "numberFormats": {}
-        },
-        "session.notifications.ephemeralSession": {
-          "forms": [
-            {
-              "tokens": [
-                {
-                  "type": "text",
-                  "value": "Flüchtige Sitzung"
                 }
               ],
               "parameters": []
@@ -13753,36 +13693,6 @@
           "parameters": [],
           "numberFormats": {}
         },
-        "session.notifications.ephemeral": {
-          "forms": [
-            {
-              "tokens": [
-                {
-                  "type": "text",
-                  "value": "Sesión efímera terminada"
-                }
-              ],
-              "parameters": []
-            }
-          ],
-          "parameters": [],
-          "numberFormats": {}
-        },
-        "session.notifications.ephemeralSession": {
-          "forms": [
-            {
-              "tokens": [
-                {
-                  "type": "text",
-                  "value": "Sesión efímera"
-                }
-              ],
-              "parameters": []
-            }
-          ],
-          "parameters": [],
-          "numberFormats": {}
-        },
         "session.notifications.errors.update": {
           "forms": [
             {
@@ -19097,36 +19007,6 @@
                 {
                   "type": "text",
                   "value": "Notifications activées"
-                }
-              ],
-              "parameters": []
-            }
-          ],
-          "parameters": [],
-          "numberFormats": {}
-        },
-        "session.notifications.ephemeral": {
-          "forms": [
-            {
-              "tokens": [
-                {
-                  "type": "text",
-                  "value": "Session éphémère terminée"
-                }
-              ],
-              "parameters": []
-            }
-          ],
-          "parameters": [],
-          "numberFormats": {}
-        },
-        "session.notifications.ephemeralSession": {
-          "forms": [
-            {
-              "tokens": [
-                {
-                  "type": "text",
-                  "value": "Session éphémère"
                 }
               ],
               "parameters": []
@@ -24465,36 +24345,6 @@
           "parameters": [],
           "numberFormats": {}
         },
-        "session.notifications.ephemeral": {
-          "forms": [
-            {
-              "tokens": [
-                {
-                  "type": "text",
-                  "value": "Sessão efêmera concluída"
-                }
-              ],
-              "parameters": []
-            }
-          ],
-          "parameters": [],
-          "numberFormats": {}
-        },
-        "session.notifications.ephemeralSession": {
-          "forms": [
-            {
-              "tokens": [
-                {
-                  "type": "text",
-                  "value": "Sessão efêmera"
-                }
-              ],
-              "parameters": []
-            }
-          ],
-          "parameters": [],
-          "numberFormats": {}
-        },
         "session.notifications.errors.update": {
           "forms": [
             {
@@ -28439,22 +28289,6 @@
     {
       "locale": "en",
       "message": {
-        "key": "session.notifications.ephemeral",
-        "params": {}
-      },
-      "expected": "Ephemeral session finished"
-    },
-    {
-      "locale": "en",
-      "message": {
-        "key": "session.notifications.ephemeralSession",
-        "params": {}
-      },
-      "expected": "Ephemeral session"
-    },
-    {
-      "locale": "en",
-      "message": {
         "key": "session.notifications.errors.update",
         "params": {}
       },
@@ -31265,22 +31099,6 @@
     {
       "locale": "de",
       "message": {
-        "key": "session.notifications.ephemeral",
-        "params": {}
-      },
-      "expected": "Flüchtige Sitzung beendet"
-    },
-    {
-      "locale": "de",
-      "message": {
-        "key": "session.notifications.ephemeralSession",
-        "params": {}
-      },
-      "expected": "Flüchtige Sitzung"
-    },
-    {
-      "locale": "de",
-      "message": {
         "key": "session.notifications.errors.update",
         "params": {}
       },
@@ -34087,22 +33905,6 @@
         "params": {}
       },
       "expected": "Notificaciones activadas"
-    },
-    {
-      "locale": "es",
-      "message": {
-        "key": "session.notifications.ephemeral",
-        "params": {}
-      },
-      "expected": "Sesión efímera terminada"
-    },
-    {
-      "locale": "es",
-      "message": {
-        "key": "session.notifications.ephemeralSession",
-        "params": {}
-      },
-      "expected": "Sesión efímera"
     },
     {
       "locale": "es",
@@ -37185,22 +36987,6 @@
     {
       "locale": "fr",
       "message": {
-        "key": "session.notifications.ephemeral",
-        "params": {}
-      },
-      "expected": "Session éphémère terminée"
-    },
-    {
-      "locale": "fr",
-      "message": {
-        "key": "session.notifications.ephemeralSession",
-        "params": {}
-      },
-      "expected": "Session éphémère"
-    },
-    {
-      "locale": "fr",
-      "message": {
         "key": "session.notifications.errors.update",
         "params": {}
       },
@@ -40187,22 +39973,6 @@
         "params": {}
       },
       "expected": "Notificações ativadas"
-    },
-    {
-      "locale": "pt-BR",
-      "message": {
-        "key": "session.notifications.ephemeral",
-        "params": {}
-      },
-      "expected": "Sessão efêmera concluída"
-    },
-    {
-      "locale": "pt-BR",
-      "message": {
-        "key": "session.notifications.ephemeralSession",
-        "params": {}
-      },
-      "expected": "Sessão efêmera"
     },
     {
       "locale": "pt-BR",

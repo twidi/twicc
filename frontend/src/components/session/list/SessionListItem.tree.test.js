@@ -64,7 +64,7 @@ test('a collapsed parent shows the cumulative indicator instead of its own indic
     // normal view: standalone unread eye hidden, process cell swaps in the cumulative indicator
     assert.match(source, /hasUnread && !processState && !cumulativeMode/)
     assert.match(source, /<ProcessActivityIndicator\s+v-if="cumulativeMode"\s+:summary="treeRow\.activity"/)
-    assert.match(source, /!compactView && \(\(processState && !session\.ephemeral\) \|\| cumulativeMode\)/)
+    assert.match(source, /!compactView && \(processState \|\| cumulativeMode\)/)
     assert.match(source, /import ProcessActivityIndicator from '..\/..\/ui\/ProcessActivityIndicator\.vue'/)
 })
 
@@ -106,7 +106,7 @@ test('canDetachFromTree prop defaults to false', () => {
 
 test('the menu offers manual removal and detach/reattach before archive', () => {
     assert.match(source, /<wa-dropdown-item v-if="showRemoveSidebarParentEntry" value="remove-sidebar-parent">[\s\S]*?\$t\('session\.list\.removeSidebarParent'\)/)
-    assert.match(source, /<wa-dropdown-item v-if="showTreeDetachEntry" :value="session\.tree_detached \? 'attach-tree' : 'detach-tree'">\s*<wa-icon slot="icon" name="sitemap"><\/wa-icon>\s*\{\{ session\.tree_detached \? \$t\('session\.list\.reattach'\) : \$t\('session\.list\.detach'\) \}\}\s*<\/wa-dropdown-item>\s*<wa-dropdown-item v-if="!session\.draft && !session\.ephemeral && !session\.archived" value="archive">/)
+    assert.match(source, /<wa-dropdown-item v-if="showTreeDetachEntry" :value="session\.tree_detached \? 'attach-tree' : 'detach-tree'">\s*<wa-icon slot="icon" name="sitemap"><\/wa-icon>\s*\{\{ session\.tree_detached \? \$t\('session\.list\.reattach'\) : \$t\('session\.list\.detach'\) \}\}\s*<\/wa-dropdown-item>\s*<wa-dropdown-item v-if="!session\.draft && !session\.archived" value="archive">/)
 })
 
 test('the row wrapper carries the sidebar drop marker and uses the eligible feedback state', () => {

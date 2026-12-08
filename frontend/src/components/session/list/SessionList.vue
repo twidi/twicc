@@ -316,10 +316,7 @@ const separatorBeforeIds = computed(() => {
         if (rootIds && !rootIds.has(s.id)) continue
         const effective = rootIds ? tree.value.nodes.get(s.id).effective : null
         let sectionKey, entry
-        if (s.ephemeral && !s.draft) {
-            sectionKey = 'n-ephemeral'
-            entry = { label: t('session.list.sections.ephemeral') }
-        } else if (effective ? effective.pinned : s.pinned) {
+        if (effective ? effective.pinned : s.pinned) {
             sectionKey = 'n-pinned'
             entry = { label: t('session.list.sections.pinned') }
         } else if (effective ? effective.active : processStates[s.id] != null) {

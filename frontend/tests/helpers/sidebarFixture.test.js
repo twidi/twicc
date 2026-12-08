@@ -31,7 +31,7 @@ test('the fixture is deterministic and holds the requested store size', () => {
     const second = buildSidebarState({ roots: 60, cutoffRoots: 50 })
     assert.deepEqual(toRaw(first), toRaw(second))
     assert.ok(isReactive(first))
-    assert.equal(Object.keys(first.sessions).length, 60 * 3 - 2 * 2)  // no subagents on the draft and the ephemeral root
+    assert.equal(Object.keys(first.sessions).length, 60 * 3 - 2)  // no subagents on the draft
     assert.deepEqual(Object.keys(first.processStates).sort(), [ID.processAssistant, ID.processCron, ID.processShell])
     assert.equal(first.settings.isShowArchivedProjects, false)
     for (const scopeId of ['__all__', 'p0', 'p2', 'ws:w', 'ws:w1']) {
@@ -93,14 +93,12 @@ test('the tree extension holds the old p0 ancestor in p0 and both workspaces', (
     assert.ok(!hasUnreadContent(state.sessions[ID.ancestor]))
 })
 
-test('the draft and the launched ephemeral root sit in p3', () => {
+test('the draft sits in p3', () => {
     const state = buildSidebarState({ roots: 60, cutoffRoots: 50 })
     const { data, workspaces } = createFixtureStores(state)
     const p3 = ids(blocksOf(data, workspaces, 'p3').natural)
-    assert.equal(p3[0], ID.ephemeral)
-    assert.ok(p3.includes(ID.draft))
+    assert.equal(p3[0], ID.draft)
     assert.equal(state.sessions[ID.draft].draft, true)
-    assert.equal(state.sessions[ID.ephemeral].ephemeral, true)
 })
 
 test('the unread index counts the two placed unread roots', () => {

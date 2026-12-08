@@ -67,9 +67,9 @@ test('state requests crons shells and process removal update the canonical count
     assert.equal(index.summary(['p']).processCount, 0); assert.equal(index.totalUnread(), 2)
 })
 
-test('read mute archive draft ephemeral subagent and hidden changes exclude unread sessions', () => {
+test('read mute archive draft subagent and hidden changes exclude unread sessions', () => {
     for (const change of [s => { s.last_viewed_at = s.last_new_content_at }, s => { s.mute_on_user_turn = true },
-        s => { s.archived = true }, s => { s.draft = true }, s => { s.ephemeral = true },
+        s => { s.archived = true }, s => { s.draft = true },
         s => { s.parent_session_id = 'root' }, s => { s.hidden = true }]) {
         const { store, index } = fixture(); assert.equal(index.summary(['q']).unreadCount, 1)
         change(store.sessions.b); assert.equal(index.summary(['q']).unreadCount, 0)

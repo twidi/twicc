@@ -7,7 +7,7 @@ import { sessionSortComparator } from './sessionSort.js'
 import { summarizeProcessActivity } from './processActivity.js'
 import { unreadBackgroundKind } from './backgroundWork.js'
 
-export const isParticipant = (session) => !session.ephemeral && !session.draft
+export const isParticipant = (session) => !session.draft
 
 /**
  * Id of the session's parent in the sidebar: the manual parent takes precedence.
@@ -171,14 +171,7 @@ export function buildSessionTree(candidates, {
         node.descendantIds = ordered
         node.triggerIds = triggerIds
 
-        proxies.set(id, {
-            id,
-            pinned,
-            mtime: dateKey,
-            ephemeral: session.ephemeral,
-            draft: session.draft,
-            ephemeralStartedAt: session.ephemeralStartedAt,
-        })
+        proxies.set(id, { id, pinned, mtime: dateKey })
         if (active) proxyStates[id] = { started_at: activeKey }
         return node
     }
@@ -202,7 +195,7 @@ export function buildSessionTree(candidates, {
 /**
  * Aggregated activity of a set of tree sessions: what a collapsed node shows
  * (the node itself plus its descendants). Same cascade input as the project
- * badges; skips synthetic, ephemeral and hidden sessions. The viewed session
+ * badges; skips synthetic and hidden sessions. The viewed session
  * never counts as unread, like on its own row.
  *
  * @param {string[]} ids
@@ -220,7 +213,7 @@ export function treeActivity(ids, { processStates, sessions, viewedId, isUnread 
     const unreadBackground = { sessions: 0, shells: 0 }
     for (const id of ids) {
         const ps = processStates[id]
-        if (ps?.synthetic || ps?.extra?.ephemeral) continue
+        if (ps?.synthetic) continue
         const session = sessions(id)
         if (session?.hidden) continue
         if (ps) states.push(ps)
@@ -291,7 +284,7 @@ export function treeGuides({ depth, isLast, through }) {
  * Loaded sessions that must join the natural list so the tree is complete:
  * every in-scope session linked to a participant of `natural` by a
  * tree-parent chain (ancestor or descendant; see `treeParentId`). Walks stop at hidden,
- * sub-agent, ephemeral and draft sessions, exactly like `buildSessionTree`.
+ * sub-agent and draft sessions, exactly like `buildSessionTree`.
  * The chain may pass through out-of-scope sessions, which are not added.
  * Only root sessions can join: a sub-agent is always blocking, so the child
  * index is built from `roots` alone.
@@ -358,8 +351,8 @@ export function extendTreeCandidates(natural, { roots, lookup, isInScope, passes
 /**
  * Ids of ancestors the client must fetch: walking the tree parent (`treeParentId`) upward from
  * every participant candidate, collect the ids `lookup` does not know.
- * The walk stops at a loaded blocking session (hidden, sub-agent, ephemeral,
- * draft), at ids in `skipIds` and on a cycle.
+ * The walk stops at a loaded blocking session (hidden, sub-agent, draft), at
+ * ids in `skipIds` and on a cycle.
  *
  * @param {Object[]} candidates
  * @param {(id: string) => ?Object} lookup

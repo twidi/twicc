@@ -81,8 +81,8 @@ function scopeProjectSet(state, scopeId) {
  *   - while the scope's cursor has more sessions to load, only those at or above its
  *     oldest mtime. A single project uses its own cursor; a workspace, a main
  *     repository with worktrees and all projects use the all-projects cursor;
- *   - in this order: the launched ephemeral root, the pinned roots, the roots with a
- *     process (most recently started first), then by mtime, most recent first.
+ *   - in this order: the pinned roots, the roots with a process (most recently
+ *     started first), then by mtime, most recent first.
  * The fixture gives every root a distinct mtime and every process a distinct start.
  */
 function expectedIds(state, scopeId) {
@@ -94,7 +94,7 @@ function expectedIds(state, scopeId) {
         && (!cursor?.hasMoreSessions || s.mtime >= cursor.oldestSessionMtime))
     const key = (s) => {
         const process = state.processStates[s.id]
-        return [s.ephemeral && !s.draft ? 0 : 1, s.pinned ? 0 : 1, process ? 0 : 1, -(process?.started_at ?? 0), -s.mtime]
+        return [s.pinned ? 0 : 1, process ? 0 : 1, -(process?.started_at ?? 0), -s.mtime]
     }
     const compare = (a, b) => {
         const [ka, kb] = [key(a), key(b)]

@@ -603,9 +603,9 @@ test('the natural order never holds a list member twice, even if the extension h
 // ---------------------------------------------------------------------------
 // What each update shows, and live equals reload (7.1 #9)
 
-/** The first natural session without a process, a pin or an ephemeral run: the top of the date-sorted part. */
+/** The first natural session without a process or a pin: the top of the date-sorted part. */
 const firstQuiet = (view, state) => view.blocks.value.natural
-    .find(s => !s.pinned && !s.ephemeral && state.processStates[s.id] == null)?.id
+    .find(s => !s.pinned && state.processStates[s.id] == null)?.id
 
 /**
  * What each step of the update sequence shows in the flat views p0, ws:w and all
@@ -637,8 +637,8 @@ const STEP_EFFECTS = {
     },
     'pin change': (v) => {
         for (const scope of ['p0', 'w']) assert.deepEqual(v[scope].pinned, [ID.pinned1, ID.pinned2, ID.p3Recent], scope)
-        // All projects: no cross-filter block; the pinned roots lead the natural block, after the ephemeral one.
-        assert.deepEqual(v.all.natural.slice(0, 4), [ID.ephemeral, ID.pinned1, ID.pinned2, ID.p3Recent])
+        // All projects: no cross-filter block; the pinned roots lead the natural block.
+        assert.deepEqual(v.all.natural.slice(0, 3), [ID.pinned1, ID.pinned2, ID.p3Recent])
     },
     'archive': (v) => {
         for (const scope of ['p0', 'w', 'all']) assert.ok(!v[scope].natural.includes(ID.p0Second), scope)
@@ -901,27 +901,23 @@ test('a selected subagent is never extra', () => {
     }
 })
 
-test('drafts and ephemeral roots keep their place and stay out of Active elsewhere', () => {
+test('drafts keep their place and stay out of Active elsewhere', () => {
     const prepare = (state) => {
-        // Own setup: unread content on the draft and the ephemeral root (both p3), and a process on the ephemeral root.
+        // Own setup: unread content on the draft (p3).
         state.sessions[ID.draft].last_new_content_at = iso(topMtime(state))
-        state.sessions[ID.ephemeral].last_new_content_at = iso(topMtime(state))
-        state.processStates[ID.ephemeral] = { session_id: ID.ephemeral, project_id: 'p3', state: 'assistant_turn',
-            started_at: 500, pending_requests: [] }
     }
     for (const tree of [false, true]) {
         const context = setup({ prepare })
         const { state } = context
         assert.ok(hasUnreadContent(state.sessions[ID.draft]))
-        assert.ok(hasUnreadContent(state.sessions[ID.ephemeral]))
         const p3 = mountView(context, 'p3', { showAsTree: tree })
         const natural = ids(p3.blocks.value.natural)
-        // The launched ephemeral root leads; the draft keeps its mtime place (the second most recent root).
-        assert.deepEqual(natural.slice(0, 3), [ID.ephemeral, ID.draft, ID.p3Recent], p3.label)
+        // The draft keeps its mtime place (the most recent root).
+        assert.deepEqual(natural.slice(0, 2), [ID.draft, ID.p3Recent], p3.label)
         for (const scope of SCOPES) {
             const view = mountView(context, scope, { showAsTree: tree })
             const active = ids(view.blocks.value.crossFilterActive)
-            assert.ok(!active.includes(ID.draft) && !active.includes(ID.ephemeral), view.label)
+            assert.ok(!active.includes(ID.draft), view.label)
             // The rest of "Active elsewhere" is unchanged: the two unread roots of the fixture.
             assert.deepEqual(active, [ID.unread1, ID.unread2], view.label)
         }

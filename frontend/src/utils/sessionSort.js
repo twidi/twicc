@@ -1,5 +1,3 @@
-import { isLaunchedEphemeral } from './ephemeralSessions.js'
-
 /**
  * Sort sessions by display priority:
  * 1. Pinned sessions first (top-level split — any non-null pin mode counts).
@@ -12,10 +10,6 @@ import { isLaunchedEphemeral } from './ephemeralSessions.js'
  */
 export function sessionSortComparator(processStates) {
     return (a, b) => {
-        const aEphemeral = isLaunchedEphemeral(a)
-        const bEphemeral = isLaunchedEphemeral(b)
-        if (aEphemeral !== bEphemeral) return aEphemeral ? -1 : 1
-        if (aEphemeral) return (Date.parse(b.ephemeralStartedAt) || 0) - (Date.parse(a.ephemeralStartedAt) || 0)
         // 1. Pinned sessions first (regardless of mode).
         //    `pinned` is a string ('project'/'workspace'/'all') or null — any truthy
         //    value means pinned.

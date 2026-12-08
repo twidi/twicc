@@ -36,7 +36,7 @@ import { noteStageRun } from './stageRuns.js'
 export function processAncestry(sessionId, processState, lookup) {
     const chain = []
     const own = lookup(sessionId)
-    // A non-participant (ephemeral, draft) session has no tree parent.
+    // A non-participant (draft) session has no tree parent.
     if (own && !isParticipant(own)) return chain
     let currentId = own ? treeParentId(own) : processState?.spawn_ancestors?.[0] ?? null
     const visited = new Set([sessionId])

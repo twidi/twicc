@@ -34,15 +34,13 @@ export function getProcessStateNotificationEffects(msg, previousState, options) 
  * @param {Object} options
  * @param {string} options.providerLabel
  * @param {number} [options.backgroundShells] - `background_work_in_progress.shells`.
- * @param {boolean} [options.ephemeral] - Ephemeral sessions keep their own title.
  * @returns {{title: string, detail: string|null}}
  */
-export function getUserTurnNotificationText({ providerLabel, backgroundShells = 0, ephemeral = false }) {
+export function getUserTurnNotificationText({ providerLabel, backgroundShells = 0 }) {
     const shells = Number.isFinite(backgroundShells) && backgroundShells > 0 ? backgroundShells : 0
-    let title
-    if (ephemeral) title = i18n.global.t('session.notifications.ephemeral')
-    else if (shells) title = i18n.global.t('session.notifications.turnFinished', { provider: providerLabel })
-    else title = i18n.global.t('session.notifications.finished', { provider: providerLabel })
+    const title = shells
+        ? i18n.global.t('session.notifications.turnFinished', { provider: providerLabel })
+        : i18n.global.t('session.notifications.finished', { provider: providerLabel })
     const detail = shells ? i18n.global.t('session.notifications.shells', { count: shells }, shells) : null
     return { title, detail }
 }

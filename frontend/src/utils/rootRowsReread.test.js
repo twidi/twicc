@@ -35,7 +35,6 @@ test('selects the root rows whose last read started before the reconnect', () =>
         fresh: root('fresh'),
         child: { id: 'child', parent_session_id: 'old' },
         draft: root('draft', { draft: true }),
-        ephemeral: root('ephemeral', { ephemeral: true }),
     }
     noteRowRead('old', 10)
     noteRowRead('fresh', 10)

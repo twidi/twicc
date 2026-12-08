@@ -11,10 +11,10 @@ test('selects global real processes and ignores unrelated stored sessions', () =
     const processes = {
         idle, starting: { ...idle, state: 'starting' }, working: { ...idle, state: 'assistant_turn' },
         hidden: idle, synthetic: { ...idle, synthetic: true }, dead: { ...idle, state: 'dead' },
-        draft: idle, ephemeral: idle,
+        draft: idle,
     }
-    const sessions = { hidden: { hidden: true }, unrelated: { id: 'unrelated' }, draft: { id: 'draft', draft: true }, ephemeral: { id: 'ephemeral', ephemeral: true } }
-    assert.deepEqual(ids(selectRailActiveSessions(processes, sessions)), ['ephemeral', 'draft', 'idle', 'starting', 'working'])
+    const sessions = { hidden: { hidden: true }, unrelated: { id: 'unrelated' }, draft: { id: 'draft', draft: true } }
+    assert.deepEqual(ids(selectRailActiveSessions(processes, sessions)), ['draft', 'idle', 'starting', 'working'])
 })
 
 test('excludes only the visible cron-only idle indicator', () => {
@@ -49,24 +49,20 @@ test('represents fallback metadata and indicator priority without inventing unre
     assert.equal(active.indicatorKind, 'pending')
 })
 
-test('matches All Projects priority for ephemeral, pinned and newest-started sessions', () => {
+test('matches All Projects priority for pinned and newest-started sessions', () => {
     const sessions = {
         ordinary: { id: 'ordinary' },
         pinnedOld: { id: 'pinnedOld', pinned: 'project' },
-        ephemeralOld: { id: 'ephemeralOld', ephemeral: true, ephemeralStartedAt: '2026-10-04T10:00:00Z' },
         pinnedNew: { id: 'pinnedNew', pinned: 'all' },
-        ephemeralNew: { id: 'ephemeralNew', ephemeral: true, ephemeralStartedAt: '2026-10-05T10:00:00Z' },
         newest: { id: 'newest' },
     }
     const processes = {
         newest: { ...idle, started_at: 100 },
-        ephemeralNew: { ...idle, started_at: 1 },
         pinnedNew: { ...idle, started_at: 30 },
         ordinary: { ...idle, started_at: 40 },
-        ephemeralOld: { ...idle, started_at: 90 },
         pinnedOld: { ...idle, started_at: 10 },
     }
-    const expected = ['ephemeralNew', 'ephemeralOld', 'pinnedNew', 'pinnedOld', 'newest', 'ordinary']
+    const expected = ['pinnedNew', 'pinnedOld', 'newest', 'ordinary']
     assert.deepEqual(ids(selectRailActiveSessions(processes, sessions)), expected)
     processes.pinnedOld.state = 'assistant_turn'
     processes.newest.state = 'starting'

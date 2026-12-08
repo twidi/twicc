@@ -70,7 +70,7 @@ export function hasUnreadContent(session) {
 export function isSessionUnread(session, processState) {
     if (!session) return false
     if (session.hidden) return false
-    if (session.draft || session.ephemeral || session.archived || session.parent_session_id) return false
+    if (session.draft || session.archived || session.parent_session_id) return false
     if (processState && processState.state !== 'user_turn') return false
     // While the assistant works, timestamps cannot affect the unread result.
     // Do not subscribe shared indexes or rail selection to those updates.
@@ -85,7 +85,7 @@ export function isSessionUnread(session, processState) {
  * Actions menu, the command palette on the open session, and the multi-select
  * bar. They used to carry three copies of this rule and could drift.
  *
- * Dropped for drafts, ephemerals, archived sessions and sessions whose process
+ * Dropped for drafts, archived sessions and sessions whose process
  * is running outside `user_turn` — and for muted sessions, which never read as
  * unread, so both actions would be invisible no-ops.
  *
@@ -95,7 +95,7 @@ export function isSessionUnread(session, processState) {
  */
 export function canToggleSessionReadState(session, processState) {
     if (!session) return false
-    if (session.draft || session.ephemeral || session.archived) return false
+    if (session.draft || session.archived) return false
     if (session.mute_on_user_turn) return false
     if (processState && processState.state !== 'user_turn') return false
     return true

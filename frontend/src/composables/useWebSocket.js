@@ -856,17 +856,12 @@ function notifyProcessStateChange(msg, previousState, route) {
     const sessionId = msg.session_id
     const settings = useSettingsStore()
     const providerLabel = getProviderLabel(msg.provider)
-    const ephemeral = msg.extra?.ephemeral === true
-    const localSession = ephemeral ? useDataStore().getSession(sessionId) : null
     // A background shell left running turns "finished working"
     // into "finished its turn", plus a detail line counting what still runs.
     const { title: finishedTitle, detail: finishedDetail } = getUserTurnNotificationText({
         providerLabel,
         backgroundShells: msg.background_work_in_progress?.shells,
-        ephemeral,
     })
-    if (ephemeral && !localSession) return
-    if (localSession) msg = { ...msg, session_title: localSession.title || i18n.global.t('session.notifications.ephemeralSession') }
     const isViewingSession = route?.params?.sessionId === sessionId
     const effects = getProcessStateNotificationEffects(msg, previousState, {
         isViewingSession,
@@ -880,7 +875,7 @@ function notifyProcessStateChange(msg, previousState, route) {
     // This prevents stale state if the user locks their phone or switches
     // apps before the trailing throttle call fires. requirePresence: a
     // desktop left open+focused but unattended must not auto-mark read here.
-    if (effects.markViewed && !ephemeral) {
+    if (effects.markViewed) {
         forceNotifySessionViewed(sessionId, 'process-user-turn', { requirePresence: true })
     }
     // In-app toast when the user is on TwiCC but not viewing this session
@@ -888,8 +883,8 @@ function notifyProcessStateChange(msg, previousState, route) {
         __hmrState.activeUserTurnToasts.add(sessionId)
         toast.session(sessionId, {
             type: 'info',
-            title: localUiMessage(ephemeral ? 'session.notifications.ephemeral'
-                : msg.background_work_in_progress?.shells > 0 ? 'session.notifications.turnFinished' : 'session.notifications.finished', { provider: providerLabel }),
+            title: localUiMessage(msg.background_work_in_progress?.shells > 0
+                ? 'session.notifications.turnFinished' : 'session.notifications.finished', { provider: providerLabel }),
             detail: finishedDetail,
             ...(finishedDetail ? { detailMessage: localUiMessage('session.notifications.shells',
                 { count: msg.background_work_in_progress.shells }, msg.background_work_in_progress.shells) } : {}),
@@ -897,7 +892,7 @@ function notifyProcessStateChange(msg, previousState, route) {
             dismissOnVisit: true,
             dismissOnRead: true,
             userTurnToast: true,
-            showActions: !ephemeral,
+            showActions: true,
         })
     }
     // Sound notification
@@ -940,7 +935,7 @@ function notifyProcessStateChange(msg, previousState, route) {
     }
 
     // --- Process death notifications (toast only, unchanged) ---
-    if (msg.state === 'dead' && !ephemeral) {
+    if (msg.state === 'dead') {
         // Only notify for errors and timeouts, not for normal lifecycle.
         // An error during an auto-resume series past its first failure (or of
         // the resumed turn itself) stays silent: same rule as the backend

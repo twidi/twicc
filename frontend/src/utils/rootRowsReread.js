@@ -68,7 +68,7 @@ export function rowReadPredatesRemoval(sessionId, requestStartedAt) {
 
 /** Reuse only a visible root read during this pass and after its last removal. */
 export function hasFreshRootProject(row, since) {
-    if (!row?.project_id || row.type !== 'session' || row.hidden || row.draft || row.ephemeral) return false
+    if (!row?.project_id || row.type !== 'session' || row.hidden || row.draft) return false
     const started = readStartedAt.get(row.id)
     return started >= since && !rowReadPredatesRemoval(row.id, started)
 }
@@ -92,8 +92,8 @@ function pruneRowNotes(sessions) {
 /**
  * The ids of the root rows of `sessions` whose last merged REST read started
  * before `since` (or that were never read through REST). Subagent rows have
- * their own repair (`markSubagentRowsAfterReconnect`); draft and ephemeral
- * rows have no server row.
+ * their own repair (`markSubagentRowsAfterReconnect`); draft rows have no
+ * server row.
  * @param {Object<string, Object>} sessions - The store's `sessions`.
  * @param {number} since - `performance.now()` of the reconnect.
  * @returns {string[]}
@@ -101,7 +101,7 @@ function pruneRowNotes(sessions) {
 export function rootRowsReadBefore(sessions, since) {
     const ids = []
     for (const session of Object.values(sessions)) {
-        if (!session || session.parent_session_id || session.draft || session.ephemeral) continue
+        if (!session || session.parent_session_id || session.draft) continue
         if ((readStartedAt.get(session.id) ?? -Infinity) < since) ids.push(session.id)
     }
     return ids

@@ -68,7 +68,7 @@ const count = computed(() => selectedSessions.value.length)
 // ═══════════════════════════════════════════════════════════════════════════
 
 /** Drafts can't be pinned. */
-const pinnableSessions = computed(() => selectedSessions.value.filter(s => !s.draft && !s.ephemeral))
+const pinnableSessions = computed(() => selectedSessions.value.filter(s => !s.draft))
 
 /** Sessions whose pin mode differs from the target mode. */
 function pinTargets(mode) {
@@ -95,16 +95,16 @@ const markUnreadCandidates = computed(() =>
     })
 )
 
-/** Drafts and ephemeral sessions can't be muted (same rule as the per-item menu). */
+/** Drafts can't be muted (same rule as the per-item menu). */
 const muteTargets = computed(() =>
-    selectedSessions.value.filter(s => !s.draft && !s.ephemeral && !s.mute_on_user_turn)
+    selectedSessions.value.filter(s => !s.draft && !s.mute_on_user_turn)
 )
 const unmuteTargets = computed(() =>
-    selectedSessions.value.filter(s => !s.draft && !s.ephemeral && s.mute_on_user_turn)
+    selectedSessions.value.filter(s => !s.draft && s.mute_on_user_turn)
 )
 
 const archiveTargets = computed(() =>
-    selectedSessions.value.filter(s => !s.archived && !s.draft && !s.ephemeral)
+    selectedSessions.value.filter(s => !s.archived && !s.draft)
 )
 const unarchiveTargets = computed(() =>
     selectedSessions.value.filter(s => s.archived)
@@ -113,7 +113,7 @@ const stopTargets = computed(() =>
     selectedSessions.value.filter(s => isStoppable(store.getProcessState(s.id)))
 )
 const draftTargets = computed(() =>
-    selectedSessions.value.filter(s => s.draft || s.ephemeral)
+    selectedSessions.value.filter(s => s.draft)
 )
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -168,19 +168,13 @@ function runConfirmed() {
     if (mode === 'archive') {
         for (const id of sessionIds) stopSessionProcessUnconfirmed(id, { archive: true })
     } else if (mode === 'stop') {
-        for (const id of sessionIds) {
-            if (store.getSession(id)?.ephemeral) store.stopEphemeralSession(id)
-            else stopSessionProcessUnconfirmed(id)
-        }
+        for (const id of sessionIds) stopSessionProcessUnconfirmed(id)
     } else if (mode === 'delete-drafts') {
         if (sessionIds.includes(props.activeSessionId)) {
             const active = store.getSession(props.activeSessionId)
             if (active) emit('deselect-session', active)
         }
-        for (const id of sessionIds) {
-            if (store.getSession(id)?.ephemeral && !store.getSession(id)?.draft) store.discardEphemeralSession(id)
-            else store.deleteDraftSession(id, { releaseAttachments: true })
-        }
+        for (const id of sessionIds) store.deleteDraftSession(id, { releaseAttachments: true })
     }
 }
 

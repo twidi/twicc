@@ -92,7 +92,7 @@ test('an unknown ancestor defers validation to the server', () => {
 test('only visible regular sessions can be sources and targets', () => {
     const source = { id: 'source' }
     const target = { id: 'target' }
-    for (const flags of [{ draft: true }, { ephemeral: true }, { hidden: true }, { parent_session_id: 'root' }]) {
+    for (const flags of [{ draft: true }, { hidden: true }, { parent_session_id: 'root' }]) {
         assert.equal(placementUtils.sidebarDropEligibility({ ...source, ...flags }, target, () => undefined), 'invalid')
         assert.equal(placementUtils.sidebarDropEligibility(source, { ...target, ...flags }, () => undefined), 'invalid')
     }

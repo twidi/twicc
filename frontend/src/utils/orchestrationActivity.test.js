@@ -48,10 +48,9 @@ test('hidden sessions are left out, their visible descendants are not', () => {
     assert.deepEqual(ids(tree(), sessions, 'root'), ['cousin', 'sibling', 'worker-a'])
 })
 
-test('synthetic subagent states and ephemeral runs are left out', () => {
+test('synthetic subagent states are left out', () => {
     const states = tree()
     states.agent = { state: 'assistant_turn', synthetic: true, spawn_ancestors: ['root'] }
-    states.eph = { state: 'assistant_turn', extra: { ephemeral: true }, spawn_ancestors: ['root'] }
     assert.deepEqual(ids(states, {}, 'root'), ['cousin', 'manager', 'sibling', 'worker-a'])
 })
 

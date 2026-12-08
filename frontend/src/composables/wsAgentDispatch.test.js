@@ -56,7 +56,7 @@ test('tool_state no longer changes an agent state: only setToolState is called',
 })
 
 test('a reported start failure raises neither a toast nor agent_died', () => {
-    const code = block("if (msg.state === 'dead' && !ephemeral)", 'export function showUpdateToast')
+    const code = block("if (msg.state === 'dead') {", 'export function showUpdateToast')
     assert.match(code, /kill_reason === 'error'/)
     assert.match(code, /\['error', 'startup-failed', 'timeout_starting'\]/)
     assert.doesNotMatch(code, /agent-start-failed/)

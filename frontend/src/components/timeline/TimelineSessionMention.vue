@@ -50,7 +50,7 @@ const hasUnread = computed(() => sessionId.value !== null
     && route.params.sessionId !== sessionId.value
     && isSessionUnread(props.sessionState, processState.value))
 const pendingRequest = computed(() => sessionId.value !== null && store.getPendingRequests(sessionId.value).length > 0)
-const liveProcess = computed(() => !!processState.value && processState.value.state !== 'dead' && !props.sessionState.ephemeral)
+const liveProcess = computed(() => !!processState.value && processState.value.state !== 'dead')
 const showProcess = computed(() => liveProcess.value && (hasUnread.value || !pendingRequest.value))
 const showPending = computed(() => liveProcess.value && !hasUnread.value && pendingRequest.value)
 const showUnreadOnly = computed(() => !processState.value && hasUnread.value)

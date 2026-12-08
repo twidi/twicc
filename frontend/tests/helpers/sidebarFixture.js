@@ -8,20 +8,20 @@
 // Pinia does.
 //
 // Fixture layout (rank 0 = most recent root, every root a distinct mtime):
-//   - top block, above every cutoff: the launched ephemeral root and the draft
-//     (project p3), three p0 sessions with a process (assistant_turn,
-//     user_turn with a background shell, user_turn with an active cron), two
-//     unread roots without a process (p4, p5), two `pinned: 'all'` roots (p6,
-//     p7), the p0 `child` of the tree ancestor, and the read roots p0-recent,
-//     p0-second, p1-recent and p3-recent (step targets);
+//   - top block, above every cutoff: the draft (project p3), three p0
+//     sessions with a process (assistant_turn, user_turn with a background
+//     shell, user_turn with an active cron), two unread roots without a
+//     process (p4, p5), two `pinned: 'all'` roots (p6, p7), the p0 `child` of
+//     the tree ancestor, and the read roots p0-recent, p0-second, p1-recent and
+//     p3-recent (step targets);
 //   - regular read roots `r<n>` above the `__all__` cutoff, projects in rotation;
 //   - cut-p2 (p2, between the p2 and the `__all__` cutoffs), cut-p0 (p0,
 //     between the p0 and the `__all__` cutoffs);
 //   - regular read roots below every cutoff;
 //   - old-p2-wt1 (p2-wt1) and the p0 tree `ancestor`, below every cutoff.
 // Every root except the unread, pinned and process ones above is read, has no
-// process and is not pinned. Each root except the draft and the ephemeral one
-// has `subagentsPerRoot` subagents (`<root>-sa<k>`), inserted right after it.
+// process and is not pinned. Each root except the draft has `subagentsPerRoot`
+// subagents (`<root>-sa<k>`), inserted right after it.
 
 import { computed, reactive, toRaw } from 'vue'
 import { ALL_PROJECTS_ID } from '../../src/constants.js'
@@ -39,7 +39,6 @@ const RANK_STEP = 10      // mtime gap between two consecutive roots
 
 /** Ids of the roots the fixture places on purpose. */
 export const FIXTURE_IDS = Object.freeze({
-    ephemeral: 'ephemeral',
     draft: 'draft',
     processAssistant: 'proc-assistant',
     processShell: 'proc-shell',
@@ -61,7 +60,6 @@ export const FIXTURE_IDS = Object.freeze({
 
 const ID = FIXTURE_IDS
 const TOP_ROOTS = [
-    { id: ID.ephemeral, project_id: 'p3', kind: 'ephemeral' },
     { id: ID.draft, project_id: 'p3', kind: 'draft' },
     { id: ID.processAssistant, project_id: 'p0', process: { state: 'assistant_turn', started_at: 300 } },
     { id: ID.processShell, project_id: 'p0',
@@ -132,8 +130,6 @@ function rootRecord({ id, project_id, kind, unread = false, pinned = null, spawn
     }
     if (kind === 'draft') Object.assign(record, { title: null, last_line: 0, last_new_content_at: null,
         last_viewed_at: null, draft: true })
-    if (kind === 'ephemeral') Object.assign(record, { last_new_content_at: null, last_viewed_at: null,
-        draft: false, ephemeral: true, ephemeralPhase: 'running', ephemeralStartedAt: iso(mtime) })
     return record
 }
 
@@ -158,7 +154,7 @@ function projectRecord(id, mtime, worktreeOf = null) {
  * Build the deterministic store state of the sidebar tests.
  *
  * @param {Object} options
- * @param {number} options.roots - total number of root sessions (at least 18)
+ * @param {number} options.roots - total number of root sessions (at least 17)
  * @param {number} [options.subagentsPerRoot=2]
  * @param {number} [options.projects=10] - plain projects `p0`…`p<n-1>` (at least 8), plus the worktrees `p2-wt1`, `p2-wt2`
  * @param {?number} [options.cutoffRoots=null] - number of roots above the `__all__` cutoff; null: every

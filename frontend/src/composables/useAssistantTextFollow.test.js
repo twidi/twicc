@@ -424,24 +424,6 @@ test('retiring a pinned stream preserves the cap and lets the next stream reuse 
     assert.equal(v.state.scrollTop, 1350)
 })
 
-test('a one-shot chat follows its result after its permanent prompt, including on return', async t => {
-    const ephemeral = ref(false)
-    const v = fixture(t, { ephemeral })
-    const prompt = SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum
-    v.anchor.value = { seq: 2, requestId: 'one-shot', rowLineNum: prompt }
-    ephemeral.value = true
-    v.rows.value = [{ ...user, lineNum: prompt }]
-    v.scroller.positions[0].key = prompt
-    await flush()
-    v.active.value = false
-    await flush()
-    await v.remount()
-    v.rows.value = [...v.rows.value, { ...text(4), syntheticKind: SYNTHETIC_ITEM.EPHEMERAL_RESULT.kind }]
-    v.active.value = true
-    await flush()
-    assert.deepEqual(v.writes, [1100])
-})
-
 test('a send in B leaves the pending reading delay in A intact', async t => {
     const v = fixture(t)
     await v.wheel(650)

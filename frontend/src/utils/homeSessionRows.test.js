@@ -29,8 +29,6 @@ test('attention: a live process waiting for a response', () => {
     const session = { id: 's', project_id: 'p', mtime: 1 }
     const waiting = { state: 'user_turn', pending_requests: [{ id: 'r' }] }
     assert.equal(needsAttention(session, waiting), true)
-    // An ephemeral session blocks too.
-    assert.equal(needsAttention({ ...session, ephemeral: true }, waiting), true)
     // No request, a dead or a synthetic process: nothing waits.
     assert.equal(needsAttention(session, { state: 'assistant_turn', pending_requests: [] }), false)
     assert.equal(needsAttention(session, { ...waiting, state: 'dead' }), false)

@@ -3023,36 +3023,6 @@
         "parameters": [],
         "numberFormats": {}
       },
-      "session.notifications.ephemeral": {
-        "forms": [
-          {
-            "tokens": [
-              {
-                "type": "text",
-                "value": "Ephemeral session finished"
-              }
-            ],
-            "parameters": []
-          }
-        ],
-        "parameters": [],
-        "numberFormats": {}
-      },
-      "session.notifications.ephemeralSession": {
-        "forms": [
-          {
-            "tokens": [
-              {
-                "type": "text",
-                "value": "Ephemeral session"
-              }
-            ],
-            "parameters": []
-          }
-        ],
-        "parameters": [],
-        "numberFormats": {}
-      },
       "session.notifications.errors.update": {
         "forms": [
           {
@@ -8104,36 +8074,6 @@
               {
                 "type": "text",
                 "value": "Benachrichtigungen an"
-              }
-            ],
-            "parameters": []
-          }
-        ],
-        "parameters": [],
-        "numberFormats": {}
-      },
-      "session.notifications.ephemeral": {
-        "forms": [
-          {
-            "tokens": [
-              {
-                "type": "text",
-                "value": "Flüchtige Sitzung beendet"
-              }
-            ],
-            "parameters": []
-          }
-        ],
-        "parameters": [],
-        "numberFormats": {}
-      },
-      "session.notifications.ephemeralSession": {
-        "forms": [
-          {
-            "tokens": [
-              {
-                "type": "text",
-                "value": "Flüchtige Sitzung"
               }
             ],
             "parameters": []
@@ -13257,36 +13197,6 @@
         "parameters": [],
         "numberFormats": {}
       },
-      "session.notifications.ephemeral": {
-        "forms": [
-          {
-            "tokens": [
-              {
-                "type": "text",
-                "value": "Sesión efímera terminada"
-              }
-            ],
-            "parameters": []
-          }
-        ],
-        "parameters": [],
-        "numberFormats": {}
-      },
-      "session.notifications.ephemeralSession": {
-        "forms": [
-          {
-            "tokens": [
-              {
-                "type": "text",
-                "value": "Sesión efímera"
-              }
-            ],
-            "parameters": []
-          }
-        ],
-        "parameters": [],
-        "numberFormats": {}
-      },
       "session.notifications.errors.update": {
         "forms": [
           {
@@ -18354,36 +18264,6 @@
               {
                 "type": "text",
                 "value": "Notifications activées"
-              }
-            ],
-            "parameters": []
-          }
-        ],
-        "parameters": [],
-        "numberFormats": {}
-      },
-      "session.notifications.ephemeral": {
-        "forms": [
-          {
-            "tokens": [
-              {
-                "type": "text",
-                "value": "Session éphémère terminée"
-              }
-            ],
-            "parameters": []
-          }
-        ],
-        "parameters": [],
-        "numberFormats": {}
-      },
-      "session.notifications.ephemeralSession": {
-        "forms": [
-          {
-            "tokens": [
-              {
-                "type": "text",
-                "value": "Session éphémère"
               }
             ],
             "parameters": []
@@ -23467,36 +23347,6 @@
               {
                 "type": "text",
                 "value": "Notificações ativadas"
-              }
-            ],
-            "parameters": []
-          }
-        ],
-        "parameters": [],
-        "numberFormats": {}
-      },
-      "session.notifications.ephemeral": {
-        "forms": [
-          {
-            "tokens": [
-              {
-                "type": "text",
-                "value": "Sessão efêmera concluída"
-              }
-            ],
-            "parameters": []
-          }
-        ],
-        "parameters": [],
-        "numberFormats": {}
-      },
-      "session.notifications.ephemeralSession": {
-        "forms": [
-          {
-            "tokens": [
-              {
-                "type": "text",
-                "value": "Sessão efêmera"
               }
             ],
             "parameters": []

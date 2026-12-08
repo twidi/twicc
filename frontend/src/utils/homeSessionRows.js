@@ -30,8 +30,7 @@ export function recentSessions(sessions, limit = RECENT_SESSIONS_LIMIT) {
 
 /**
  * Whether a session waits for the user: a live process with a pending request
- * (an approval, a question; ephemeral sessions included), or new content to
- * read (`isSessionUnread`).
+ * (an approval, a question), or new content to read (`isSessionUnread`).
  *
  * @param {object} session
  * @param {?object} processState - the session's live process state.

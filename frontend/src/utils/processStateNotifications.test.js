@@ -122,10 +122,3 @@ test('user-turn notification text: a running shell means the turn, not the work,
     )
 })
 
-
-test('user-turn notification text: ephemeral sessions keep their title', () => {
-    assert.deepEqual(
-        getUserTurnNotificationText({ providerLabel: 'Claude', backgroundShells: 1, ephemeral: true }),
-        { title: 'Ephemeral session finished', detail: '1 background shell still running' },
-    )
-})

@@ -56,7 +56,6 @@ test('isSessionUnread keeps its pre-existing exclusions', () => {
     assert.equal(isSessionUnread(makeSession({ hidden: true }), null), false)
     assert.equal(isSessionUnread(makeSession({ archived: true }), null), false)
     assert.equal(isSessionUnread(makeSession({ draft: true }), null), false)
-    assert.equal(isSessionUnread(makeSession({ ephemeral: true }), null), false)
     assert.equal(isSessionUnread(makeSession({ parent_session_id: 'p' }), null), false)
     assert.equal(isSessionUnread(makeSession(), { state: 'assistant_turn' }), false)
     assert.equal(isSessionUnread(makeSession(), { state: 'user_turn' }), true)
@@ -73,7 +72,6 @@ test('canToggleSessionReadState is false for a muted session', () => {
 
 test('canToggleSessionReadState keeps its pre-existing exclusions', () => {
     assert.equal(canToggleSessionReadState(makeSession({ draft: true }), null), false)
-    assert.equal(canToggleSessionReadState(makeSession({ ephemeral: true }), null), false)
     assert.equal(canToggleSessionReadState(makeSession({ archived: true }), null), false)
     assert.equal(canToggleSessionReadState(makeSession(), { state: 'assistant_turn' }), false)
     assert.equal(canToggleSessionReadState(null, null), false)

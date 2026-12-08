@@ -228,7 +228,7 @@ test('removing a session drops it from the counts at once', () => {
 
 /**
  * The favicon count after each step of the update sequence. A root counts when it has
- * unread content and is not hidden, archived, a draft or ephemeral, and has no process
+ * unread content and is not hidden, archived or a draft, and has no process
  * outside `user_turn`. The fixture starts with two (unread-1, unread-2). During startup
  * the index counts nothing.
  */

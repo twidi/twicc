@@ -23,7 +23,7 @@ test('compact ProcessIndicator carries the unread state and shows for unread or 
     const block = indicatorBlock('compact-process-indicator')
     assert.ok(block, 'compact indicator found')
     assert.match(block, /:unread="hasUnread"/)
-    assert.match(block, /v-if="compactView && !cumulativeMode && processState && !session\.ephemeral && \(hasUnread \|\| !pendingRequest\)"/)
+    assert.match(block, /v-if="compactView && !cumulativeMode && processState && \(hasUnread \|\| !pendingRequest\)"/)
     assert.match(block, /var\(--wa-font-size-xs\)/)
     assert.ok(tooltipLine('compact-process-indicator').includes("{{ hasUnread ? $t('session.list.unreadProcess', { status: processTooltip }) : processTooltip }}"))
 })

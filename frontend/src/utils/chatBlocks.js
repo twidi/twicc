@@ -65,7 +65,7 @@ export function isTextNavigationToolRow(item) {
 function isAssistantTextRow(item, kind = item.kind) {
     if (kind !== 'assistant_message') return false
     const synthetic = item.syntheticKind
-    if (!synthetic || synthetic === SYNTHETIC_ITEM.EPHEMERAL_RESULT.kind) return true
+    if (!synthetic) return true
     return synthetic === SYNTHETIC_ITEM.STREAMING_BLOCK.kind
         && (item.streamBlockType ?? getParsedContent(item)?.message?.content?.[0]?.type) === 'text'
 }

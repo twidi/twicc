@@ -525,11 +525,9 @@ test('ownership matrix: every cleanup caller uses its required operation', () =>
 
     const listItem = read('../components/session/list/SessionListItem.vue')
     assert.match(listItem, /store\.deleteDraftSession\(session\.id, \{ releaseAttachments: true \}\)/)
-    assert.match(listItem, /store\.discardEphemeralSession\(session\.id\)/)
 
     const selectionBar = read('../components/session/list/SessionSelectionBar.vue')
     assert.match(selectionBar, /store\.deleteDraftSession\(id, \{ releaseAttachments: true \}\)/)
-    assert.match(selectionBar, /store\.discardEphemeralSession\(id\)/)
 
     const input = read('../components/message/MessageInput.vue')
     assert.match(between(input, 'function handleCancel(', '\n}\n'), /deleteDraftSession\(props\.sessionId, \{ releaseAttachments: true \}\)/)

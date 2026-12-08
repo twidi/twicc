@@ -386,7 +386,6 @@ function timestampToDate(timestamp) {
  * @returns {boolean}
  */
 const canStop = computed(() => {
-    if (props.session.ephemeral && !props.session.draft) return props.session.ephemeralPhase === 'running'
     const state = processState.value?.state
     return state && state !== PROCESS_STATE.DEAD
 })
@@ -402,7 +401,7 @@ const stoppingProcess = computed(() => store.isSessionStopping(props.session.id)
 const canInterrupt = computed(() => {
     const s = props.session
     const ps = processState.value
-    if (s.ephemeral || !ps || ps.synthetic || ps.state !== PROCESS_STATE.ASSISTANT_TURN) return false
+    if (!ps || ps.synthetic || ps.state !== PROCESS_STATE.ASSISTANT_TURN) return false
     return !!getProviderHelpers(s.provider)?.canInterruptTurn()
 })
 
@@ -431,7 +430,7 @@ const MOUSE_DRAG_DISTANCE = 5
 const TOUCH_DRAG_DISTANCE = 9
 
 const sessionLinkTarget = useSessionLinkTarget()
-const isLinkable = computed(() => !props.session.draft && !props.session.ephemeral)
+const isLinkable = computed(() => !props.session.draft)
 const isGroupingSession = computed(() => isSidebarGroupingSession(props.session))
 // Cross-filter rows can accept a drop even when they have no tree row metadata.
 const sidebarDropId = computed(() =>
@@ -740,8 +739,8 @@ function handleMenuSelect(event) {
     if (action === 'edit-project') {
         // Opens the globally-mounted ProjectEditDialog (App.vue) for the
         // session's own project — same event as the command palette's "Edit
-        // Current Project". Handled before the ephemeral branch: the entry is
-        // offered for every session, ephemeral ones included.
+        // Current Project". The entry is offered for every session, drafts
+        // included.
         window.dispatchEvent(new CustomEvent('twicc:open-edit-project-dialog', {
             detail: { projectId: session.project_id },
         }))
@@ -758,11 +757,6 @@ function handleMenuSelect(event) {
         if (showMoveEntry.value && !session.hybrid) {
             window.dispatchEvent(new CustomEvent('twicc:open-session-move-dialog', { detail: { sessionId: session.id } }))
         }
-        return
-    }
-    if (session.ephemeral && !session.draft) {
-        if (action === 'stop') store.stopEphemeralSession(session.id)
-        if (action === 'delete-draft') store.discardEphemeralSession(session.id)
         return
     }
     if (action === 'rename') {
@@ -905,7 +899,6 @@ function handleMenuSelect(event) {
                 <wa-icon v-if="session.pinned" name="thumbtack" class="pinned-icon"></wa-icon>
                 <wa-icon v-if="session.archived" :id="rowId('session-archived')" name="box-archive" :label="$t('common.status.archived')" class="session-state-icon session-state-icon--archived"></wa-icon>
                 <AppTooltip deferred :hoist="!!idPrefix" v-if="session.archived" :for="rowId('session-archived')">{{ $t('common.status.archived') }}</AppTooltip>
-                <wa-icon v-if="session.ephemeral && !session.archived" name="ghost" :label="$t('session.status.ephemeral')" class="session-state-icon session-state-icon--ephemeral" :class="session.ephemeralPhase"></wa-icon>
                 <wa-icon v-if="session.draft && !processState && !session.archived" :id="rowId('session-draft')" name="pencil" :label="$t('session.status.draft')" class="session-state-icon session-state-icon--draft"></wa-icon>
                 <AppTooltip deferred :hoist="!!idPrefix" v-if="!session.archived && session.draft && !processState" :for="rowId('session-draft')">{{ $t('session.status.draft') }}</AppTooltip>
                 <wa-icon v-if="session.stale" :id="rowId('session-stale')" name="circle-xmark" :label="$t('session.status.filesDeletedLabel')" class="session-state-icon session-state-icon--stale"></wa-icon>
@@ -948,7 +941,7 @@ function handleMenuSelect(event) {
                 <AppTooltip deferred :hoist="!!idPrefix" v-if="compactView && !cumulativeMode && !hasUnread && pendingRequest" :for="rowId('compact-pending-request')">{{ $t('session.status.awaitingResponse') }}</AppTooltip>
                 <!-- Compact mode: process indicator (shows the unread eye itself; hidden when the pending request hand is shown) -->
                 <ProcessIndicator
-                    v-if="compactView && !cumulativeMode && processState && !session.ephemeral && (hasUnread || !pendingRequest)"
+                    v-if="compactView && !cumulativeMode && processState && (hasUnread || !pendingRequest)"
                     :id="rowId('compact-process-indicator')"
                     :state="processState.state"
                     :has-active-crons="hasActiveCrons"
@@ -959,7 +952,7 @@ function handleMenuSelect(event) {
                     :style="hasUnread ? { fontSize: 'var(--wa-font-size-xs)' } : undefined"
                     class="compact-process-indicator"
                 />
-                <AppTooltip deferred :hoist="!!idPrefix" v-if="compactView && !cumulativeMode && processState && !session.ephemeral && (hasUnread || !pendingRequest)" :for="rowId('compact-process-indicator')">{{ hasUnread ? $t('session.list.unreadProcess', { status: processTooltip }) : processTooltip }}</AppTooltip>
+                <AppTooltip deferred :hoist="!!idPrefix" v-if="compactView && !cumulativeMode && processState && (hasUnread || !pendingRequest)" :for="rowId('compact-process-indicator')">{{ hasUnread ? $t('session.list.unreadProcess', { status: processTooltip }) : processTooltip }}</AppTooltip>
                 <!-- Collapsed tree row, compact: the cumulative indicator replaces the three above -->
                 <ProcessActivityIndicator
                     v-if="compactView && cumulativeMode"
@@ -989,24 +982,24 @@ function handleMenuSelect(event) {
             <!-- Process info row (hidden in compact mode): the own process (memory, duration, indicator) and/or
                  the cumulative indicator of a collapsed tree parent, which takes the place of the own indicators -->
             <div
-                v-if="!compactView && ((processState && !session.ephemeral) || cumulativeMode)"
+                v-if="!compactView && (processState || cumulativeMode)"
                 class="process-info"
-                :style="processState && !session.ephemeral ? { color: getProcessColor(processState.state) } : undefined"
+                :style="processState ? { color: getProcessColor(processState.state) } : undefined"
             >
                 <span :id="rowId('process-memory')" class="process-memory">
-                    <template v-if="processState && !session.ephemeral && processState.memory">
+                    <template v-if="processState && processState.memory">
                         {{ formatMemory(processState.memory) }}
                     </template>
                 </span>
-                <AppTooltip deferred :hoist="!!idPrefix" v-if="processState && !session.ephemeral" :for="rowId('process-memory')">{{ $t('session.process.memoryUsageTooltip', { provider: providerLabel }) }}</AppTooltip>
+                <AppTooltip deferred :hoist="!!idPrefix" v-if="processState" :for="rowId('process-memory')">{{ $t('session.process.memoryUsageTooltip', { provider: providerLabel }) }}</AppTooltip>
 
                 <span :id="rowId('process-duration')" class="process-duration">
                     <ProcessDuration
-                        v-if="processState && !session.ephemeral && processState.state === PROCESS_STATE.ASSISTANT_TURN && processState.state_changed_at"
+                        v-if="processState && processState.state === PROCESS_STATE.ASSISTANT_TURN && processState.state_changed_at"
                         :state-changed-at="processState.state_changed_at"
                     />
                 </span>
-                <AppTooltip deferred :hoist="!!idPrefix" v-if="processState && !session.ephemeral" :for="rowId('process-duration')">{{ $t('session.process.turnDurationTooltip') }}</AppTooltip>
+                <AppTooltip deferred :hoist="!!idPrefix" v-if="processState" :for="rowId('process-duration')">{{ $t('session.process.turnDurationTooltip') }}</AppTooltip>
 
                 <span class="process-indicator-cell">
                     <ProcessActivityIndicator
@@ -1037,7 +1030,7 @@ function handleMenuSelect(event) {
                 </span>
             </div>
             <!-- Meta row (not shown for draft sessions, hidden in compact mode) -->
-            <div v-if="!compactView && !session.draft && !session.ephemeral" class="session-meta" :class="{ 'session-meta--no-cost': !showCosts }">
+            <div v-if="!compactView && !session.draft" class="session-meta" :class="{ 'session-meta--no-cost': !showCosts }">
                 <span :id="rowId('session-messages')" class="session-messages"><wa-icon auto-width name="comment" variant="regular"></wa-icon>{{ session.user_message_count == null ? '??' : n(session.user_message_count) }}</span>
                 <AppTooltip deferred :hoist="!!idPrefix" :for="rowId('session-messages')">{{ $t('session.stats.messages.tooltip') }}</AppTooltip>
 
@@ -1067,11 +1060,11 @@ function handleMenuSelect(event) {
             @select="handleMenuSelect"
         >
             <!-- Standard actions -->
-            <wa-dropdown-item v-if="!session.ephemeral || session.draft" value="rename">
+            <wa-dropdown-item value="rename">
                 <wa-icon slot="icon" name="pencil"></wa-icon>
                 {{ $t('common.actions.rename') }}
             </wa-dropdown-item>
-            <wa-dropdown-item v-if="!session.draft && !session.ephemeral && sharingEnabled" value="share">
+            <wa-dropdown-item v-if="!session.draft && sharingEnabled" value="share">
                 <wa-icon slot="icon" name="share-nodes"></wa-icon>
                 {{ $t('session.list.share') }}
             </wa-dropdown-item>
@@ -1079,7 +1072,7 @@ function handleMenuSelect(event) {
                 <wa-icon slot="icon" name="link"></wa-icon>
                 {{ $t('session.list.insertLink') }}
             </wa-dropdown-item>
-            <template v-if="!session.draft && !session.ephemeral">
+            <template v-if="!session.draft">
                 <wa-divider></wa-divider>
                 <wa-dropdown-item type="checkbox" :checked="!session.pinned" value="pin-none">
                     {{ $t('session.pin.none') }}
@@ -1103,7 +1096,7 @@ function handleMenuSelect(event) {
                 <wa-icon slot="icon" name="eye"></wa-icon>
                 {{ $t('session.actions.markUnread') }}
             </wa-dropdown-item>
-            <wa-dropdown-item v-if="!session.draft && !session.ephemeral" :value="session.mute_on_user_turn ? 'unmute' : 'mute'">
+            <wa-dropdown-item v-if="!session.draft" :value="session.mute_on_user_turn ? 'unmute' : 'mute'">
                 <wa-icon slot="icon" :name="session.mute_on_user_turn ? 'bell' : 'bell-slash'"></wa-icon>
                 {{ session.mute_on_user_turn ? $t('session.list.unmute') : $t('session.list.mute') }}
             </wa-dropdown-item>
@@ -1115,7 +1108,7 @@ function handleMenuSelect(event) {
                 <wa-icon slot="icon" name="sitemap"></wa-icon>
                 {{ session.tree_detached ? $t('session.list.reattach') : $t('session.list.detach') }}
             </wa-dropdown-item>
-            <wa-dropdown-item v-if="!session.draft && !session.ephemeral && !session.archived" value="archive">
+            <wa-dropdown-item v-if="!session.draft && !session.archived" value="archive">
                 <wa-icon slot="icon" name="box-archive"></wa-icon>
                 {{ archiveLabel }}
             </wa-dropdown-item>
@@ -1124,7 +1117,7 @@ function handleMenuSelect(event) {
                 {{ $t('common.actions.unarchive') }}
             </wa-dropdown-item>
             <!-- Danger actions -->
-            <template v-if="canStop || session.draft || session.ephemeral">
+            <template v-if="canStop || session.draft">
                 <wa-divider></wa-divider>
                 <wa-dropdown-item v-if="canInterrupt" value="interrupt">
                     <wa-icon slot="icon" name="circle-stop"></wa-icon>
@@ -1134,13 +1127,13 @@ function handleMenuSelect(event) {
                     <wa-icon slot="icon" name="ban"></wa-icon>
                     {{ stoppingProcess ? $t('session.list.stopping') : $t('session.process.stopProviderTooltip', { provider: providerLabel }) }}
                 </wa-dropdown-item>
-                <wa-dropdown-item v-if="session.draft || session.ephemeral" value="delete-draft" variant="danger">
+                <wa-dropdown-item v-if="session.draft" value="delete-draft" variant="danger">
                     <wa-icon slot="icon" name="trash"></wa-icon>
                     {{ $t('session.actions.discard') }}
                 </wa-dropdown-item>
             </template>
-            <!-- Edit project is available even for a draft or an ephemeral session, never for a
-                 projectless one (no project to edit): Trust… takes its place. -->
+            <!-- Edit project is available even for a draft, never for a projectless one
+                 (no project to edit): Trust… takes its place. -->
             <wa-divider v-if="!isProjectless || showSessionTrustEntry || showMoveEntry"></wa-divider>
             <wa-dropdown-item v-if="showSessionTrustEntry" value="session-trust">
                 <wa-icon slot="icon" name="shield-halved"></wa-icon>

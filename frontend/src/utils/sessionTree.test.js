@@ -33,11 +33,10 @@ test('root with a loaded out-of-candidates parent carries hintParent', () => {
     assert.equal(hint(t, 'c'), 'p1')
 })
 
-test('hidden, sub-agent, ephemeral and draft parents give no hint and end the chain', () => {
+test('hidden, sub-agent and draft parents give no hint and end the chain', () => {
     const cases = [
         { hidden: true },
         { parent_session_id: 'x' },
-        { ephemeral: true },
         { draft: true },
     ]
     for (const flags of cases) {
@@ -88,8 +87,8 @@ test('a spawned_by cycle yields roots, never an empty forest', () => {
     assert.equal(hint(tail, 'b'), null)
 })
 
-test('ephemeral and draft candidates are roots with no children even when a session points at them', () => {
-    for (const flags of [{ ephemeral: true }, { draft: true }]) {
+test('draft candidates are roots with no children even when a session points at them', () => {
+    for (const flags of [{ draft: true }]) {
         const t = build([s('e', flags), s('c', { spawned_by: 'e' })])
         assert.deepEqual(t.rootIds, ['e', 'c'], JSON.stringify(flags))
         assert.deepEqual(kids(t, 'e'), [])
@@ -219,15 +218,14 @@ test('treeActivity counts the live processes of every id given, the node itself 
     assert.equal(act(['k1', 'k2'], { processStates, sessions }).hasAssistantTurn, false)
 })
 
-test('treeActivity skips synthetic, ephemeral and hidden sessions', () => {
+test('treeActivity skips synthetic and hidden sessions', () => {
     const processStates = {
         syn: { state: 'user_turn', synthetic: true },
-        eph: { state: 'user_turn', extra: { ephemeral: true } },
         hid: { state: 'user_turn' },
         ok: { state: 'user_turn' },
     }
-    const sessions = sessionsMap([s('syn'), s('eph'), s('hid', { hidden: true }), s('ok')])
-    const r = act(['syn', 'eph', 'hid', 'ok'], { processStates, sessions, isUnread: () => true })
+    const sessions = sessionsMap([s('syn'), s('hid', { hidden: true }), s('ok')])
+    const r = act(['syn', 'hid', 'ok'], { processStates, sessions, isUnread: () => true })
     assert.equal(r.processCount, 1)
     assert.equal(r.unreadCount, 1)
 })
@@ -488,8 +486,8 @@ test('manual ancestry uses the same filter traversal, hints and project marks as
     }
 })
 
-test('extension does not cross a draft or ephemeral middle session', () => {
-    for (const flag of [{ draft: true }, { ephemeral: true }]) {
+test('extension does not cross a draft middle session', () => {
+    for (const flag of [{ draft: true }]) {
         const root = s('root'), mid = s('mid', { spawned_by: 'root', ...flag })
         const leaf = s('leaf', { spawned_by: 'mid' })
         assert.deepEqual(extend([leaf], [root, mid, leaf]), [], JSON.stringify(flag))
@@ -527,8 +525,8 @@ test('extension does not cross a sub-agent middle session', () => {
     assert.deepEqual(extend([root], [root, mid, leaf]), [])
 })
 
-test('a draft or ephemeral member does not start a walk', () => {
-    for (const flag of [{ draft: true }, { ephemeral: true }]) {
+test('a draft member does not start a walk', () => {
+    for (const flag of [{ draft: true }]) {
         const root = s('root'), member = s('m', { spawned_by: 'root', ...flag })
         const kid = s('kid', { spawned_by: 'm' })
         assert.deepEqual(extend([member], [root, member, kid]), [], JSON.stringify(flag))
@@ -552,15 +550,15 @@ test('skips ids in skipIds', () => {
     assert.deepEqual(missing([s('c', { spawned_by: 'gone' })], [], ['gone']), [])
 })
 
-test('stops at a hidden, ephemeral or draft loaded ancestor', () => {
-    for (const flag of [{ hidden: true }, { ephemeral: true }, { draft: true }, { parent_session_id: 'p' }]) {
+test('stops at a hidden or draft loaded ancestor', () => {
+    for (const flag of [{ hidden: true }, { draft: true }, { parent_session_id: 'p' }]) {
         const mid = s('mid', { spawned_by: 'top', ...flag })
         assert.deepEqual(missing([s('c', { spawned_by: 'mid' })], [mid]), [], JSON.stringify(flag))
     }
 })
 
-test('an ephemeral or draft candidate does not start a walk', () => {
-    for (const flag of [{ draft: true }, { ephemeral: true }]) {
+test('a draft candidate does not start a walk', () => {
+    for (const flag of [{ draft: true }]) {
         assert.deepEqual(missing([s('c', { spawned_by: 'gone', ...flag })]), [], JSON.stringify(flag))
     }
 })

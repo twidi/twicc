@@ -145,13 +145,6 @@ test('hidden and synthetic sessions never count in a cumulative summary', () => 
     assert.equal(rows[0].cumulative.hasAssistantTurn, false)
 })
 
-test('ephemeral sessions stay flat roots and never lift an ancestor', () => {
-    const sessions = { p: s('p', 1), e: s('e', 1, { spawned_by: 'p', ephemeral: true }) }
-    const processStates = { p: proc(1), e: proc(2) }
-    const rows = select({ sessions, processStates, collapsed: ['p'] })
-    assert.deepEqual(ids(rows).sort(), ['e', 'p'])
-})
-
 test('a cron-excluded active session gives no row of its own', () => {
     const sessions = { p: s('p', 1), c: s('c', 1, { spawned_by: 'p' }) }
     const processStates = { p: proc(1), c: proc(2, { active_crons: [{ id: 'x' }] }) }

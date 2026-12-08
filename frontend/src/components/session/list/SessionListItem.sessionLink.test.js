@@ -242,7 +242,7 @@ test('the menu entry shows for a linkable main-list row when another chat can re
     selecting.store.enter()
     assert.equal(selecting.row.showInsertLinkEntry.value, true, 'multi-select keeps the entry')
     for (const options of [{ target: null }, { target: 'first' }, { props: { linkSource: false } },
-        { props: { session: { id: 'first', ephemeral: true } } }]) {
+        { props: { session: { id: 'first', draft: true } } }]) {
         assert.equal(fixture(t, options).row.showInsertLinkEntry.value, false)
     }
 })

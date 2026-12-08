@@ -202,8 +202,6 @@
       }
     },
     "session.notifications.enabledLabel": {},
-    "session.notifications.ephemeral": {},
-    "session.notifications.ephemeralSession": {},
     "session.notifications.errors.update": {},
     "session.notifications.extraUsageSentence": {},
     "session.notifications.extraUsageTitle": {},

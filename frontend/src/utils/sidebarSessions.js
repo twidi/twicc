@@ -152,7 +152,7 @@ export function computeSidebarNaturalMembership(options, previous) {
  * - `crossFilterPinned`: pinned `all` always, `workspace` when the active
  *   workspace contains the session's project (a worktree of a member counts).
  * - `crossFilterActive` (only with `showActiveAcrossFilters`): a running
- *   process or unread content, never a draft nor a launched ephemeral session.
+ *   process or unread content, never a draft.
  *   "Unread" is `hasUnreadContent` through `data.hasUnreadContentMemo`, the
  *   same rule the backend's `/api/sessions/?unread=1` endpoint applies in SQL,
  *   so a muted session is never promoted on unread grounds. The "user_turn
@@ -193,7 +193,7 @@ export function computeSidebarCrossFilterMembership(options, naturalIds, previou
         const hasUnreadContent = data.hasUnreadContentMemo
         active = []
         for (const s of roots) {
-            if (s.draft || s.ephemeral || s.archived) continue
+            if (s.draft || s.archived) continue
             if (naturalIds.has(s.id) || pinnedIds.has(s.id)) continue
             if ((processStates[s.id] != null || hasUnreadContent(s)) && passesArchiveFilter(s)) active.push(s)
         }
