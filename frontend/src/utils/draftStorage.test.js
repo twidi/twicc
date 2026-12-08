@@ -257,7 +257,7 @@ test('saveDraftMessage stores a reactive proxy draft (structured clone rejects p
     assert.deepEqual(await storage.getDraftMessage('s1'), { message: 'typed text', mediaIds: ['a'] })
 })
 
-test('draft attachment records: save, read all, read by session, delete', async () => {
+test('draft attachment records: save, read all, delete', async () => {
     const fake = installFake()
     const storage = await freshStorage()
     await openReady(storage, fake)
@@ -266,8 +266,7 @@ test('draft attachment records: save, read all, read by session, delete', async 
     const c = { id: 'c', sessionId: 's2', bucket: 's2', position: 0, name: 'c', size: 3, mimeType: '', kind: 'other' }
     for (const record of [a, b, c]) await storage.saveDraftAttachment(record)
     assert.deepEqual((await storage.getAllDraftAttachments()).map(r => r.id).sort(), ['a', 'b', 'c'])
-    assert.deepEqual((await storage.getDraftAttachmentsBySession('s1')).map(r => r.id).sort(), ['a', 'b'])
-    assert.deepEqual(await storage.getDraftAttachmentsBySession('s1').then(rows => rows.find(r => r.id === 'b')), b)
+    assert.deepEqual(await storage.getAllDraftAttachments().then(rows => rows.find(r => r.id === 'b')), b)
     await storage.deleteDraftAttachment('a')
     assert.deepEqual((await storage.getAllDraftAttachments()).map(r => r.id).sort(), ['b', 'c'])
 })
@@ -283,7 +282,8 @@ test('several draft attachment records saved in one transaction; one session del
     ]
     await storage.saveDraftAttachments(rows)
     await storage.saveDraftAttachments([])
-    assert.deepEqual((await storage.getDraftAttachmentsBySession('canonical')).map(r => [r.id, r.position]).sort(), [['a', 3], ['b', 4]])
+    const canonical = (await storage.getAllDraftAttachments()).filter(r => r.sessionId === 'canonical')
+    assert.deepEqual(canonical.map(r => [r.id, r.position]).sort(), [['a', 3], ['b', 4]])
     await storage.deleteDraftAttachmentsBySession('canonical')
     assert.deepEqual((await storage.getAllDraftAttachments()).map(r => r.id), ['c'])
 })

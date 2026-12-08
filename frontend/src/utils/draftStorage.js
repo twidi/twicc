@@ -522,21 +522,6 @@ export async function getAllDraftAttachments() {
 }
 
 /**
- * Get the draft attachment records of one session.
- * @param {string} sessionId
- * @returns {Promise<DraftAttachment[]>}
- */
-export async function getDraftAttachmentsBySession(sessionId) {
-    const db = await getDb()
-    return new Promise((resolve, reject) => {
-        const tx = db.transaction(DRAFT_ATTACHMENTS_STORE, 'readonly')
-        const request = tx.objectStore(DRAFT_ATTACHMENTS_STORE).index('sessionId').getAll(sessionId)
-        request.onsuccess = () => resolve(request.result || [])
-        request.onerror = () => reject(request.error)
-    })
-}
-
-/**
  * Delete one draft attachment record.
  * @param {string} id
  * @returns {Promise<void>}
