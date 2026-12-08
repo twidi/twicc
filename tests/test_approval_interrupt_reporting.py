@@ -183,7 +183,7 @@ def test_inline_apply_settings_kill_reports_a_stop_first():
     manager._cron_restart_tasks = {}
     manager._check_creation_claim = lambda *a, **k: None
     manager._check_session_writable = AsyncMock(return_value=(agent.project_id, agent.cwd))
-    manager._cancel_cron_restart_task = lambda session_id: None
+    manager._cancel_cron_restart_task = lambda session_id, refusal: None
     # A settings-only change in USER_TURN: the kill restarts nothing.
     assert asyncio.run(manager.send_to_session(agent.session_id, "-p", "/tmp", "", AgentSettings(effort="high"))) is False
     names = call_names(parent)

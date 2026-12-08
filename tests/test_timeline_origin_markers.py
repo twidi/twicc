@@ -103,7 +103,7 @@ def _idle_manager(seen, *, start_raises=False, between=None, after=None):
     manager._cron_restart_tasks = {}
     manager._check_creation_claim = lambda *a, **k: None
     manager._check_session_writable = AsyncMock(return_value=None)  # no DB here: availability is tested elsewhere
-    manager._cancel_cron_restart_task = lambda session_id: None
+    manager._cancel_cron_restart_task = lambda session_id, refusal: None
 
     async def broadcast(*args, **kwargs):
         if between is not None:

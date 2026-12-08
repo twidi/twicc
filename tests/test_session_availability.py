@@ -437,6 +437,7 @@ def test_automatic_parked_restart_notifies_and_does_not_raise(sessions):
 
 
 def test_automatic_parked_restart_failure_finishes_the_deferred_handoff(sessions):
+    from twicc.agent.exceptions import AgentStartError
     from twicc.providers.helpers import AgentSettings, get_provider_helpers
 
     helpers = get_provider_helpers("claude_code")
@@ -457,8 +458,10 @@ def test_automatic_parked_restart_failure_finishes_the_deferred_handoff(sessions
 
     handoff = asyncio.run(scenario())
 
+    # No process took the parked send: its waiter gets the start failure, a definite refusal.
     assert handoff.done()
-    assert handoff.result() is None
+    assert isinstance(handoff.result(), AgentStartError)
+    assert handoff.result().code == "agent_start_failed"
 
 
 def test_inline_restart_failure_rejects_the_staged_receipt(sessions):

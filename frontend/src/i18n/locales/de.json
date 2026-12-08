@@ -4175,6 +4175,8 @@
     "backend.claude.message_loop_error": "Unerwarteter Fehler in der Nachrichtenschleife: {diagnostic}",
     "backend.claude.delivery_unresolved": "Die Zustellung der Nachricht ist weiterhin ungeklärt; nicht erneut versuchen",
     "backend.claude.stopped_before_delivery": "Die Sitzung wurde gestoppt, bevor die Nachricht zugestellt wurde; sie wurde nicht gesendet",
+    "backend.claude.superseded_before_delivery": "Eine neuere Nachricht hat die Sitzung übernommen, bevor diese zugestellt wurde; sie wurde nicht gesendet",
+    "backend.claude.restart_failed_before_delivery": "Die Sitzung wurde nicht neu gestartet, daher wurde die Nachricht nicht gesendet",
     "backend.claude.agent_cannot_send_state": "Nachricht kann nicht gesendet werden: Der Agent ist im Zustand {state}",
     "backend.claude.message_required": "Ein neuer Agent kann nicht ohne Nachricht gestartet werden",
     "backend.claude.session_already_active": "Sitzung {session_id} existiert bereits und ist aktiv",

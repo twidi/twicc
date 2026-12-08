@@ -4175,6 +4175,8 @@
     "backend.claude.message_loop_error": "Erreur inattendue dans la boucle de messages : {diagnostic}",
     "backend.claude.delivery_unresolved": "La remise du message reste indéterminée ; ne réessayez pas",
     "backend.claude.stopped_before_delivery": "La session a été arrêtée avant la remise du message ; il n'a pas été envoyé",
+    "backend.claude.superseded_before_delivery": "Un message plus récent a pris la main sur la session avant la remise de celui-ci ; il n'a pas été envoyé",
+    "backend.claude.restart_failed_before_delivery": "La session n'a pas redémarré, le message n'a donc pas été envoyé",
     "backend.claude.agent_cannot_send_state": "Impossible d'envoyer le message : l'agent est à l'état {state}",
     "backend.claude.message_required": "Impossible de démarrer un nouvel agent sans message",
     "backend.claude.session_already_active": "La session {session_id} existe déjà et est active",

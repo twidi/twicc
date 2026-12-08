@@ -377,21 +377,28 @@ def _pending_settings_case():
 PENDING = "pending"
 
 
-def _apply_pending_settings(manager, agent):
-    """Run the USER_TURN settings check; return what the parked send's waiter gets.
+def _open_handoff(manager) -> None:
+    """The handoff of the parked send (token ``token``), as a deferred send opens it."""
+    manager._deferred_completion_receipts["token"] = asyncio.get_running_loop().create_future()
 
-    ``PENDING`` while its handoff is open, else the error ``wait_for_completion_input`` raises.
-    """
+
+async def _waiter_outcome(manager):
+    """What the parked send's waiter gets: ``PENDING`` while its handoff is open, else the raised error."""
     from twicc.agent import SendDeliveryError
 
+    if not manager._deferred_completion_receipts["token"].done():
+        return PENDING
+    with pytest.raises(SendDeliveryError) as raised:
+        await manager.wait_for_completion_input("token")
+    return raised.value
+
+
+def _apply_pending_settings(manager, agent):
+    """Run the USER_TURN settings check; return what the parked send's waiter gets."""
     async def scenario():
-        manager._deferred_completion_receipts["token"] = asyncio.get_running_loop().create_future()
+        _open_handoff(manager)
         await manager._apply_pending_settings(agent)
-        if not manager._deferred_completion_receipts["token"].done():
-            return PENDING
-        with pytest.raises(SendDeliveryError) as raised:
-            await manager.wait_for_completion_input("token")
-        return raised.value
+        return await _waiter_outcome(manager)
 
     return asyncio.run(scenario())
 
@@ -615,3 +622,174 @@ def test_a_pending_settings_restart_runs_before_the_first_start_completed():
     parent.interrupt_or_kill.side_effect = kill
     _apply_pending_settings(manager, agent)
     manager._restart_after_kill.assert_awaited_once()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_deferred_settings_restart_that_fails_to_start_refuses_the_parked_send_with_its_failure():
+    from twicc.agent.exceptions import AgentStartError
+
+    manager, agent, parent = _pending_settings_case()
+    failure = AgentStartError("no start", reason="start_failed")
+    manager._restart_after_kill = AsyncMock(side_effect=failure)
+
+    async def kill(reason) -> None:
+        agent.state = AgentState.DEAD
+
+    parent.interrupt_or_kill.side_effect = kill
+    assert _apply_pending_settings(manager, agent) is failure
+
+
+# --- Cron restarts that carry a parked send -------------------------------------------------------------------
+
+
+def _cron_restart_manager(monkeypatch, restore):
+    """A running manager with a parked send that a cron restart task will deliver; ``restore`` restarts the crons."""
+    from twicc.providers.claude_code import cron_restart
+    from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
+
+    manager = ClaudeCodeAgentManager()
+    manager._stop_event = asyncio.Event()  # a running manager
+    manager._pending_after_restart["s1"] = {"text": "parked", "completion_token": "token"}
+    monkeypatch.setattr(cron_restart, "restart_session_crons", restore)
+    return manager
+
+
+@pytest.mark.parametrize("case", [
+    "restart fails", "restart refuses", "no idle agent after the restart", "shutdown during the restart",
+    "shutdown ended during the restart", "send attempted",
+])
+def test_a_cron_restart_that_ends_without_delivery_refuses_the_parked_send(monkeypatch, case):
+    """No process received the parked send: its waiter gets a definite refusal, the user may retry.
+
+    Once the task calls ``agent.send``, the message may have reached the process
+    (a slash command registers no receipt): only then does the outcome stay unknown.
+    """
+    from twicc.agent.exceptions import (
+        RESTART_FAILED_BEFORE_DELIVERY, STOPPED_BEFORE_DELIVERY, SessionUnavailableError,
+    )
+
+    refusal = SessionUnavailableError("unavailable", session_id="s1", reason="missing")
+
+    async def restore(session_id, **kwargs) -> None:
+        if case == "restart fails":
+            raise RuntimeError("provider restart failed")
+        if case == "restart refuses":
+            raise refusal
+        if case.startswith("shutdown"):
+            manager._stop_event.set()
+            if case == "shutdown ended during the restart":
+                manager._stop_event = None
+        if case == "send attempted":
+            manager._agents["s1"] = SimpleNamespace(
+                state=AgentState.USER_TURN, send=AsyncMock(side_effect=RuntimeError("lost")),
+            )
+
+    manager = _cron_restart_manager(monkeypatch, restore)
+
+    async def scenario():
+        _open_handoff(manager)
+        await manager._restart_crons_for_session("s1")
+        return await _waiter_outcome(manager)
+
+    outcome = asyncio.run(scenario())
+    assert manager._pending_after_restart == {}
+    if case == "restart refuses":
+        assert outcome is refusal
+    elif case == "send attempted":
+        assert outcome.code == "send_uncertain"
+    else:
+        expected = STOPPED_BEFORE_DELIVERY if case.startswith("shutdown") else RESTART_FAILED_BEFORE_DELIVERY
+        assert outcome.code == expected
+        assert outcome.ui_message["key"] == f"backend.claude.{expected}"
+
+
+def test_the_shutdown_refuses_the_parked_send_of_a_cancelled_cron_restart(monkeypatch):
+    async def restore(session_id, **kwargs) -> None:
+        await asyncio.Event().wait()  # never restarts
+
+    manager = _cron_restart_manager(monkeypatch, restore)
+
+    async def scenario():
+        _open_handoff(manager)
+        task = asyncio.create_task(manager._restart_crons_for_session("s1"))
+        manager._cron_restart_tasks["s1"] = task
+        await asyncio.sleep(0)
+        manager._stop_event.set()
+        await manager._pre_shutdown_extra()
+        await asyncio.gather(task, return_exceptions=True)
+        return await _waiter_outcome(manager)
+
+    _assert_stopped_before_delivery(asyncio.run(scenario()))
+
+
+def test_a_newer_send_refuses_the_parked_send_of_the_cron_restart_it_cancels():
+    """The user's new send takes the session over: the parked send of the cancelled restart was not delivered."""
+    from tests.test_timeline_origin_markers import HIGH, _idle_manager
+    from twicc.agent.exceptions import SUPERSEDED_BEFORE_DELIVERY
+    from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
+
+    async def scenario():
+        manager, agent = _idle_manager([])
+        manager._stop_event = asyncio.Event()  # a running manager
+        manager._cancel_cron_restart_task = ClaudeCodeAgentManager._cancel_cron_restart_task.__get__(manager)
+        manager._pending_after_restart["s1"] = {"text": "parked", "completion_token": "token"}
+        _open_handoff(manager)
+        task = asyncio.create_task(asyncio.Event().wait())
+        manager._cron_restart_tasks["s1"] = task
+        await manager.send_to_session("s1", "-p", "/tmp", "newer", HIGH)
+        await asyncio.gather(task, return_exceptions=True)
+        return await _waiter_outcome(manager)
+
+    outcome = asyncio.run(scenario())
+    assert outcome.code == SUPERSEDED_BEFORE_DELIVERY
+    assert outcome.ui_message["key"] == "backend.claude.superseded_before_delivery"
+
+
+# --- A move that adopts a parked send ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("case", ["refused", "uncertain", "move gate", "delivered"])
+def test_a_moved_parked_send_that_is_not_delivered_refuses_it(monkeypatch, case):
+    """The move delivers the parked send through ``send_to_session``.
+
+    The waiter gets the ``SendDeliveryError`` the send raised: a refusal
+    before any process took the input is definite. Any other end keeps the
+    receipt rule (an open handoff then reports ``send_uncertain``).
+    """
+    from twicc.agent import SendDeliveryError, session_move_gate
+    from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
+
+    refusal = SendDeliveryError("starting", code="agent_starting")
+    errors = {
+        "refused": refusal,
+        "uncertain": SendDeliveryError("unknown", code="send_uncertain"),
+        "move gate": session_move_gate.GateError("move_send_uncertain"),
+    }
+    manager = ClaudeCodeAgentManager()
+    manager._pending_after_restart["s1"] = {"text": "parked", "completion_token": "token"}
+    delivers = []
+    monkeypatch.setattr(session_move_gate, "retain_native", lambda *args, **kwargs: delivers.append(args[3]))
+
+    async def send_saved_content(session_id, pending, token):
+        if case in errors:
+            raise errors[case]
+        return True
+
+    manager._send_saved_content = send_saved_content
+
+    async def scenario():
+        _open_handoff(manager)
+        manager.adopt_parked_for_move("s1")
+        [deliver] = delivers
+        if case in errors:
+            with pytest.raises(type(errors[case])):
+                await deliver()
+        else:
+            await deliver()
+        return await _waiter_outcome(manager)
+
+    outcome = asyncio.run(scenario())
+    if case in ("refused", "uncertain"):
+        assert outcome is errors[case]
+    else:
+        assert outcome.code == "send_uncertain"

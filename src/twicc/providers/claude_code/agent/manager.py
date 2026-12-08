@@ -23,7 +23,10 @@ from twicc.agent import (
 )
 from twicc.agent import session_move_gate
 from twicc.agent.send_lanes import send_lane
-from twicc.agent.exceptions import STOPPED_BEFORE_DELIVERY, AgentStartError, SessionUnavailableError
+from twicc.agent.exceptions import (
+    RESTART_FAILED_BEFORE_DELIVERY, STOPPED_BEFORE_DELIVERY, SUPERSEDED_BEFORE_DELIVERY, AgentStartError,
+    SessionUnavailableError,
+)
 from twicc.agent.completion_types import CompletionInput
 from twicc.core.enums import Provider
 from twicc.blocking_waits import EXTERNAL_WAITS
@@ -61,6 +64,32 @@ def _stopped_before_delivery() -> SendDeliveryError:
         "The session was stopped before the message was delivered; it was not sent",
         "backend.claude.stopped_before_delivery",
     ), code=STOPPED_BEFORE_DELIVERY)
+
+
+def _superseded_before_delivery() -> SendDeliveryError:
+    """The definite refusal of a parked send that a newer send took over before any process received it."""
+    return SendDeliveryError(ui_message_text(
+        "A newer message took over the session before this one was delivered; it was not sent",
+        "backend.claude.superseded_before_delivery",
+    ), code=SUPERSEDED_BEFORE_DELIVERY)
+
+
+def _restart_failed_before_delivery() -> SendDeliveryError:
+    """The definite refusal of a parked send whose session restart did not complete."""
+    return SendDeliveryError(ui_message_text(
+        "The session did not restart, so the message was not sent",
+        "backend.claude.restart_failed_before_delivery",
+    ), code=RESTART_FAILED_BEFORE_DELIVERY)
+
+
+def _send_failure(error: BaseException) -> SendDeliveryError | None:
+    """The error a parked send's waiter gets when the send of a parked send raised ``error``.
+
+    A ``SendDeliveryError`` is the send's own verdict: a refusal before the
+    agent took the message, or ``send_uncertain``. Any other error proves
+    nothing: ``None``.
+    """
+    return error if isinstance(error, SendDeliveryError) else None
 
 
 def _parked_content_kwargs(pending: dict) -> dict:
@@ -176,11 +205,17 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             handoff.set_result(receipt)
 
     def _finish_deferred_completion_handoff(self, token: str | None, refusal: SendDeliveryError | None = None) -> None:
-        """End the handoff of a parked send that no replacement agent will receive.
+        """End the handoff of a parked send.
 
-        Without ``refusal`` the outcome stays unknown (``send_uncertain``).
-        With it, the parked send was surely not delivered: its waiter gets
-        that definite error.
+        A handoff resolves to the receipt as soon as the parked send enters
+        ``agent.send`` or ``agent.start`` (``_register_completion_input_receipt``),
+        so ending one is a no-op after a delivery with a receipt. A slash
+        command registers no receipt.
+
+        Pass ``refusal`` when the path knows that no process received the
+        parked send: its waiter gets that definite error. Without it the
+        outcome stays unknown (``send_uncertain``): keep that only where the
+        send may have reached ``agent.send`` or ``agent.start``.
         """
         handoff = self._deferred_completion_receipts.get(token)
         if handoff is not None and not handoff.done():
@@ -486,13 +521,18 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         async def deliver():
             from twicc.request_origin import origin_scope
 
+            failure = None
             try:
                 with origin_scope(pending.get("completion_origin")):
                     accepted = await self._send_saved_content(session_id, pending, token)
                 if accepted and (release := pending.get("on_delivered")):
                     release()
+            except Exception as error:
+                # The waiter gets the send's own verdict (a refusal before any process took it).
+                failure = _send_failure(error)
+                raise
             finally:
-                self._finish_deferred_completion_handoff(token)
+                self._finish_deferred_completion_handoff(token, failure)
 
         session_move_gate.retain_native(
             session_id, pending.get("move_request_id") or token, pending.get("move_origin", "settings_restart"),
@@ -663,7 +703,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                 # Callers that ARE the cron restart task pass cancel_cron_restart=False
                 # to avoid cancelling themselves.
                 if cancel_cron_restart:
-                    self._cancel_cron_restart_task(session_id)
+                    self._cancel_cron_restart_task(session_id, _superseded_before_delivery())
 
                 has_content = bool(text) or bool(images) or bool(documents) or content is not None
 
@@ -773,7 +813,8 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                                         )
                                 except AgentStartError:
                                     # No process took this input, and the ``finally`` of this method
-                                    # skips it: provider admission is already set.
+                                    # skips it: provider admission is already set. The sender gets
+                                    # this error itself: nobody waits on the handoff.
                                     if staged_agent is not None and completion_token is not None and has_input:
                                         staged_agent._completion_input_settled(completion_token, "rejected")
                                     raise
@@ -1130,7 +1171,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         if self._cron_restart_tasks:
             logger.info("Cancelling %d cron restart task(s)", len(self._cron_restart_tasks))
             for session_id in list(self._cron_restart_tasks):
-                self._cancel_cron_restart_task(session_id)
+                self._cancel_cron_restart_task(session_id, _stopped_before_delivery())
         for task in list(self._deferred_settings_tasks.values()):
             task.cancel()
 
@@ -1441,8 +1482,13 @@ class ClaudeCodeAgentManager(BaseAgentManager):
     # Cron restart helpers
     # ------------------------------------------------------------------
 
-    def _cancel_cron_restart_task(self, session_id: str) -> bool:
+    def _cancel_cron_restart_task(self, session_id: str, refusal: SendDeliveryError) -> bool:
         """Cancel a running cron restart task for a session.
+
+        ``refusal`` tells the waiter of a parked send why it was not
+        delivered. The parked send is still in ``_pending_after_restart``
+        only while the task has not taken it to send it: no process received
+        it then. Once taken, the task's own ``finally`` ends its handoff.
 
         Returns True if a task was cancelled, False if none existed.
         """
@@ -1450,7 +1496,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         if task is not None and not task.done():
             # A task cancelled before its first step never runs its finally block.
             pending = self._pending_after_restart.get(session_id, {})
-            self._finish_deferred_completion_handoff(pending.get("completion_token"))
+            self._finish_deferred_completion_handoff(pending.get("completion_token"), refusal)
             task.cancel()
             logger.info("Cancelled cron restart task for session %s", session_id)
             return True
@@ -1470,11 +1516,17 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         RUNTIME_INITIAL_DELAY = 10  # seconds before first attempt (let API recover)
         original = self._pending_after_restart.get(session_id, {})
         completion_token = original.get("completion_token")
+        # Set right before ``agent.send``: from then on the parked send may have
+        # reached the process, and only its receipt tells.
+        send_attempted = False
+        # ``shutdown`` sets this event first and drops it only at its end.
+        stop_event = self._stop_event
+        failure: SendDeliveryError | None = None
 
         try:
             await restart_session_crons(
                 session_id,
-                stop_event=self._stop_event,
+                stop_event=stop_event,
                 initial_delay=RUNTIME_INITIAL_DELAY,
             )
             async with session_move_gate.send_admission(session_id, origin="settings_restart"):
@@ -1490,6 +1542,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                         if pending.get("completion_origin") is not None and pending.get("completion_token") is not None:
                             agent._timeline_input_origins.setdefault(pending["completion_token"], pending["completion_origin"])
                         logger.info("Sending pending message after cron restart for session %s", session_id)
+                        send_attempted = True
                         delivered = await agent.send(
                             pending["text"],
                             images=pending.get("images"),
@@ -1506,9 +1559,18 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             raise
         except Exception as e:
             logger.error("Cron restart task failed for session %s: %s", session_id, e, exc_info=True)
+            failure = _send_failure(e)
         finally:
             if not original.get("move_owns_handoff"):
-                self._finish_deferred_completion_handoff(completion_token)
+                if send_attempted:
+                    self._finish_deferred_completion_handoff(completion_token)
+                else:
+                    # No process received the parked send: a failed restart, no
+                    # idle agent after it, a cancel, or the shutdown.
+                    stopping = stop_event is not None and stop_event.is_set()
+                    self._finish_deferred_completion_handoff(completion_token, failure or (
+                        _stopped_before_delivery() if stopping else _restart_failed_before_delivery()
+                    ))
             self._cron_restart_tasks.pop(session_id, None)
             # Drop any queued pending content too: if we got here without
             # successfully sending it (cancel/error/no-USER_TURN), we cannot
@@ -1898,8 +1960,10 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                             report_start_failure=False,
                             **_parked_start_kwargs(pending),
                         )
-                except AgentStartError:
+                except AgentStartError as failure:
                     # Already notified by _restart_after_kill. The parked refs go to the reaper.
+                    # No process took the parked send: its waiter gets this failure.
+                    self._finish_deferred_completion_handoff(pending.get("completion_token"), failure)
                     return
                 finally:
                     self._finish_deferred_completion_handoff(pending.get("completion_token"))

@@ -97,6 +97,9 @@ The message is delivered immediately. The recipient picks it up based on its cur
 - `project_no_directory`
 - `manager_busy` — transient; retry.
 - `agent_start_failed` — the agent did not start, and the message was not delivered: a new send is safe. `reason` is `working_directory_missing`, `cli_not_found`, `permission_denied` or `start_failed`.
+- `stopped_before_delivery` — a stop or the shutdown took the session before the message reached a process: it was not delivered, a new send is safe.
+- `superseded_before_delivery` — a newer message took over the session before this one reached a process: it was not delivered, a new send is safe.
+- `restart_failed_before_delivery` — the session restart that carried the message did not complete: it was not delivered, a new send is safe.
 - `attachment_missing` / `attachment_not_ready` / `attachment_commit_failed` — a file could not be delivered; send again.
 - `attachments_with_command` — files cannot ride a Codex built-in command.
 - `invalid_attachments` — the request came from an older `twicc` CLI; update it.
