@@ -43,29 +43,7 @@ The diagnostic creates the UUID before the first prompt with `extra_args['sessio
 It also reproduces the unsafe active-session file append in its own disposable transcript.
 The CLI must restore its in-memory title on the next metadata flush.
 This deliberate diagnostic mutation is not a production publication route.
-
-## Hybrid evidence
-
-Hybrid mode remains disabled. The required SDK gate reports hybrid as NOT_RUN.
-Before future hybrid activation, also run the explicit live gate:
-
-```bash
-uv run python scripts/diagnose_claude_title_sync.py --live --yes --hybrid --json
-```
-
-This command attempts a real isolated tmux/TUI `/rename`.
-It checks command echo, command-result ancestry, and title record positions.
-It passes those actual observations through the title coordinator.
-A successful command outcome permits observed convergence.
-It never proves that TwiCC owns the paste.
-The independent delivery hazard must block successor publication until process death.
-
-A blocked explicit TUI probe reports INCONCLUSIVE and exits with code 1.
-This separate hybrid gate does not block SDK updates while hybrid remains disabled.
-The binding SDK update checks come from spec section 12.
-The user accepts the strict hybrid limitation and has not activated hybrid mode.
 Unit fixtures do not replace live CLI evidence.
-The accepted strict limitation can retain a hazard until process death.
 Do not weaken attribution to make the diagnostic pass.
 
 ## Isolation and output
@@ -89,8 +67,7 @@ It copies no user configuration or transcripts.
 SDK probes disable tools, MCP, settings, skills, automatic memory, and project instructions.
 Every child receives `provider_env_overlay()` before intentional isolated-home overrides.
 Inherited Claude nesting variables are removed for the isolated SDK transport.
-The run restores its environment, stops its own tmux server, and removes its temporary files.
-It never stops an existing user tmux server.
+The run restores its environment and removes its temporary files.
 
 Retain the JSON report with the SDK update review.
 Record both versions and every unresolved check.

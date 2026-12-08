@@ -54,9 +54,9 @@ See [Internationalization](internationalization.md) for the catalog rules.
 | plan | The plan document that an agent proposes | plan | plan | Plan | plano | es and pt-BR use the same word as the subscription plan. Context tells them apart. |
 | plan mode | The permission mode in which the agent only plans | mode plan | modo plan | Plan-Modus | modo de planejamento | Use "planejamento" only in the mode name. |
 | subscription plan | The paid plan of a provider account | forfait | plan | Tarif | plano | es and pt-BR use the same word as the agent plan (context tells them apart). Avoid de "Plan" for this meaning. |
-| hybrid mode | Mode that runs the real Claude CLI in tmux instead of the programmatic API | mode hybride | modo híbrido | Hybrid-Modus | modo híbrido | - |
+| hybrid mode | Removed Claude mode that ran the real Claude CLI in tmux instead of the programmatic API; legacy and timeline texts still name it | mode hybride | modo híbrido | Hybrid-Modus | modo híbrido | The CLI of this mode: fr "la CLI hybride", es "la CLI híbrida", de "Hybrid-CLI", pt-BR "a CLI híbrida". |
 | fast mode | Faster generation, billed on extra usage credits | mode rapide | modo rápido | Fast-Modus | modo rápido | - |
-| mode | A named working state (permission, plan, fast, hybrid) | mode | modo | Modus | modo | - |
+| mode | A named working state (permission, plan, fast) | mode | modo | Modus | modo | - |
 
 ## Agent control and approvals
 
@@ -305,7 +305,7 @@ know the term.
 | stage (verb) | Add changes to the Git staging area | indexer | hacer stage | stagen | adicionar ao stage | fr: "indexer" is the official Git fr and VS Code fr word; "stage" means internship in French, so it is not kept. Labels: "Tout indexer", "Hacer stage de todo", "Alle stagen", "Adicionar tudo ao stage". Avoid es and pt-BR "preparar" and de "bereitstellen". |
 | unstage (verb) | Remove changes from the staging area | désindexer | sacar del stage | unstagen | remover do stage | Labels: "Désindexer", "Sacar todo del stage", "Alle unstagen", "Remover tudo do stage". |
 | staged / unstaged | The state badge of a file | indexé / non indexé | en stage / sin stage | Staged / Unstaged | no stage / fora do stage | de: capitalized only on a badge; in prose "gestagte Datei", "ungestagt". Backend messages use the same words: "fichier indexé", "gestagte Datei", "no stage". |
-| staged (pending apply) | Not Git: a setting that waits to be applied (hybrid switch) | programmée | pendiente | vorgemerkt | pendente | Never reuse the Git stage word for this meaning. |
+| staged (pending apply) | Not Git: a setting that waits to be applied | programmée | pendiente | vorgemerkt | pendente | Never reuse the Git stage word for this meaning. |
 | untracked | A file that Git does not track | non suivi | sin seguimiento | nicht verfolgt | não rastreado | - |
 | ignored (by Git) | A file that Git ignores | ignoré par Git | ignorado por Git | von Git ignoriert | ignorado pelo Git | - |
 | conflict | A merge conflict | conflit | conflicto | Konflikt | conflito | - |
@@ -334,7 +334,7 @@ know the term.
 | English | Meaning in TwiCC | fr | es | de | pt-BR | Avoid / notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | shell | A command shell | shell (kept) | shell (kept) | Shell (kept) | shell (kept) | See also background shell. |
-| CLI | The command-line interface | CLI (kept) | CLI (kept) | CLI (kept) | CLI (kept) | Feminine everywhere: fr "la CLI", es "la CLI", de "die CLI", pt-BR "a CLI". Avoid fr "le CLI" and es "el CLI". Hybrid: "la CLI hybride", "la CLI híbrida", "Hybrid-CLI", "a CLI híbrida". |
+| CLI | The command-line interface | CLI (kept) | CLI (kept) | CLI (kept) | CLI (kept) | Feminine everywhere: fr "la CLI", es "la CLI", de "die CLI", pt-BR "a CLI". Avoid fr "le CLI" and es "el CLI". |
 | permission prompt | The dialog that asks to approve a tool call | demande d'autorisation | solicitud de permiso | Berechtigungsabfrage | solicitação de permissão | The word "prompt" alone means the user text (see prompt). |
 | system prompt | The system instructions of a session | prompt système | prompt de sistema | System-Prompt | prompt de sistema | - |
 | token (LLM) | A unit of model text | token (kept) | token (kept) | Token (kept) | token (kept) | Same word as token (auth). de plural: "Tokens"; neuter "das Token". |

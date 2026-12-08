@@ -1,10 +1,8 @@
 # Tmux probe recipe — scripting the interactive Claude CLI for empirical tests
 
 How to drive a real, interactive `claude` TUI from a script, observe what it
-does (screen, JSONL, hooks), and clean up. This technique produced every
-"verified" claim in `docs/plans/2026-06-10-hybrid-claude-cli-mode-design.md`
-and is the standard way to test hybrid-mode behaviors. Keep it handy for any
-future investigation of CLI behavior.
+does (screen, JSONL, hooks), and clean up. Use it for any investigation of
+CLI behavior.
 
 ## Principles
 

@@ -279,7 +279,7 @@ Delete `~/.twicc/db/data.sqlite*` and restart TwiCC. It will rebuild from the pr
 
 For Claude Code sessions, TwiCC uses the official [Claude Agent SDK](https://github.com/anthropics/claude-code-sdk-python) with the Claude Code system prompt. This is permitted by Anthropic's terms of service.
 
-**Billing change (announced, then postponed):** Anthropic had announced that, starting June 15, 2026, SDK usage would move to a **separate, plan-specific credits quota** instead of sharing the regular Claude Code plan quota. That change has since been **postponed**, so for now SDK usage is still billed against the same plan quota as the Claude Code CLI. Either way, TwiCC is ready: it ships a **hybrid mode** (currently dormant) that runs your Claude sessions through the real `claude` CLI instead of the SDK — keeping them on your plan's subscription quota while preserving every TwiCC feature. If the change ever lands, the hybrid mode can simply be switched on.
+**Billing change (announced, then postponed):** Anthropic had announced that, starting June 15, 2026, SDK usage would move to a **separate, plan-specific credits quota** instead of sharing the regular Claude Code plan quota. That change has since been **postponed**, so for now SDK usage is still billed against the same plan quota as the Claude Code CLI.
 
 ### Is this allowed by OpenAI?
 

@@ -10,11 +10,11 @@ Without ``--live`` only the offline checks run (no model call, no session):
   O1  the installed SDK is the one pyproject.toml pins
   O2  the bundled CLI runs, and which version it is
   O3  the bundled CLI still reads the ``idleCompaction`` setting TwiCC forces off
-  O4  that setting reaches both launch paths (SDK agent, hybrid CLI)
+  O4  that setting reaches the SDK launch settings
   O5  the backend was started after the last change of pyproject.toml / uv.lock (a proxy, so a WARN at most)
-  O6  AskUserQuestion's input schema still declares ``answers``: the hybrid mode answers a question through a
-      PermissionRequest hook's ``updatedInput.answers``, and Claude Code 2.1.300 drops the unknown keys of that
-      input, so a schema that lost the key would silently lose every answer
+  O6  AskUserQuestion's input schema still declares ``answers``: TwiCC answers a question through the
+      ``can_use_tool`` callback's ``updated_input={"questions": ..., "answers": ...}``, and Claude Code 2.1.300
+      drops the unknown keys of that input, so a schema that lost the key would silently lose every answer
 
 With ``--live`` it also spends tokens, through the running backend and the ``twicc`` CLI:
 
@@ -27,10 +27,6 @@ With ``--live`` it also spends tokens, through the running backend and the ``twi
 
 NOT covered, to check by hand:
 
-  - a real hybrid session (only the UI can create one): create it in TwiCC, ask for a multiple-choice question,
-    answer it in the UI, and check the agent carries on; ``ps`` on its ``claude`` process must show
-    ``"idleCompaction":false`` in ``--settings``. The hook channel cannot be exercised headlessly: AskUserQuestion
-    is only offered to a CLI given ``--permission-prompt-tool stdio``, and that mode asks through stdio, not hooks;
   - answering an AskUserQuestion on an SDK session (the ``can_use_tool`` path);
   - the effect of ``idleCompaction`` itself (a 200K+ token session left idle for over an hour);
   - a live model switch (``set_model``) on a running session.
@@ -192,12 +188,12 @@ def check_o5(report: Report) -> None:
 def check_o6(report: Report) -> None:
     needle = b"User answers collected by the permission component"
     if needle in bundled_cli().read_bytes():
-        report.add("O6", PASS, "AskUserQuestion's input schema still declares `answers`, which the hybrid protocol sends")
+        report.add("O6", PASS, "AskUserQuestion's input schema still declares `answers`, which TwiCC's answers send")
     else:
         report.add(
             "O6", FAIL,
-            "AskUserQuestion's input schema no longer declares `answers`: a hook's updatedInput would lose the "
-            "answers the hybrid mode sends (Claude Code 2.1.300 drops unknown keys)",
+            "AskUserQuestion's input schema no longer declares `answers`: the can_use_tool updated_input would "
+            "lose the answers TwiCC sends (Claude Code 2.1.300 drops unknown keys)",
         )
 
 
