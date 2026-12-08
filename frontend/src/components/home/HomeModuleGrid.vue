@@ -3,7 +3,11 @@
 // docs/plans/2026-12-06-home-modules-design.md).
 //
 // The grid measures its width and each module's height, and places the modules
-// with `layoutMasonry` (absolute positions, moved with transforms). In edit
+// with `layoutMasonry` (absolute positions, moved with transforms). The columns
+// are chosen from each type's nominal height (`placeholderHeight`), not from the
+// content of the moment: for a given home and column count, a module is always in
+// the same column, and a module that grows, empties or fills moves only the
+// modules below it, in its columns. In edit
 // mode each module gets a toolbar (drag handle, size, remove), its content
 // turns inert and is clipped, and the modules move by drag and drop:
 // immediate with a mouse, after a long press on touch screens. The handle also
@@ -39,6 +43,7 @@ const { t } = useI18n()
 // The gap between two modules and the minimum width of a column, in CSS pixels:
 // `--wa-space-xl` (2rem) and 18.75rem (300px at 16px), measured on sizer elements
 // as wide as them (they follow the user's font size).
+const COLUMN_MIN_REM = 18.75 // the width of `.home-module-sizer--column`
 const gap = ref(0)
 const columnMinWidth = ref(0)
 const gapSizerRef = ref(null)
@@ -107,10 +112,15 @@ function heightKey(module) {
     return moduleHeightKey(props.homeId, module.key, effectiveSpan(module.span, columns.value), columns.value)
 }
 
+/** The type's estimate of a module's height (rem): its placeholder by default, and its weight for the columns. */
+function nominalRem(module) {
+    return getHomeModuleType(module.type)?.placeholderHeight ?? 15
+}
+
 /** The placeholder's height (rem): the module's last measured height here, else its type's estimate. */
 function placeholderRem(module) {
     const remembered = gridWidth.value > 0 ? readModuleHeight(heightKey(module)) : null
-    return remembered ?? getHomeModuleType(module.type)?.placeholderHeight ?? 15
+    return remembered ?? nominalRem(module)
 }
 
 function rootFontSize() {
@@ -165,11 +175,20 @@ const displayed = computed(() => {
     return moveEntry(props.modules, drag.from, drag.target)
 })
 
-const items = computed(() => displayed.value.map((module) => ({
-    key: module.key,
-    span: module.span,
-    height: heights[module.key] ?? 0,
-})))
+// CSS pixels per rem, from the column sizer (it follows the user's font size).
+const remPx = computed(() => columnMinWidth.value / COLUMN_MIN_REM)
+
+/** A module as `layoutMasonry` takes it: its measured height, and its nominal height as weight. */
+function layoutItem(module) {
+    return {
+        key: module.key,
+        span: module.span,
+        height: heights[module.key] ?? 0,
+        weight: nominalRem(module) * remPx.value,
+    }
+}
+
+const items = computed(() => displayed.value.map(layoutItem))
 
 const placement = computed(() => layoutMasonry(items.value, grid.value))
 
@@ -205,7 +224,7 @@ function updateDrag(point) {
     const position = placement.value.positions[drag.key]
     const center = { x: drag.x + (position?.width ?? 0) / 2, y: drag.y + (heights[drag.key] ?? 0) / 2 }
     drag.target = pickDropIndex(
-        props.modules.map((module) => ({ key: module.key, span: module.span, height: heights[module.key] ?? 0 })),
+        props.modules.map(layoutItem),
         drag.key,
         center,
         grid.value,

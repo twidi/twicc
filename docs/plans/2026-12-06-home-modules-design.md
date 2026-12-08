@@ -410,8 +410,10 @@ The module shows one draft, its slot:
 - Columns: `clamp(floor((width + gap) / (minWidth + gap)), 1, 6)`. Gap: `--wa-space-xl` (2rem); minimum column width: 18.75rem (300px at 16px). Both follow the font size: the grid measures them in CSS pixels on two hidden sizer elements, which its `ResizeObserver` watches.
 - A span is clamped to the column count. `"full"` covers every column.
 - Masonry: in list order, each module goes to the lowest run of `span` adjacent columns, the leftmost on a tie.
+- Stable columns: "lowest" counts each module's nominal height, its type's `placeholderHeight` (registry), never its content of the moment. The column of a module depends only on the home's order, the spans and the column count. Users keep a spatial memory of the home ("that info is on the right"): a module that grows, shrinks, empties or fills moves only the modules below it, in its columns, never another module to another column. The cost: the columns can be less balanced than with the measured heights; the order and the spans (edit mode) fix it, and the result is stable too. A different column count (another device, a resized window) gives another layout, stable as well.
+- The vertical position follows the measured heights: each module starts below the real end of the modules above it, in its columns.
 - In one column (phone), the list order is the vertical order.
-- A module that renders nothing (height 0) takes no room. Example: projectless without a projectless session.
+- A module that renders nothing (height 0) takes no room, but keeps its column and its weight in the choice of the columns. Example: projectless without a projectless session.
 - The grid measures its width and each module with `ResizeObserver`. Modules are absolutely positioned and move with transforms. Transitions are off with reduced motion.
 - A module moves with a transition only once it has been placed with a height (`is-placed`, two frames after): its first place is set at once. Before this, a module not loaded yet measured 0px, every such module sat at (0, 0), and each one glided from the grid's top-left corner when it arrived.
 

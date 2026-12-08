@@ -18,9 +18,12 @@ const ALL_SPANS = [1, 2, 3, FULL_SPAN]
  * @property {string} icon - Font Awesome icon name.
  * @property {Array<number|'full'>} spans - Spans the user can choose.
  * @property {number|'full'} defaultSpan - Span of a newly added module.
- * @property {number} placeholderHeight - Height (rem, title included) of the module's
- *   placeholder while it loads, when the device has no measured height for it yet
- *   (homes/moduleHeightCache.js). A guess: the real height depends on the content.
+ * @property {number} placeholderHeight - Nominal height (rem, title included) of the
+ *   module. The grid chooses the columns with it (homes/masonry.js weights), so a
+ *   module's column never depends on its content. It is also the height of the
+ *   module's placeholder while it loads, when the device has no measured height for
+ *   it yet (homes/moduleHeightCache.js). A guess: the real height depends on the
+ *   content.
  * @property {() => Promise} load - Lazy import of the component.
  */
 

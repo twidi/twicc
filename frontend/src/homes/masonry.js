@@ -11,8 +11,15 @@
 // - Each module, in list order, goes to the lowest run of `span` adjacent
 //   columns (leftmost on a tie). In one column, the list order is the
 //   vertical order.
-// - A module whose measured height is 0 (it renders nothing right now) takes
-//   no room and adds no gap.
+// - "Lowest" counts each module's `weight` when it has one: a fixed nominal
+//   height, not its content of the moment. Then the column of a module depends
+//   only on the order, the spans, the weights and the column count: when a
+//   module grows, shrinks, empties or fills, no module changes column. Only the
+//   modules below it, in its columns, move up or down. Without a weight, the
+//   measured height counts (a plain masonry).
+// - The vertical position always follows the measured heights. A module whose
+//   measured height is 0 (it renders nothing right now) takes no room and adds
+//   no gap, but its weight still counts for the choice of the columns.
 
 export const MAX_COLUMNS = 6
 export const FULL_SPAN = 'full'
@@ -39,34 +46,45 @@ export function effectiveSpan(span, columns) {
 /**
  * Place modules on the grid.
  *
- * @param {Array<{key: string, span: number|'full', height: number}>} items - In list order.
+ * @param {Array<{key: string, span: number|'full', height: number, weight?: number}>} items - In list
+ *   order. `height`: the measured height. `weight`: the nominal height used to choose the
+ *   columns (the measured height when absent).
  * @param {{columns: number, columnWidth: number, gap: number}} grid
  * @returns {{positions: Object<string, {x: number, y: number, width: number, span: number}>, height: number}}
  */
 export function layoutMasonry(items, { columns, columnWidth: colWidth, gap }) {
+    // `bottoms`: where each column really ends (measured heights). `loads`: how full each
+    // column counts for the choice of the columns (weights, else measured heights).
     const bottoms = new Array(columns).fill(0)
+    const loads = new Array(columns).fill(0)
     const positions = {}
     for (const item of items) {
         const span = effectiveSpan(item.span, columns)
         let bestStart = 0
-        let bestTop = Infinity
+        let bestLoad = Infinity
         for (let start = 0; start + span <= columns; start++) {
-            let top = 0
-            for (let c = start; c < start + span; c++) top = Math.max(top, bottoms[c])
-            if (top < bestTop) {
-                bestTop = top
+            let load = 0
+            for (let c = start; c < start + span; c++) load = Math.max(load, loads[c])
+            if (load < bestLoad) {
+                bestLoad = load
                 bestStart = start
             }
         }
+        let top = 0
+        for (let c = bestStart; c < bestStart + span; c++) top = Math.max(top, bottoms[c])
         positions[item.key] = {
             x: bestStart * (colWidth + gap),
-            y: bestTop,
+            y: top,
             width: span * colWidth + (span - 1) * gap,
             span,
         }
         const height = item.height > 0 ? item.height : 0
         if (height > 0) {
-            for (let c = bestStart; c < bestStart + span; c++) bottoms[c] = bestTop + height + gap
+            for (let c = bestStart; c < bestStart + span; c++) bottoms[c] = top + height + gap
+        }
+        const weight = item.weight === undefined ? height : Math.max(item.weight, 0)
+        if (weight > 0) {
+            for (let c = bestStart; c < bestStart + span; c++) loads[c] = bestLoad + weight + gap
         }
     }
     const height = Math.max(0, ...bottoms.map((bottom) => bottom - gap))
@@ -91,7 +109,7 @@ export function moveEntry(list, from, to) {
  * when the other modules move out of the way. The current index wins unless an
  * other one is closer by more than `hysteresis` pixels.
  *
- * @param {Array<{key, span, height}>} items - In list order, the dragged one included.
+ * @param {Array<{key, span, height, weight?}>} items - In list order, the dragged one included.
  * @param {string} draggedKey
  * @param {{x: number, y: number}} center - Center of the dragged module, in grid coordinates.
  * @param {{columns, columnWidth, gap}} grid
