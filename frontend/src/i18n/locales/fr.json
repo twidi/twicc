@@ -67,7 +67,7 @@
     "activity.history.rangeShort.365": "1 A",
     "activity.insights.streak": "Série en cours",
     "activity.insights.streakShort": "Série",
-    "activity.insights.days": "jour | jour | jours",
+    "activity.insights.days": "jour actif | jour actif | jours actifs",
     "activity.insights.bestStreak": "record : {count} jour | record : {count} jour | record : {count} jours",
     "activity.insights.busiestWeekday": "Jour le plus actif",
     "activity.insights.busiestWeekdayShort": "Top jour",

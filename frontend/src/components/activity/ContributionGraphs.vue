@@ -4,7 +4,7 @@
 // - the overview (ActivityDashboard): period selector, sessions per provider (also the
 //   provider filter of every card), KPI tiles;
 // - the history (ActivityHistory): heatmap or graph;
-// - the insights (ActivityInsights): streak, busiest weekday, record day; the last two on the
+// - the insights (ActivityInsights): busiest weekday, record day, streak; the first two on the
 //   heatmap's metric.
 // It owns the data reads (gating, events, startup polling), the provider filter and the
 // heatmap's metric.

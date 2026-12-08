@@ -1,15 +1,15 @@
 <script setup>
 // ActivityInsights.vue - Three insight cards under the history, always side by side:
-// - Current streak: the active days in a row up to today, the best run of the year, and a
-//   calendar of the last five weeks (Monday first): the streak in full color, the other
-//   active days pale, today outlined, the rest of the week dashed.
 // - Busiest weekday: the average of the metric per weekday over the last 52 weeks, the
 //   busiest one highlighted. The bars go from the quietest weekday (a short bar) to the busiest
 //   (a full one): averages close to each other still look different.
 // - Record day: the day with the highest value of the metric of the last 365, how many times an
 //   average active day it is (on the line of its value), and the bars of the 15 days around it
 //   (the record highlighted).
-// The metric of these two cards (and their color) is the heatmap's one (`metric`): sessions,
+// - Current streak: the active days in a row up to today, the best run of the year, and a
+//   calendar of the last five weeks (Monday first): the streak in full color, the other
+//   active days pale, today outlined, the rest of the week dashed.
+// The metric of the first two cards (and their color) is the heatmap's one (`metric`): sessions,
 // message turns or cost. A metric chip of the heatmap switches them too.
 // Every calendar day and bar has the statistics tooltip (ActivityTooltip, as in the history), on
 // hover or on a tap: a day's values, or a weekday's averages per day.
@@ -158,31 +158,6 @@ const { tooltip, listeners: tooltipListeners } = useAnchoredTooltip(hostRef, '[d
 
 <template>
     <div ref="hostRef" class="activity-insights" v-on="tooltipListeners">
-        <!-- Current streak -->
-        <wa-card class="insight-card" style="--metric-color: var(--sparkline-blue-gradient-color-3)">
-            <div class="insight-body">
-                <span class="insight-label">
-                    <span class="is-long">{{ $t('activity.insights.streak') }}</span>
-                    <span class="is-short">{{ $t('activity.insights.streakShort') }}</span>
-                </span>
-                <div class="insight-main">
-                    <span class="insight-value">{{ streak.current }} <small>{{ $t('activity.insights.days', streak.current) }}</small></span>
-                    <span class="insight-note">{{ $t('activity.insights.bestStreak', { count: streak.best.length }, streak.best.length) }}</span>
-                </div>
-                <div class="insight-drawing">
-                    <div class="streak-calendar">
-                        <span v-for="(initial, i) in weekdayInitials" :key="`h${i}`" class="calendar-head" aria-hidden="true">{{ initial }}</span>
-                        <i
-                            v-for="cell in calendar"
-                            :key="cell.date"
-                            :class="[`is-${cell.state}`, { 'is-today': cell.isToday }]"
-                            :data-tip="cell.state === 'future' ? null : `day:${cell.date}`"
-                        ></i>
-                    </div>
-                </div>
-            </div>
-        </wa-card>
-
         <!-- Busiest weekday -->
         <wa-card class="insight-card" :style="{ '--metric-color': metricColor }">
             <div class="insight-body">
@@ -242,6 +217,31 @@ const { tooltip, listeners: tooltipListeners } = useAnchoredTooltip(hostRef, '[d
                             :style="{ height: `${bar.height}%` }"
                             :data-tip="`day:${bar.date}`"
                         ></span>
+                    </div>
+                </div>
+            </div>
+        </wa-card>
+
+        <!-- Current streak: its own color, none of the metrics' ones (it does not follow the metric) -->
+        <wa-card class="insight-card" style="--metric-color: var(--sparkline-purple-gradient-color-3)">
+            <div class="insight-body">
+                <span class="insight-label">
+                    <span class="is-long">{{ $t('activity.insights.streak') }}</span>
+                    <span class="is-short">{{ $t('activity.insights.streakShort') }}</span>
+                </span>
+                <div class="insight-main">
+                    <span class="insight-value">{{ streak.current }} <small>{{ $t('activity.insights.days', streak.current) }}</small></span>
+                    <span class="insight-note">{{ $t('activity.insights.bestStreak', { count: streak.best.length }, streak.best.length) }}</span>
+                </div>
+                <div class="insight-drawing">
+                    <div class="streak-calendar">
+                        <span v-for="(initial, i) in weekdayInitials" :key="`h${i}`" class="calendar-head" aria-hidden="true">{{ initial }}</span>
+                        <i
+                            v-for="cell in calendar"
+                            :key="cell.date"
+                            :class="[`is-${cell.state}`, { 'is-today': cell.isToday }]"
+                            :data-tip="cell.state === 'future' ? null : `day:${cell.date}`"
+                        ></i>
                     </div>
                 </div>
             </div>
@@ -463,6 +463,9 @@ const { tooltip, listeners: tooltipListeners } = useAnchoredTooltip(hostRef, '[d
     }
     .insight-value {
         font-size: var(--wa-font-size-l);
+        small {
+            font-size: 0.66rem; /* "active days" stays on the line of its number */
+        }
     }
     .is-long {
         display: none;

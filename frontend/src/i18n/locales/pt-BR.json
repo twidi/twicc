@@ -67,7 +67,7 @@
     "activity.history.rangeShort.365": "1 A",
     "activity.insights.streak": "Sequência atual",
     "activity.insights.streakShort": "Sequência",
-    "activity.insights.days": "dias | dia | dias",
+    "activity.insights.days": "dias ativos | dia ativo | dias ativos",
     "activity.insights.bestStreak": "recorde: {count} dias | recorde: {count} dia | recorde: {count} dias",
     "activity.insights.busiestWeekday": "Dia mais ativo",
     "activity.insights.busiestWeekdayShort": "Top dia",
