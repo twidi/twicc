@@ -335,17 +335,16 @@ def known_tree(tmp_path, provider, kind):
 
 
 def locked_slice(tree, *, is_subagent, parent_session_id=None):
-    hooked = []
     token = db_writer._db_write_lock_lease.set(db_writer._LockLease())
     try:
         with CaptureQueriesContext(connection) as captured:
             locked = watcher_module._locked_slice(
                 tree.compute, tree.measured, tree.project.id, tree.path, 500, None, None, None, None,
-                parent_session_id, is_subagent, lambda session, result: hooked.append(session),
+                parent_session_id, is_subagent,
             )
     finally:
         db_writer._db_write_lock_lease.reset(token)
-    return locked, hooked, captured.captured_queries
+    return locked, captured.captured_queries
 
 
 def session_selects(sql):
@@ -372,7 +371,7 @@ def test_a_locked_slice_reads_each_session_row_once(provider, kind, tmp_path, mo
     tree = known_tree(tmp_path, provider, kind)
     calls = SliceCall(monkeypatch, tree.compute)
     is_subagent = kind == "child"
-    locked, hooked, queries = locked_slice(tree, is_subagent=is_subagent,
+    locked, queries = locked_slice(tree, is_subagent=is_subagent,
                                            parent_session_id=tree.root_id if is_subagent else None)
     sql = [query["sql"] for query in queries if not any(query is own for own in calls.own_queries)]
     assert locked.result is not None and locked.read_error is None
@@ -385,7 +384,7 @@ def test_a_locked_slice_reads_each_session_row_once(provider, kind, tmp_path, mo
     # B: the slice got a copy of the row read under the lease, with the values a read would give.
     assert calls.slice_session_reads == 0
     call, = calls.calls
-    assert call["session"] is not locked.session and call["session"] is not hooked[0]
+    assert call["session"] is not locked.session
     assert call["values"] == call["db_values"]
     # E: the parent's native metadata row, as a read would give it.
     assert call["parent_metadata"] == call["db_parent_metadata"]
@@ -411,10 +410,10 @@ def test_a_parent_lookup_failure_returns_before_any_write(failure, tmp_path, mon
     if failure == "missing":
         # The root resolved, then its row is not found (a deletion between the two reads).
         monkeypatch.setattr(watcher_module, "resolve_flat_parent_id", lambda parent_session_id: "gone-root")
-    locked, hooked, queries = locked_slice(tree, is_subagent=True, parent_session_id=parent_id)
+    locked, queries = locked_slice(tree, is_subagent=True, parent_session_id=parent_id)
     sql = [query["sql"] for query in queries]
     assert locked.parent_failure == failure
-    assert (locked.session, locked.result, hooked) == (None, None, [])
+    assert (locked.session, locked.result) == (None, None)
     assert locked.parent_root_id == (None if failure == "unresolved" else "gone-root")
     assert sql and all(query.startswith("SELECT") for query in sql), sql
     assert Session.objects.get(pk=tree.measured).last_offset == before.last_offset
@@ -426,7 +425,7 @@ def test_a_parent_lookup_failure_returns_before_any_write(failure, tmp_path, mon
 def test_the_creation_path_gets_the_whole_parent_row(tmp_path):
     tree = known_tree(tmp_path, Provider.CLAUDE_CODE, "child")
     Session.objects.filter(pk=tree.measured).delete()
-    locked, hooked, queries = locked_slice(tree, is_subagent=True, parent_session_id=tree.root_id)
+    locked, queries = locked_slice(tree, is_subagent=True, parent_session_id=tree.root_id)
     sql = [query["sql"] for query in queries]
     assert (locked.session, locked.result, locked.parent_failure) == (None, None, None)
     assert locked.parent_session.get_deferred_fields() == set()

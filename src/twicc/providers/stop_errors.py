@@ -7,10 +7,8 @@ sentence per category. The categories and the mapping are those of the
 timeline speech error stops spec, sections 5.1 and 5.2
 (``docs/plans/2026-11-21-timeline-speech-stop-errors-spec.md``).
 
-This module is pure, stdlib only: compute workers import it, so it must not
-import Django or any provider SDK. Its callers are the Claude SDK agent, the
-Claude hybrid agent, the Codex agent, and
-``ClaudeCodeSessionCompute.extract_completion_observations``.
+This module is pure, stdlib only: it must not import Django or any provider
+SDK. Its callers are the Claude SDK agent and the Codex agent.
 
 Each table line is a frozenset of exact strings. A string lookup runs only
 after an ``isinstance(value, str)`` check. An unknown or malformed value never
@@ -73,12 +71,10 @@ _CLAUDE_AUTH = frozenset({
 })
 _CLAUDE_LIMIT = frozenset({"rate_limit", "billing_error"})
 _CLAUDE_UNAVAILABLE = frozenset({"overloaded", "server_error"})
-_CLAUDE_CONTEXT_ERROR = "invalid_request"
-_CLAUDE_CONTEXT_API_ERROR = "message_over_context_limit"
 _CLAUDE_REFUSED = frozenset({"invalid_request", "model_not_found", "account_on_hold"})
 _CLAUDE_PROVIDER = frozenset({"max_output_tokens"})
 
-# First match wins: the context line comes before the refused line.
+# First match wins.
 _CLAUDE_TABLE: tuple[tuple[frozenset[str], str], ...] = (
     (_CLAUDE_AUTH, AUTH),
     (_CLAUDE_LIMIT, LIMIT),
@@ -88,17 +84,14 @@ _CLAUDE_TABLE: tuple[tuple[frozenset[str], str], ...] = (
 )
 
 
-def claude_stop_error(error: object, *, api_error_status: object = None, api_error: object = None) -> str:
+def claude_stop_error(error: object, *, api_error_status: object = None) -> str:
     """Map a Claude CLI ``error`` value to a stop category.
 
-    ``api_error_status`` is ``ResultMessage.api_error_status`` (SDK path) or
-    ``apiErrorStatus`` (hybrid line). ``api_error`` is ``apiError`` of the
-    hybrid line (the SDK message has none). ``unknown``, an absent, a
-    non-string or any other ``error`` falls to the HTTP status rule.
+    ``api_error_status`` is ``ResultMessage.api_error_status``. ``unknown``,
+    an absent, a non-string or any other ``error`` falls to the HTTP status
+    rule.
     """
     if isinstance(error, str):
-        if error == _CLAUDE_CONTEXT_ERROR and api_error == _CLAUDE_CONTEXT_API_ERROR:
-            return CONTEXT
         for values, category in _CLAUDE_TABLE:
             if error in values:
                 return category

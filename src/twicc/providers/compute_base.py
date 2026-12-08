@@ -2274,9 +2274,6 @@ class BaseSessionCompute:
     def extract_provider_title_observations(self, parsed, session, line_num, parents):
         return ()
 
-    def extract_completion_observations(self, parsed, line_num):
-        return ()
-
     def is_shell_signal_record(self, parsed: dict, *, subagent: bool) -> bool:
         """Whether a new stored record can announce a background shell's end (any session) or start
         (``subagent``): the live shell relay reads only these. A type check, nothing parsed.
@@ -4987,7 +4984,6 @@ class BaseSessionCompute:
         async_question_facts = []
         is_question_root = session.type == SessionType.SESSION and not session.parent_session_id
         question_scope: dict = {}
-        completion_observations = []
 
         # Track title updates (session_id -> title)
         placeholder_titles: dict[str, str] = {}
@@ -5089,9 +5085,6 @@ class BaseSessionCompute:
                 content=line,
             )
             source_texts[current_line_num] = line
-
-            if session.hybrid and session.type == SessionType.SESSION and not session.parent_session_id:
-                completion_observations.extend(self.extract_completion_observations(parsed, current_line_num))
 
             # Extract timestamp first so transform_inline can stash it in
             # processed_items (used by the screenshot substitution
@@ -5689,20 +5682,19 @@ class BaseSessionCompute:
         subagent = bool(session.parent_session_id)
         # Exclude new items from modified_line_nums
         return LiveSyncUpdates(
-            sorted(new_line_nums),
-            sorted(modified_line_nums - new_line_nums),
-            agent_link_updates,
-            workflow_link_updates,
-            tool_result_updates,
-            stop_step.stopped,
-            found_compact_summary,
-            agent_interaction_updates,
-            stop_step.run_state_payloads,
-            agent_run_signals.agents_resumed,
-            title_updated_session_ids,
-            tuple(unresolved_launcher_lookups),
-            tuple(record for record in completion_observations if record.line_num in new_line_nums),
-            tuple(signal for signal in workflow_signals if signal.line_num in new_line_nums),
+            new_line_nums=sorted(new_line_nums),
+            modified_line_nums=sorted(modified_line_nums - new_line_nums),
+            agent_link_updates=agent_link_updates,
+            workflow_link_updates=workflow_link_updates,
+            tool_result_updates=tool_result_updates,
+            agent_stopped_updates=stop_step.stopped,
+            found_compact_summary=found_compact_summary,
+            agent_interaction_updates=agent_interaction_updates,
+            agent_run_state_updates=stop_step.run_state_payloads,
+            agents_resumed=agent_run_signals.agents_resumed,
+            title_updated_session_ids=title_updated_session_ids,
+            unresolved_launcher_lookups=tuple(unresolved_launcher_lookups),
+            workflow_signals=tuple(signal for signal in workflow_signals if signal.line_num in new_line_nums),
             new_user_messages=any(
                 item.kind == ItemKind.USER_MESSAGE for item in items_only if item.line_num in new_line_nums
             ),

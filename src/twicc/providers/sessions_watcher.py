@@ -23,8 +23,7 @@ import asyncio
 import copy
 import logging
 import time
-from collections.abc import Callable, Mapping
-from contextvars import copy_context
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
@@ -514,7 +513,6 @@ def _locked_slice(
     compute: BaseSessionCompute, session_id: str, project_id: str, path: Path, line_limit: int,
     timeline_since, verified_final_refs, get_input_origins, read_path: Path | None,
     parent_session_id: str | None, is_subagent: bool,
-    committed: Callable[[Session, LiveSyncResult], None],
 ) -> LockedSlice:
     """The locked database work of a live slice, in one call on the writer's worker.
 
@@ -524,10 +522,8 @@ def _locked_slice(
     loop to a thread and back (about 1.4 ms each, writer lock held). It stops after a step whose
     outcome needs the event loop before the next one: a subagent without a resolved root or a
     root row (before any write), no session row (the creation path), or a project row just
-    created (announced before the slice). ``committed`` gets the slice's session (as it was
-    before the slice) and result as soon as the slice committed, before the reads: it records the
-    committed provider facts on the event loop, which a slow read cannot delay. A failed read is
-    returned, not raised: the slice committed, its follow-up runs first.
+    created (announced before the slice). A failed read is returned, not raised: the slice
+    committed, its follow-up runs first.
 
     The slice gets the session row read here (a copy: this one stays the row before the slice)
     and the parent's native metadata row: nothing writes either between their read and the slice
@@ -559,8 +555,6 @@ def _locked_slice(
                                       **({"read_path": read_path} if read_path is not None else {}),
                                       session=copy.copy(session),
                                       parent_metadata=None if parent is None else native_metadata_row(parent))
-    # The reads below refresh ``session`` in place: the hook gets the row as it was before the slice.
-    committed(copy.copy(session), result)
     # As between two hops: never read inside a transaction the slice left open.
     close_if_broken()
     updates = result.updates
@@ -840,10 +834,6 @@ class BaseSessionsWatcher:
         incremental-sync path only; implementations must never block the
         ingest path on agent locks (fire-and-forget a task instead).
         """
-        return
-
-    def _after_live_slice_committed(self, session: Session, result: LiveSyncResult) -> None:
-        """Record committed provider facts synchronously before any later await."""
         return
 
     def _overrides_hook(self, name: str) -> bool:
@@ -1167,33 +1157,13 @@ class BaseSessionsWatcher:
         from twicc.agent.registry import get_agent_manager_registry
 
         manager = get_agent_manager_registry().get(compute.provider)
-        loop = asyncio.get_running_loop()
-        hook_errors: list[BaseException] = []
-
-        def record_committed(committed_session: Session, committed_result: LiveSyncResult) -> None:
-            try:
-                self._after_live_slice_committed(committed_session, committed_result)
-            except BaseException as error:  # noqa: BLE001 - raised below, where the hook ran before
-                hook_errors.append(error)
-
-        # The base hook does nothing: no loop callback then (each one writes to the loop's wake-up pipe).
-        hooked = self._overrides_hook('_after_live_slice_committed')
-
-        def committed(committed_session: Session, committed_result: LiveSyncResult) -> None:
-            # Called on the worker once the slice committed. The hook runs on the event loop before
-            # the hop returns (the loop runs it first), in a copy of the worker's context: a copy of
-            # this coroutine's context at the hop. It reads the same context variables; a variable
-            # it sets stays in that copy and no longer reaches this coroutine.
-            if hooked:
-                loop.call_soon_threadsafe(record_committed, committed_session, committed_result,
-                                          context=copy_context())
 
         with sync_timing_context(compute.provider, parsed.session_id):
             locked = await run_compute_sync(
                 _locked_slice, compute, parsed.session_id, parsed.project_id, path, self._line_limits.get(path, 500),
                 self.timeline_since, manager.timeline_verified_message_refs(parsed.session_id),
                 lambda: manager.timeline_input_origins(parsed.session_id), read_path,
-                parsed.parent_session_id if is_subagent else None, is_subagent, committed,
+                parsed.parent_session_id if is_subagent else None, is_subagent,
             )
         if is_subagent:
             if locked.parent_root_id is not None:
@@ -1279,15 +1249,11 @@ class BaseSessionsWatcher:
                         from twicc.providers.compute_work import notify_committed_source_changed
                         notify_committed_source_changed(compute.provider, session.id)
                     raise
-                self._after_live_slice_committed(session, result)
                 log_slow('slice', result.elapsed_ms, lines=result.lines_processed,
                          bytes=result.bytes_consumed, backlog=result.has_more)
         else:
             old_title, bounded, limit, result = locked.old_title, locked.bounded, locked.limit, locked.result
             with sync_timing_context(compute.provider, session.id):
-                # The hook already ran (``committed``); its failure stops here, as when it ran here.
-                if hook_errors:
-                    raise hook_errors[0]
                 log_slow('slice', result.elapsed_ms, lines=result.lines_processed,
                          bytes=result.bytes_consumed, backlog=result.has_more)
         from twicc.providers.compute_work import notify_committed_source_changed

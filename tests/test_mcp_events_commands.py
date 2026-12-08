@@ -37,16 +37,3 @@ def test_codex_injected_and_rewritten(command):
 def test_malformed_content(provider, content):
     assert not get_provider_helpers(provider).is_command_message(content)
 
-
-@pytest.mark.parametrize("text,kinds", [
-    ("Work on this", {"user_message"}),
-    ("<command-name>/rename</command-name>", {"command"}),
-    ("[Request interrupted by user]", {"end", "interrupted", "provider_error"}),
-])
-def test_hybrid_observations_preserve_prompt_command_and_interruption_signals(text, kinds):
-    """What a live slice hands the hybrid agent (``LiveSyncUpdates.completion_observations``)."""
-    from twicc.providers.claude_code.compute import ClaudeCodeSessionCompute
-
-    observations = ClaudeCodeSessionCompute().extract_completion_observations(
-        {"type": "user", "message": {"content": text}}, 1)
-    assert len({record.kind for record in observations} & kinds) == 1

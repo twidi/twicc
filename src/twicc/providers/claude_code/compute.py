@@ -149,8 +149,7 @@ from .subagent_meta import read_subagent_meta, read_subagent_metas, subagents_di
 
 # Turn-abort breadcrumbs the CLI writes as user messages when a turn is
 # interrupted: "[Request interrupted by user]", "[Request interrupted by
-# user for tool use]". Also matched by the hybrid JSONL bridge (a turn that
-# ends this way never writes a turn_duration line).
+# user for tool use]".
 INTERRUPTION_MARKER_PREFIX = '[Request interrupted by user'
 
 logger = logging.getLogger(__name__)
@@ -242,32 +241,6 @@ def extract_text_from_content(content: str | list | None) -> str | None:
                 if isinstance(text, str):
                     return text.strip()
 
-    return None
-
-
-def _code_mode_progress_tools(parsed: dict) -> tuple[str, ...] | None:
-    """Tools a raw Code Mode REPL / Poll result proves answered, ``None`` for any other line.
-
-    Recognised by raw shape (spec §5.6): REPL dispatch (``code`` +
-    ``asyncDispatched``), sync REPL result (``code`` + ``<repl-output>``), Poll
-    result (``eventCount``). ``toolsUsed`` = tools used since the previous delivery.
-    """
-    tool_use_result = parsed.get('toolUseResult')
-    if not isinstance(tool_use_result, dict):
-        return None
-    used = tool_use_result.get('toolsUsed')
-    used = tuple(name for name in used if isinstance(name, str)) if isinstance(used, list) else ()
-    if 'code' in tool_use_result:
-        if tool_use_result.get('asyncDispatched') is True:
-            return (REPL_TOOL_NAME,)
-        content = get_message_content_list(parsed, 'user') or ()
-        first = next((block for block in content if isinstance(block, dict) and block.get('type') == 'tool_result'), None)
-        text = first.get('content') if first else None
-        if isinstance(text, str) and text.lstrip().startswith('<repl-output>'):
-            return (REPL_TOOL_NAME, *used)
-        return None
-    if 'eventCount' in tool_use_result:
-        return tuple(name for name in used if name != POLL_TOOL_NAME)
     return None
 
 
@@ -3595,82 +3568,6 @@ class ClaudeCodeSessionCompute(BaseSessionCompute):
             ):
                 return False
         return None
-
-    def extract_completion_observations(self, parsed, line_num):
-        """Extract root lifecycle facts before display rewrites lose native identity."""
-        from twicc.providers.live_sync import CompletionObservation
-        from twicc.providers.stop_errors import claude_resume_blocked, claude_stop_error
-
-        if parsed.get('parent_tool_use_id') or parsed.get('isSidechain'):
-            return ()
-        kind = parsed.get('type')
-        message = parsed.get('message')
-        message = message if isinstance(message, dict) else {}
-        content = message.get('content')
-        text = extract_text_from_content(content)
-        ref_kind, native_id = '', ''
-        if isinstance(parsed.get('uuid'), str) and parsed['uuid']:
-            ref_kind, native_id = 'claude_uuid', parsed['uuid']
-        elif isinstance(message.get('id'), str) and message['id']:
-            ref_kind, native_id = 'claude_message', message['id']
-
-        def event(name, *, native=True):
-            return (CompletionObservation(name, ref_kind if native else '', native_id if native else '', line_num),)
-
-        if is_synthetic_line(parsed):
-            # Code Mode synthetic pairs: the nested call proves its prompt
-            # answered; neither line is turn activity (design doc §5.6).
-            if kind == 'assistant':
-                names = tuple(
-                    block['name'] for block in content or ()
-                    if isinstance(block, dict) and block.get('type') == 'tool_use' and isinstance(block.get('name'), str)
-                )
-                return (CompletionObservation('tool_progress', '', '', line_num, tool_names=names),) if names else ()
-            return ()
-        if parsed.get('isApiErrorMessage'):
-            stop_error = claude_stop_error(
-                parsed.get('error'),
-                api_error_status=parsed.get('apiErrorStatus'),
-                api_error=parsed.get('apiError'),
-            )
-            return (CompletionObservation('provider_error', '', '', line_num, stop_error,
-                                          resume_blocked=claude_resume_blocked(parsed.get('error'))),)
-        if kind == 'user' and parsed.get('isCompactSummary'):
-            return event('compaction', native=False)
-        if kind == 'user' and text and is_interruption_marker(text):
-            return event('interrupted', native=False)
-        if kind == 'system' and parsed.get('subtype') == 'turn_duration':
-            return event('end', native=False)
-        if (
-            (kind == 'user' or (kind == 'system' and parsed.get('subtype') == 'local_command'))
-            and text and text.startswith('<local-command-stdout>')
-        ):
-            return event('command_ack', native=False)
-        if kind == 'user' and is_command_message(orjson.dumps(parsed).decode()):
-            return event('command', native=False)
-        if kind == 'assistant':
-            from twicc.providers.helpers import get_provider_helpers
-
-            verdict = get_provider_helpers(self.provider).is_final_assistant_message(parsed)
-            if verdict is False:
-                return event('continuing')
-            if text and text.strip():
-                return (CompletionObservation('final' if verdict is True else 'candidate_final',
-                                              ref_kind or 'unresolved', native_id, line_num),)
-            return event('activity')
-        if self.is_tool_result_item(parsed):
-            code_mode_names = _code_mode_progress_tools(parsed)
-            if code_mode_names is not None:
-                return (CompletionObservation('tool_progress', '', '', line_num, tool_names=code_mode_names),)
-            return event('progress')
-        if kind == 'user' and self.compute_item_kind(parsed) == ItemKind.USER_MESSAGE:
-            from twicc.cli._drop_request.sender_header import SHELL_NOTICE_HEADER
-            from twicc.context_injection import strip_context_blocks
-
-            if text and strip_context_blocks(text).lstrip().startswith(SHELL_NOTICE_HEADER):
-                return event('internal_user_message')
-            return event('user_message')
-        return ()
 
     def extract_provider_title_observations(self, parsed, session, line_num, parents):
         from .title_sync import SourceCursor

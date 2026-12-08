@@ -145,6 +145,27 @@ def test_without_a_watcher_start_nothing_is_recorded(transcript):
     assert _workflow_rows() == []
 
 
+def test_workflow_signals_still_record_their_timeline_row(transcript, monkeypatch):
+    """A live slice hands its workflow signals to the timeline writer, by name, and the row exists.
+
+    Pins the ``LiveSyncUpdates.workflow_signals`` field of the slice result, built by keyword: a
+    removed field before it must not shift the signals into another field.
+    """
+    from twicc.core.services import timeline_workflows
+
+    received = []
+    original = timeline_workflows.record_workflow_signals
+
+    def spy(session, signals, *, timeline_since):
+        received.append((session.id, [(signal.kind, signal.task_id) for signal in signals]))
+        return original(session, signals, timeline_since=timeline_since)
+
+    monkeypatch.setattr(timeline_workflows, "record_workflow_signals", spy)
+    transcript.append(*transcript.launch("toolu_a", "w1"))
+    assert received == [("wf-session", [("started", "w1")])]
+    assert _workflow_rows() == [("workflow.started", "w1", "new", None, "", "exact")]
+
+
 def _started(session_id, task_id, **data):
     return record_event_sync(
         TimelineKind.WORKFLOW_STARTED, session_id=session_id, actor="agent",

@@ -24,24 +24,6 @@ class RawLiveSlice(NamedTuple):
     bytes_consumed: int
 
 
-class CompletionObservation(NamedTuple):
-    """Bounded native lifecycle facts; safe to import in compute workers.
-
-    ``stop_error`` is the stop category of a ``provider_error`` observation (``""`` on every other kind).
-    """
-
-    kind: str
-    ref_kind: str = ""
-    native_id: str = ""
-    line_num: int = 0
-    stop_error: str = ""
-    # ``tool_progress`` only: the tools whose pending prompts the line proves answered.
-    tool_names: tuple[str, ...] = ()
-    # ``provider_error`` only: a spend or billing limit that only the user may resume
-    # (auto-resume design 2026-12-02 §4.4).
-    resume_blocked: bool = False
-
-
 class WorkflowTimelineSignal(NamedTuple):
     """One workflow lifecycle fact of a transcript line, for the timeline (``timeline_workflows``).
 
@@ -81,7 +63,6 @@ class LiveSyncUpdates(NamedTuple):
     agents_resumed: list[tuple[str, str]]
     title_updated_session_ids: tuple[str, ...] = ()
     unresolved_launcher_lookups: tuple = ()
-    completion_observations: tuple[CompletionObservation, ...] = ()
     workflow_signals: tuple[WorkflowTimelineSignal, ...] = ()
     # A new line is a user message: the only lines that can make a title check due.
     new_user_messages: bool = False
@@ -149,18 +130,24 @@ def merge_live_updates(left: LiveSyncUpdates, right: LiveSyncUpdates) -> LiveSyn
     """Combine committed slice payloads for the temporary watcher drain bridge."""
     new_lines = sorted(set(left.new_line_nums) | set(right.new_line_nums))
     return LiveSyncUpdates(
-        new_lines, sorted((set(left.modified_line_nums) | set(right.modified_line_nums)) - set(new_lines)),
-        left.agent_link_updates + right.agent_link_updates,
-        left.workflow_link_updates + right.workflow_link_updates,
-        left.tool_result_updates + right.tool_result_updates,
-        left.agent_stopped_updates + right.agent_stopped_updates,
-        left.found_compact_summary or right.found_compact_summary,
-        left.agent_interaction_updates + right.agent_interaction_updates,
-        left.agent_run_state_updates + right.agent_run_state_updates,
-        left.agents_resumed + right.agents_resumed,
-        tuple(dict.fromkeys((*left.title_updated_session_ids, *right.title_updated_session_ids))),
-        tuple(dict.fromkeys((*left.unresolved_launcher_lookups, *right.unresolved_launcher_lookups))),
-        left.completion_observations + right.completion_observations,
+        new_line_nums=new_lines,
+        modified_line_nums=sorted(
+            (set(left.modified_line_nums) | set(right.modified_line_nums)) - set(new_lines)
+        ),
+        agent_link_updates=left.agent_link_updates + right.agent_link_updates,
+        workflow_link_updates=left.workflow_link_updates + right.workflow_link_updates,
+        tool_result_updates=left.tool_result_updates + right.tool_result_updates,
+        agent_stopped_updates=left.agent_stopped_updates + right.agent_stopped_updates,
+        found_compact_summary=left.found_compact_summary or right.found_compact_summary,
+        agent_interaction_updates=left.agent_interaction_updates + right.agent_interaction_updates,
+        agent_run_state_updates=left.agent_run_state_updates + right.agent_run_state_updates,
+        agents_resumed=left.agents_resumed + right.agents_resumed,
+        title_updated_session_ids=tuple(
+            dict.fromkeys((*left.title_updated_session_ids, *right.title_updated_session_ids))
+        ),
+        unresolved_launcher_lookups=tuple(
+            dict.fromkeys((*left.unresolved_launcher_lookups, *right.unresolved_launcher_lookups))
+        ),
         new_user_messages=left.new_user_messages or right.new_user_messages,
         search_messages=left.search_messages + right.search_messages,
         shell_records=left.shell_records + right.shell_records,

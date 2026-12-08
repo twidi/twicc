@@ -17,11 +17,6 @@ def test_the_categories_are_the_seven_of_the_spec():
 def test_every_claude_cli_value_maps_to_its_category(error, category):
     assert claude_stop_error(error) == category
 
-def test_a_context_overflow_needs_the_api_error_marker():
-    assert claude_stop_error("invalid_request", api_error="message_over_context_limit") == "context"
-    assert claude_stop_error("invalid_request", api_error="something_else") == "refused"
-    assert claude_stop_error("rate_limit", api_error="message_over_context_limit") == "limit"
-
 @pytest.mark.parametrize(("error", "status", "category"), [
     ("unknown", 529, "unavailable"), (None, 401, "auth"), (None, 403, "auth"), ("future_value", 429, "limit"),
     ("unknown", 500, "unavailable"), (None, 599, "unavailable"), (None, 404, "refused"), (None, 400, "refused"),
