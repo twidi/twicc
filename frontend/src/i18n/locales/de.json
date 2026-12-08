@@ -4752,7 +4752,6 @@
     "backend.websocket.unknown_provider": "Unbekannter Anbieter: {provider}",
     "backend.websocket.project_directory_missing": "Projekt {project_id} nicht gefunden oder ohne konfiguriertes Verzeichnis",
     "backend.websocket.send_failed": "Nachricht konnte nicht gesendet werden: {detail}",
-    "backend.websocket.session_missing": "Sitzung {session_id} nicht gefunden",
     "backend.projects.name_length": "Der Name darf höchstens {maximum} Zeichen lang sein (erhalten: {length}).",
     "backend.projects.id_missing": "Projekt {project_id} nicht gefunden.",
     "backend.projects.duplicate_name": "Ein anderes Projekt verwendet diesen Namen bereits.",

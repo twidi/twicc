@@ -231,7 +231,7 @@ test('failed mute updates retain backend message identity through rollback and l
     const sessions = { session_1: { id: 'session_1', mute_on_user_turn: false } }
     const apiFetch = async () => ({ ok: false, json: async () => ({
         error: 'Session session_1 not found', code: 'session_not_found',
-        ui_message: { key: 'backend.websocket.session_missing', params: { session_id: 'session_1' } },
+        ui_message: { key: 'backend.claude.session_already_active', params: { session_id: 'session_1' } },
     }) })
     let failure
     await assert.rejects(applySessionMuteOnUserTurn(sessions, apiFetch, 'project_1', 'session_1', true, refuseRow), error => {
@@ -239,9 +239,9 @@ test('failed mute updates retain backend message identity through rollback and l
         return error instanceof Error && error.code === 'session_not_found'
     })
     assert.equal(sessions.session_1.mute_on_user_turn, false)
-    assert.equal(resolveUiMessage(failure.uiMessage), i18n.global.t('backend.websocket.session_missing', { session_id: 'session_1' }))
+    assert.equal(resolveUiMessage(failure.uiMessage), i18n.global.t('backend.claude.session_already_active', { session_id: 'session_1' }))
     i18n.global.locale.value = 'pt-BR'
-    assert.equal(failure.message, i18n.global.t('backend.websocket.session_missing', { session_id: 'session_1' }))
+    assert.equal(failure.message, i18n.global.t('backend.claude.session_already_active', { session_id: 'session_1' }))
     assert.equal(resolveUiMessage(failure.uiMessage), failure.message)
 })
 

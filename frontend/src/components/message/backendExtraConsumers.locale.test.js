@@ -34,7 +34,7 @@ test('history API failure renders translated prose after a locale change without
     const state = { loading: Vue.ref(false), error: Vue.ref(null), allMessages: Vue.ref([]) }
     let requests = 0
     let payload = { error: 'Session missing', ui_message: {
-        key: 'backend.websocket.session_missing', params: { session_id: 'session_1' },
+        key: 'backend.claude.session_already_active', params: { session_id: 'session_1' },
     } }
     const fetchMessages = runInNewContext(`(${fn})`, { ...state, remoteUiMessage,
         props: { projectId: 'project_1', sessionId: 'session_1' },
@@ -44,11 +44,11 @@ test('history API failure renders translated prose after a locale change without
     const template = source.match(/<div class="picker-status picker-error">[^]*?<\/div>/)?.[0]
     assert.ok(template)
     const render = renderer(template, { error: state.error })
-    const english = i18n.global.t('backend.websocket.session_missing', { session_id: 'session_1' })
+    const english = i18n.global.t('backend.claude.session_already_active', { session_id: 'session_1' })
     assert.ok((await render()).includes(english))
     i18n.global.locale.value = 'pt-BR'
     const html = await render()
-    assert.ok(html.includes(i18n.global.t('backend.websocket.session_missing', { session_id: 'session_1' })))
+    assert.ok(html.includes(i18n.global.t('backend.claude.session_already_active', { session_id: 'session_1' })))
     assert.ok(!html.includes('local-ui-message'))
     assert.equal(requests, 1)
 

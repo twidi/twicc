@@ -67,9 +67,9 @@ test('failed-send messages retain external parameters and follow locale changes'
     assert.equal(values.displayMessage.value, 'External prose')
     const params = { session_id: 'session_1' }
     failedSend.value = JSON.parse(JSON.stringify({ message: 'Retained English fallback',
-        ui_message: { key: 'backend.websocket.session_missing', params } }))
-    assert.equal(values.displayMessage.value, composer.t('backend.websocket.session_missing', params))
+        ui_message: { key: 'backend.claude.session_already_active', params } }))
+    assert.equal(values.displayMessage.value, composer.t('backend.claude.session_already_active', params))
     composer.locale.value = 'en'
-    assert.equal(values.displayMessage.value, composer.t('backend.websocket.session_missing', params))
+    assert.equal(values.displayMessage.value, composer.t('backend.claude.session_already_active', params))
     assert.equal(failedSend.value.message, 'Retained English fallback')
 })

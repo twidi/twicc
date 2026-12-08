@@ -4752,7 +4752,6 @@
     "backend.websocket.unknown_provider": "Fournisseur inconnu : {provider}",
     "backend.websocket.project_directory_missing": "Projet {project_id} introuvable ou sans répertoire configuré",
     "backend.websocket.send_failed": "Impossible d'envoyer le message : {detail}",
-    "backend.websocket.session_missing": "Session {session_id} introuvable",
     "backend.projects.name_length": "Le nom doit comporter {maximum} caractères au maximum ({length} saisis).",
     "backend.projects.id_missing": "Projet {project_id} introuvable.",
     "backend.projects.duplicate_name": "Un autre projet utilise déjà ce nom.",
