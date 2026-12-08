@@ -72,23 +72,6 @@ async def watch_transcript(watcher, config_dir, session_id, *, until, marker=Non
         await asyncio.sleep(0.02)
 
 
-async def settle_agent_end(agent, timeout=10.0):
-    """Wait until every task of the dead ``agent`` has ended, before the DB writer stops.
-
-    ``wait_for_dead`` returns after the first DEAD transition. An agent can transition
-    twice (a kill, then its completion timer), and the later work still writes (final
-    title drain, ``last_stopped_at``): wait for every task named after the session too.
-    """
-    assert await agent.wait_for_dead(), "the agent's DEAD callback never completed"
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
-    current = asyncio.current_task()
-    while pending := [task for task in asyncio.all_tasks()
-                      if agent.session_id in task.get_name() and task is not current and not task.done()]:
-        assert loop.time() < deadline, [task.get_name() for task in pending]
-        await asyncio.wait(pending, timeout=deadline - loop.time())
-
-
 @pytest.mark.parametrize("mode", ["image", "approval", "stop", "error", "deferred"])
 def test_claude_agent_sdk_scenario(tmp_path, provider_home, monkeypatch, caplog, mode):
     """``deferred``: a plain turn whose transcript is not indexed at the candidate deadline.
@@ -359,7 +342,7 @@ def test_claude_agent_sdk_scenario(tmp_path, provider_home, monkeypatch, caplog,
                     await agent.interrupt_or_kill("manual")
                 # As the backend stops: the agent's end completes, then the manager stops its
                 # monitors, before the DB writer stops.
-                await settle_agent_end(agent)
+                assert await agent.wait_for_dead(), "the agent's DEAD callback never completed"
                 await manager.shutdown()
                 await agent._shutdown_sdk_client()
             finally:
