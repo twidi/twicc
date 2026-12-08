@@ -52,7 +52,7 @@ const short = computed(() => columns.value === 1)
 
 <style scoped>
 .timeline-module-panel {
-    height: 600px;
+    height: 30rem;
     display: flex;
     flex-direction: column;
     overflow: hidden;

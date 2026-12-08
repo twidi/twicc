@@ -129,7 +129,7 @@ home cannot collide with a home a user already created.
 | `bookmarks` | `BookmarksModule`: every bookmarked artifact, grouped (see "Bookmarked artifacts module") | 1 |
 | `peerInbox` | `PeerInboxModule`: the peer inbox (see "Peer inbox module") | 1 |
 | `shares` | `SharesModule`: the public links, grouped by shared object (see "Shared links module") | 1 |
-| `timeline` | `TimelinePanel` for all projects, 600px box (see below) | 1 |
+| `timeline` | `TimelinePanel` for all projects, 30rem box (see below) | 1 |
 | `quotas` | `QuotasModule`: the usage quotas, compact (see "Quota modules") | 1 |
 | `quotaDetails` | `QuotaDetailsModule`: the usage quotas, detailed (see "Quota modules") | full |
 | `statistics` | `ContributionGraphs` for all projects | full |
@@ -157,7 +157,7 @@ home cannot collide with a home a user already created.
   `--block-card-border`), under the module title. The separator lines stop
   where the rows' content does (project icon, state icon), and the first one
   has no top margin.
-- The list is as high as its rows, up to 600px; past that, it scrolls. At its
+- The list is as high as its rows, up to 30rem; past that, it scrolls. At its
   ends, the wheel goes on with the home (`overscroll-behavior: auto`; the
   sidebar keeps `contain`). The
   list stays mounted when empty, to count its sessions (`sessionCount`).
@@ -217,7 +217,7 @@ home cannot collide with a home a user already created.
 - Inside a group: newest first. The groups: "Everywhere" first, then the
   workspace and project groups mixed, by their newest bookmark. "Newest" is the bookmark's `updated_at` (creation, rename,
   rescope), the sidebar's sort: the file's own date is not known.
-- Same box as the session modules: up to 600px, then the list scrolls. No
+- Same box as the session modules: up to 30rem, then the list scrolls. No
   load: the bookmarks are in the store from the app's boot. Without bookmarks,
   the module renders nothing.
 
@@ -257,7 +257,7 @@ home cannot collide with a home a user already created.
   filters and search. The dialog has no URL: `HomeViewAllLink` without `to` is
   a button that runs `navigate`, with the link's look.
 - No frame around the inbox: each entry (a message, a pending request) is its
-  own card on the home's background, with the home cards' look. Up to 600px,
+  own card on the home's background, with the home cards' look. Up to 30rem,
   then the body scrolls.
 
 ### Shared links module
@@ -277,7 +277,7 @@ home cannot collide with a home a user already created.
   for this screen) and at least one link exists: links are created from a
   session or an artifact, so an empty module has nothing to offer.
 - No frame around the list: each object's card sits on the home's background,
-  with the home cards' look. Up to 600px, then the body scrolls. No load: the links are in the
+  with the home cards' look. Up to 30rem, then the body scrolls. No load: the links are in the
   store from the websocket connection.
 
 ### Quota modules
@@ -323,7 +323,7 @@ home cannot collide with a home a user already created.
 
 ### Timeline module
 
-- On several columns: the list scrolls in a 600px box under the header. At its top or bottom end, the scroll goes on with the home (no `overscroll-behavior: contain`).
+- On several columns: the list scrolls in a 30rem box under the header. At its top or bottom end, the scroll goes on with the home (no `overscroll-behavior: contain`).
 - On one column (a phone), the box takes most of the screen and an endless list would never let the scroll reach the home. There, the box holds the newest 30 events only (`TimelinePanel` `maxEvents`, within the feed's first page of 50: about 3 heights of the box), and the list ends with a "View the whole timeline" link to the Timeline tab of all projects (the panel's `end` slot, the last row of the list). The grid gives its column count to the modules (`HOME_GRID_COLUMNS`).
 - The gap between the title and the list belongs to the header, outside the scroll box: the first day separator has no top margin.
 

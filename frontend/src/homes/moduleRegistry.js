@@ -130,7 +130,7 @@ export const HOME_MODULE_TYPES = [
         icon: 'clock-rotate-left',
         spans: ALL_SPANS,
         defaultSpan: 1,
-        placeholderHeight: 39,
+        placeholderHeight: 31.5,
         load: () => import('../components/home/modules/TimelineModule.vue'),
     },
     {

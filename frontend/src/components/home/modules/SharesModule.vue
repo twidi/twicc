@@ -50,9 +50,9 @@ function openAll() {
 <style scoped>
 /* No frame around the list: each shared object's card sits on the home's
    background, with the home cards' look. As high as its content, up to the
-   box of the list modules (600px): past it, the body scrolls. */
+   box of the list modules (30rem): past it, the body scrolls. */
 .shares-module-body {
-    max-height: 600px;
+    max-height: 30rem;
     overflow-y: auto;
     /* The "view all" link at the gap between the cards (ShareLinksContent). */
     --home-view-all-gap: var(--wa-space-xs);
