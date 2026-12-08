@@ -236,7 +236,11 @@ function handleOpenSectionRequest(event) {
         return
     }
     pendingSection = section
-    document.getElementById('settings-trigger')?.click()
+    // After the event that asked for it: the request often comes from a click (a menu
+    // item). Opened during that click, the popover would register its outside-click
+    // listener (wa-popover's light dismiss, on `document`) before the click reaches the
+    // document, take that same click for one outside it, and close at once.
+    setTimeout(() => document.getElementById('settings-trigger')?.click())
 }
 
 onMounted(() => {
