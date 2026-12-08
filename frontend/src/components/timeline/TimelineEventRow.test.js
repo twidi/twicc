@@ -129,13 +129,13 @@ const byClass = (root, name) => descendants(root, (node) => String(node.props.cl
 const classesOf = (node) => String(node.props.class ?? '')
 
 test('a plain row: icon with severity, wording and the time on the right with the tooltip', async (t) => {
-    const root = await render(t, [make('process.started', { data: { cause: 'resume', hybrid: true } })])
+    const root = await render(t, [make('process.started', { data: { cause: 'resume' } })])
     const [row] = byClass(root, 'timeline-row')
     assert.match(classesOf(row), /timeline-row--success/)
     assert.equal(row.props['data-kind'], 'process.started')
     assert.equal(descendants(root, (n) => n.type === 'wa-icon' && String(n.props.class).includes('timeline-row-icon'))[0].props.name, 'play')
-    assert.equal(textOf(byClass(root, 'timeline-wording')[0]), 'Process resumed hybrid CLI')
-    assert.deepEqual(byClass(root, 'timeline-tag').map(textOf), ['hybrid CLI'])
+    assert.equal(textOf(byClass(root, 'timeline-wording')[0]), 'Process resumed')
+    assert.deepEqual(byClass(root, 'timeline-tag').map(textOf), [])
     const [time] = byClass(root, 'timeline-time')
     assert.match(textOf(time), /^14:32/)
     // The time's tooltip shows the date in the format of the chat's message timestamps.
@@ -780,8 +780,8 @@ const copiedText = (node) => (['timeline-row-only', 'app-tooltip'].some((name) =
 const rowText = (root) => copiedText(byClass(root, 'timeline-row')[0])
 
 test('the copied text of every row variant reads with a space between its pieces', async (t) => {
-    const plain = await render(t, [make('process.started', { data: { cause: 'resume', hybrid: true } })])
-    assert.equal(rowText(plain), 'Fix the build p1 Process resumed hybrid CLI 14:32')
+    const plain = await render(t, [make('process.started', { data: { cause: 'resume' } })])
+    assert.equal(rowText(plain), 'Fix the build p1 Process resumed 14:32')
     const rename = await render(t, [make('title.changed', { data: { source: 'auto', old: 'Old one', new: 'New one' } })])
     assert.equal(rowText(rename), 'Fix the build p1 Renamed Old one to New one automatic 14:32')
     const badge = await render(t, [make('turn.ended', { data: { background_work: { subagents: 2, shells: 0, monitors: 0, scheduled_wakeup_at: null, goal: false } } })])
@@ -802,11 +802,11 @@ test('the copied text of every row variant reads with a space between its pieces
 })
 
 test('an automatic row shows an "automatic" tag glued to its wording, not a quiet author label', async (t) => {
-    const root = await render(t, [make('process.started', { actor: 'system', via: null, data: { cause: 'resume', hybrid: true } })])
+    const root = await render(t, [make('process.started', { actor: 'system', via: null, data: { cause: 'resume' } })])
     const [wording] = byClass(root, 'timeline-wording')
-    assert.deepEqual(byClass(wording, 'timeline-tag').map(textOf), ['hybrid CLI', 'automatic'])
+    assert.deepEqual(byClass(wording, 'timeline-tag').map(textOf), ['automatic'])
     assert.equal(byClass(root, 'timeline-author').length, 0)
-    assert.equal(textOf(byClass(root, 'timeline-row-main')[0]), 'Process resumed hybrid CLI automatic')
+    assert.equal(textOf(byClass(root, 'timeline-row-main')[0]), 'Process resumed automatic')
     // The cause says it: no "automatic" after "TwiCC shutdown".
     const stopped = await render(t, [make('process.ended', { actor: 'system', via: null, reason: 'shutdown' })])
     assert.deepEqual(byClass(stopped, 'timeline-tag').map(textOf), ['TwiCC shutdown'])

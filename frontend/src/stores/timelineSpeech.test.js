@@ -1829,9 +1829,9 @@ test('waits are read in the final-message mode, in time order with final message
     assert.equal(h.store.pendingCount, 0)
 })
 
-test('an armed wait and a hybrid terminal wait are not read', async () => {
+test('an armed wait is not read', async () => {
     const h = setup()
-    await h.enable([wait(2, { request_type: 'hybrid_terminal' }), wait(1, { auto_deny_armed: true })])
+    await h.enable([wait(1, { auto_deny_armed: true })])
     assert.equal(h.store.pendingCount, 0)
     assert.equal(h.opens.length, 0)
     assert.deepEqual(h.waitRequests, [])

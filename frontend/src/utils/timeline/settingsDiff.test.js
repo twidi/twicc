@@ -58,7 +58,6 @@ test('the reason prefixes', () => {
     const changes = { effort: ['high', 'max'] }
     assert.equal(describeSettingsChange(changes, 'model_retired', labels).text, 'Model upgraded (retired): Effort: High → Max')
     assert.equal(describeSettingsChange(changes, 'set_mode', labels).text, 'Permission mode set: Effort: High → Max')
-    assert.equal(describeSettingsChange(changes, 'switch-hybrid', labels).text, 'Hybrid switch: Effort: High → Max')
     assert.equal(describeSettingsChange(changes, 'something-new', labels).text, 'Effort: High → Max')
     assert.equal(describeSettingsChange(changes, '', labels).text, 'Effort: High → Max')
     // An unknown reason has no prefix, even when it names an Object.prototype member.

@@ -32,11 +32,7 @@ export const PROCESS_ENDED_REASONS = {
     get archived() { return [i18n.global.t('session.timeline.processStopped'), 'neutral', i18n.global.t('session.timeline.sessionArchived')] },
     get shutdown() { return [i18n.global.t('session.timeline.processStopped'), 'neutral', i18n.global.t('session.timeline.shutdown')] },
     get 'apply-settings'() { return [i18n.global.t('session.timeline.processSettings'), 'neutral'] },
-    // Historical rows: legacy of the removed hybrid CLI mode; nothing writes this reason now.
-    get 'switch-hybrid'() { return [i18n.global.t('session.timeline.processStopped'), 'neutral', i18n.global.t('session.timeline.switchHybrid')] },
     get timeout_user_turn() { return [i18n.global.t('session.timeline.processStopped'), 'neutral', i18n.global.t('session.timeline.idleTimeout')] },
-    // Historical rows: legacy of the removed hybrid CLI mode; nothing writes this reason now.
-    get 'cli-exit'() { return [i18n.global.t('session.timeline.cliExited'), 'neutral'] },
     get timeout_starting() { return [i18n.global.t('session.timeline.startTimeout'), 'warning'] },
     get timeout_assistant_turn() { return [i18n.global.t('session.timeline.noActivity'), 'warning'] },
     get cron_restart_timeout() { return [i18n.global.t('session.timeline.cronTimeout'), 'warning'] },
@@ -48,8 +44,7 @@ export const PROCESS_ENDED_REASONS = {
 }
 
 // The settings reasons whose wording already says the change was automatic (the prefixes of settingsDiff.js).
-// 'switch-hybrid' is kept for historical rows: legacy of the removed hybrid CLI mode.
-const AUTOMATIC_SETTINGS_REASONS = new Set(['model_retired', 'switch-hybrid'])
+const AUTOMATIC_SETTINGS_REASONS = new Set(['model_retired'])
 
 const PIN_SCOPES = { get project() { return i18n.global.t('session.timeline.scopeProject') }, get workspace() { return i18n.global.t('session.timeline.scopeWorkspace') }, get all() { return i18n.global.t('session.timeline.scopeAll') } }
 
@@ -154,10 +149,9 @@ function describeSettings(event, data, context) {
 }
 
 function describeProcessStarted(event, data) {
-    // `data.hybrid` exists only on historical rows: legacy of the removed hybrid CLI mode.
     const label = data.cause === 'resume' ? i18n.global.t('session.timeline.processResumed') : i18n.global.t('session.timeline.processStarted')
     const tooltip = Number.isFinite(data.twicc_pid) ? [i18n.global.t('session.timeline.processId', { pid: data.twicc_pid })] : []
-    return { icon: 'play', severity: 'success', parts: [text(label)], tags: [data.hybrid === true ? i18n.global.t('session.timeline.hybridCli') : null], tooltip }
+    return { icon: 'play', severity: 'success', parts: [text(label)], tags: [], tooltip }
 }
 
 function describeProcessEnded(event, data, context) {
@@ -187,11 +181,6 @@ const AWAITING = {
         ended: (tool, reason) => withTool(reason === AUTO_DENIED_REASON ? i18n.global.t('session.timeline.deniedAutomatically') : i18n.global.t('session.timeline.approvalHandled'), tool),
     },
     ask_user_question: { started: () => [text(i18n.global.t('session.timeline.question'))], ended: () => [text(i18n.global.t('session.timeline.answered'))] },
-    // Historical rows: legacy of the removed hybrid CLI mode; nothing writes this request type now.
-    hybrid_terminal: {
-        started: (tool) => withTool(i18n.global.t('session.timeline.waitingTerminal'), tool),
-        ended: () => [text(i18n.global.t('session.timeline.terminalHandled'))],
-    },
 }
 const AWAITING_OTHER = { started: (tool) => withTool(i18n.global.t('session.timeline.waitingInput'), tool), ended: () => [text(i18n.global.t('session.timeline.inputHandled'))] }
 
@@ -423,7 +412,7 @@ function describeTime(event, context) {
  * @property {'neutral'|'success'|'warning'|'danger'} severity
  * @property {Array<Object>} parts - Wording segments (parts.js): `text`, `value`, `arrow`, `session`.
  * @property {string[]} tags - Small tags at the end of the wording, in order: facts of the event ("v1.97.0",
- *   "TwiCC shutdown", "hybrid CLI" on historical rows, "project"), then its source ("automatic", "from Codex").
+ *   "TwiCC shutdown", "project"), then its source ("automatic", "from Codex").
  * @property {{text: string, title: string}|null} badge - Background-work badge of `turn.ended`.
  * @property {boolean} stopped - A `turn.ended` that stopped on an error (a non-empty `data.stop_error`); its tags hold
  *   the error category. False for every other row.

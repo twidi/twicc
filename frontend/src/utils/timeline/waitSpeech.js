@@ -16,10 +16,6 @@ export const WAIT_SPEECH_KEYS = [
     'files', 'web', 'permissions', 'mcpTool', 'approval', 'request',
 ]
 
-/** The request type that is never read: legacy of the removed hybrid CLI mode (a request whose GUI channel expired,
- * answered in the terminal; spec section 4). Only historical rows carry it; nothing writes it any more. */
-const UNREAD_REQUEST_TYPE = 'hybrid_terminal'
-
 /** The key of a request type without its own lines, or of a row without a request type (spec section 5.2, line 14). */
 const FALLBACK_KEY = 'request'
 
@@ -60,7 +56,7 @@ function dataOf(event) {
 
 /**
  * Whether the row is read, from the row alone (spec section 4): a started wait, unless TwiCC will deny it by itself
- * (`auto_deny_armed` true) or it is a historical hybrid terminal wait.
+ * (`auto_deny_armed` true).
  *
  * @param {object} event
  * @returns {boolean}
@@ -68,7 +64,7 @@ function dataOf(event) {
 export function isWaitSpeechRow(event) {
     if (event.kind !== WAIT_SPEECH_KIND) return false
     const data = dataOf(event)
-    return data.auto_deny_armed !== true && data.request_type !== UNREAD_REQUEST_TYPE
+    return data.auto_deny_armed !== true
 }
 
 /**

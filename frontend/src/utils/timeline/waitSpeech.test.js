@@ -29,9 +29,8 @@ describe('waitSpeechKey', () => {
         assert.deepEqual(cases.map(([, key]) => key).sort(), [...WAIT_SPEECH_KEYS].sort())
     })
 
-    it('reads no armed row, no hybrid terminal row and no ended row', () => {
+    it('reads no armed row and no ended row', () => {
         assert.equal(waitSpeechKey(wait('tool_approval', 'Bash', { auto_deny_armed: true })), null)
-        assert.equal(waitSpeechKey(wait('hybrid_terminal', 'Bash')), null)
         assert.equal(waitSpeechKey({ kind: 'awaiting_input.ended', data: { request_type: 'tool_approval' } }), null)
         assert.equal(isWaitSpeechRow(wait('tool_approval', 'Bash', { auto_deny_armed: false })), true)
     })

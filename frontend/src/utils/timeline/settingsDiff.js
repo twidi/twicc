@@ -18,8 +18,6 @@ const KNOWN_FIELDS = new Set([
 const REASON_PREFIXES = {
     model_retired: 'session.timeline.settings.retired',
     set_mode: 'session.timeline.settings.mode',
-    // Historical rows: legacy of the removed hybrid CLI mode; nothing writes this reason now.
-    'switch-hybrid': 'session.timeline.settings.hybrid',
 }
 
 /** Permission modes that run without asking: the row is a warning. */

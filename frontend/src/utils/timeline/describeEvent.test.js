@@ -93,14 +93,13 @@ test('data missing or not an object is treated as empty and never throws', () =>
     }
 })
 
-test('process.ended: every reason has its wording, severity and cause tag; the table has 16 reasons', () => {
-    assert.equal(Object.keys(PROCESS_ENDED_REASONS).length, 16)
+test('process.ended: every reason has its wording, severity and cause tag; the table has 14 reasons', () => {
+    assert.equal(Object.keys(PROCESS_ENDED_REASONS).length, 14)
     const expected = {
         manual: ['Process stopped', 'neutral', []], force: ['Process killed', 'neutral', []],
         archived: ['Process stopped', 'neutral', ['session archived']], shutdown: ['Process stopped', 'neutral', ['TwiCC shutdown']],
         'apply-settings': ['Process restarted to apply settings', 'neutral', []],
-        'switch-hybrid': ['Process stopped', 'neutral', ['switch to hybrid']],
-        timeout_user_turn: ['Process stopped', 'neutral', ['idle timeout']], 'cli-exit': ['Hybrid CLI exited', 'neutral', []],
+        timeout_user_turn: ['Process stopped', 'neutral', ['idle timeout']],
         timeout_starting: ['Process stopped: start timed out', 'warning', []],
         timeout_assistant_turn: ['Process stopped: no activity', 'warning', []],
         cron_restart_timeout: ['Cron restart timed out', 'warning', []], lost: ['Process lost', 'warning', ['found dead at boot']],
@@ -137,12 +136,10 @@ test('process.ended lost: the upper bound adds "Detected at boot HH:MM" to the t
     assert.match(vm.tooltip, /Detected at boot 16:45/)
 })
 
-test('process.started: resumed, hybrid, unknown cause', () => {
+test('process.started: resumed, unknown cause', () => {
     assert.equal(words(describe('process.started', { data: { cause: 'resume' } })), 'Process resumed')
     const shown = (vm) => [words(vm), vm.tags]
     assert.deepEqual(shown(describe('process.started', { data: { cause: 'resume' } })), ['Process resumed', []])
-    assert.deepEqual(shown(describe('process.started', { data: { cause: 'resume', hybrid: true } })), ['Process resumed', ['hybrid CLI']])
-    assert.deepEqual(shown(describe('process.started', { data: { cause: 'new', hybrid: true } })), ['Process started', ['hybrid CLI']])
     assert.equal(words(describe('process.started', { data: { cause: 'cron_restart' } })), 'Process started')
     assert.match(describe('process.started', { data: { twicc_pid: 4242 } }).tooltip, /Process id: 4242/)
 })
@@ -157,9 +154,6 @@ test('awaiting_input: request_type wins over tool_name; tool_name is a value, cu
     assert.equal(w(ended, { request_type: 'tool_approval' }), 'Approval handled')
     assert.equal(w(started, { request_type: 'ask_user_question', tool_name: 'AskUserQuestion' }), 'Question for you')
     assert.equal(w(ended, { request_type: 'ask_user_question', tool_name: 'AskUserQuestion' }), 'Question answered')
-    assert.equal(w(started, { request_type: 'hybrid_terminal', tool_name: 'Bash' }), 'Waiting in the terminal ([Bash])')
-    assert.equal(w(started, { request_type: 'hybrid_terminal' }), 'Waiting in the terminal')
-    assert.equal(w(ended, { request_type: 'hybrid_terminal', tool_name: 'Bash' }), 'Terminal input handled')
     assert.equal(w(started, { request_type: null, tool_name: 'Bash' }), 'Waiting for input ([Bash])')
     assert.equal(w(started, { request_type: 'future_type' }), 'Waiting for input')
     assert.equal(w(ended, { request_type: 'future_type', tool_name: 'Bash' }), 'Input handled')
@@ -382,10 +376,10 @@ test('the author label is part of the view-model', () => {
 })
 
 test('an automatic row: an "automatic" tag at the end of the wording, no author label, never twice', () => {
-    const restarted = describe('process.started', { actor: 'system', via: null, data: { cause: 'resume', hybrid: true } })
-    // After the tags of the kind: the source comes last.
-    assert.deepEqual([words(restarted), restarted.tags, restarted.author.parts], ['Process resumed', ['hybrid CLI', 'automatic'], []])
+    const restarted = describe('process.started', { actor: 'system', via: null, data: { cause: 'resume' } })
+    assert.deepEqual([words(restarted), restarted.tags, restarted.author.parts], ['Process resumed', ['automatic'], []])
     const titled = describe('title.changed', { actor: 'system', via: null, data: { source: 'agent', new: 'B' } })
+    // After the tags of the kind: the source comes last.
     assert.deepEqual(titled.tags, ['from the provider', 'automatic'])
     // An automatic title already says it.
     assert.deepEqual(describe('title.changed', { actor: 'system', via: null, data: { source: 'auto', new: 'B' } }).tags, ['automatic'])
@@ -404,7 +398,6 @@ test('no "automatic" tag when the wording already says it: a known end reason, a
     assert.deepEqual(tagsOf('process.ended', { reason: 'brand_new' }), ['automatic'])
     const changes = { data: { changes: { effort: ['low', 'high'] } } }
     assert.deepEqual(tagsOf('settings.changed', { ...changes, reason: 'model_retired' }), [])
-    assert.deepEqual(tagsOf('settings.changed', { ...changes, reason: 'switch-hybrid' }), [])
     assert.deepEqual(tagsOf('settings.changed', { ...changes, reason: '' }), ['automatic'])
 })
 
