@@ -1311,7 +1311,7 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
 
     async def _handle_send_message_admitted(
         self, content: dict, attachment_refs: tuple[AttachmentRef, ...], *, admission=None,
-    ) -> bool | None:
+    ) -> None:
         """Handle send_message request from client.
 
         Expected content format:
@@ -1688,8 +1688,6 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
         finally:
             if delivered and attachment_refs:
                 attachment_lifecycle.delivery_release(attachment_refs)()
-
-        return delivered
 
     async def _plan_existing_session_attachments(
         self, manager, session_id: str, provider: Provider, effective_settings: AgentSettings, cwd: str,

@@ -294,14 +294,14 @@ def test_ws_send_ack_follows_the_codex_delivery_result():
         ):
             base = {"session_id": agent.session_id, "project_id": "p", "request_id": "r1"}
             # USER_TURN with text: CodexAgent.send returns True -> ack.
-            assert await consumer._handle_send_message_admitted({**base, "text": "hello"}, ()) is True
+            await consumer._handle_send_message_admitted({**base, "text": "hello"}, ())
             consumer.send_json.assert_awaited_once_with(
                 {"type": "send_ack", "request_id": "r1", "session_id": agent.session_id},
             )
             # Settings-only update: nothing delivered -> no ack.
             consumer.send_json.reset_mock()
             agent.state = AgentState.USER_TURN
-            assert await consumer._handle_send_message_admitted({**base, "text": ""}, ()) is False
+            await consumer._handle_send_message_admitted({**base, "text": ""}, ())
             consumer.send_json.assert_not_awaited()
 
     asyncio.run(scenario())
