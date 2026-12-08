@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Configurable home page** — The home page now gathers what matters: a message box to start a session, the sessions that need you, your projects, quotas and more. Pick a ready-made home or build your own.
 - **Projectless sessions** — Start a session without choosing a project, for a quick question, a test or a one-off task. Each one gets its own folder, and you can move it into a project later, with its files.
 - **File previews** — The Files tab can now preview many more kinds of files: structured data, tables and spreadsheets, archives and documents.
+- **Install on your phone** — Add TwiCC to your phone's home screen and open it full screen, like an app. Thanks to @kaviskicorporation for the contribution.
 - **Zoom in responsive mode** — The responsive mode of the Browser tab and HTML previews can now zoom in and out, fit the whole device in view, and move around a device larger than the screen.
 
 ### Changed

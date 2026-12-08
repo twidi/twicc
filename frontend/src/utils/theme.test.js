@@ -7,6 +7,8 @@ import assert from 'node:assert/strict'
 
 const counts = { toggle: 0, createElement: 0 }
 let changeListener = null
+const resolvedColors = []
+const themeColorMeta = { content: '#00a3c0' }
 
 globalThis.window = {
     matchMedia: () => ({
@@ -25,7 +27,8 @@ globalThis.document = {
         },
         dataset: {},
     },
-    body: { appendChild() {} },
+    body: { appendChild(el) { resolvedColors.push(el.style.color) } },
+    querySelector: (selector) => (selector === 'meta[name="theme-color"]' ? themeColorMeta : null),
     createElement(tag) {
         counts.createElement++
         if (tag === 'canvas') {
@@ -43,7 +46,7 @@ globalThis.document = {
 }
 globalThis.getComputedStyle = () => ({ color: '' })
 
-const { initTheme, setSystemSchemeChangeHandler } = await import('./theme.js')
+const { initTheme, setColorScheme, setSystemSchemeChangeHandler } = await import('./theme.js')
 
 test('25. the prefers-color-scheme listener: fallback, handler, handler cleared', () => {
     initTheme()
@@ -67,4 +70,12 @@ test('25. the prefers-color-scheme listener: fallback, handler, handler cleared'
     changeListener()
     assert.ok(counts.toggle > toggles, 'handler cleared: the fallback again')
     assert.equal(handled, 1)
+})
+
+test('the theme-color meta follows the page canvas on every scheme change', () => {
+    themeColorMeta.content = '#00a3c0'
+    resolvedColors.length = 0
+    setColorScheme('dark')
+    assert.ok(resolvedColors.includes('var(--canvas-color)'), 'the canvas color is resolved')
+    assert.match(themeColorMeta.content, /^rgba\(/, 'the meta holds the resolved canvas color')
 })

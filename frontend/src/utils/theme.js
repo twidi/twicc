@@ -59,6 +59,17 @@ function resolveColorVariable(varExpr) {
 function recomputeCachedColors() {
     _cachedSurfaceColor = resolveColorVariable('var(--wa-color-surface-default)')
     _cachedSelectionColor = resolveColorVariable('var(--selection-bg-color)')
+    syncThemeColorMeta()
+}
+
+/**
+ * Paint the browser chrome with the page canvas, so it follows the active color scheme:
+ * the Android status bar and the iOS status bar of the installed app, the mobile tab bar.
+ * index.html's static brand value stays in place until the first call.
+ */
+function syncThemeColorMeta() {
+    const meta = document.querySelector('meta[name="theme-color"]')
+    if (meta) meta.content = resolveColorVariable('var(--canvas-color)')
 }
 
 /** Cached surface background color (e.g. for terminal/editor backgrounds). */
