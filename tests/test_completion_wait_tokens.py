@@ -273,7 +273,7 @@ def test_codex_initial_create_waits_for_native_open_and_durable_canonical_bindin
     from twicc.core.models import LogicalTurn
     from unittest.mock import AsyncMock
     manager, original = bridge
-    agent = make_agent(ephemeral=False)
+    agent = make_agent()
     agent.session_id, agent.project_id = original.session_id, original.project_id
     agent.process_run = original.process_run
     helpers = SimpleNamespace(resolve_agent_settings=lambda value: value,
@@ -586,7 +586,6 @@ def test_service_observes_real_claude_restart_receipt_and_manager_owned_refs(bri
     _, original = bridge
     old = make_agent()
     old.session_id, old.project_id = original.session_id, original.project_id
-    old.ephemeral = False
     old.process_run = original.process_run
     old._set_state(AgentState.USER_TURN)
     manager = ClaudeCodeAgentManager()
@@ -758,7 +757,6 @@ def test_command_returns_serialized_admission_cursor_without_human_token(answer_
         else:
             agent = make_agent()
             agent.session_id = f.session.id
-            agent.ephemeral = False
             agent._set_state(AgentState.USER_TURN)
             agent.apply_live_settings = AsyncMock()
             agent.send = AsyncMock(side_effect=dispatch)
@@ -802,7 +800,7 @@ def test_expired_live_turn_accepts_native_steering_and_settles_receipt(bridge, s
 
     async def scenario():
         manager, previous = bridge
-        agent = make_agent(ephemeral=False)
+        agent = make_agent()
         agent._codex = SimpleNamespace(pid=None)
         agent.session_id = previous.session_id
         agent.project_id = previous.project_id

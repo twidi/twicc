@@ -12,7 +12,7 @@ from twicc.providers.helpers import AgentSettings
 
 def _agent():
     agent = ClaudeCodeAgent("streamed-tool", "project", "/tmp", AgentSettings(),
-                            AsyncMock(), AsyncMock(), AsyncMock(), ephemeral=True)
+                            AsyncMock(), AsyncMock(), AsyncMock())
     agent._broadcast_stream_event = AsyncMock()
     agent._broadcast_process_label = AsyncMock()
     agent._broadcast_process_tools = AsyncMock()

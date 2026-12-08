@@ -422,7 +422,7 @@ def test_explicit_hybrid_final_survives_later_unverified_candidate_and_stop(brid
 def test_live_indexing_uses_verified_replacement_finals_during_open_interval(bridge, content_row_factory, status, runtime_available, expired):
     from tests.test_codex_completion import make_agent, run, event
     manager, previous = bridge
-    agent = make_agent(ephemeral=False)
+    agent = make_agent()
     agent.session_id, agent.project_id, agent.process_run = previous.session_id, previous.project_id, previous.process_run
     agent.process_run.state = "user_turn"
     ProcessRun.objects.filter(pk=agent.process_run.pk).update(state="user_turn")

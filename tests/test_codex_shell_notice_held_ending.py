@@ -28,7 +28,7 @@ def held_agent(monkeypatch):
 
     Must run inside a running loop (the completion controller reads its clock).
     """
-    agent = make_agent(ephemeral=False)
+    agent = make_agent()
     agent.state = AgentState.ASSISTANT_TURN
     agent._track_shell(SHELL, 10.0, "uv run pytest -k queued_create")
     context = capture(agent, monkeypatch)
@@ -86,7 +86,7 @@ def test_held_ending_exclusions_still_apply(monkeypatch):
 
 def test_starting_and_dead_agents_are_not_idle():
     async def scenario():
-        agent = make_agent(ephemeral=False)
+        agent = make_agent()
         agent._track_shell(SHELL, 10.0, "uv run pytest")
         assert agent.state == AgentState.STARTING
         assert agent.provider_idle() is False
@@ -102,7 +102,7 @@ def test_starting_and_dead_agents_are_not_idle():
 
 def test_working_state_without_completion_activity_is_not_idle():
     async def scenario():
-        agent = make_agent(ephemeral=False)
+        agent = make_agent()
         agent._track_shell(SHELL, 10.0, "uv run pytest")
         agent.state = AgentState.ASSISTANT_TURN
         assert agent._has_actual_turn_work() is False

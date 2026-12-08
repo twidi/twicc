@@ -16,7 +16,7 @@ from twicc.providers.codex.agent.agent import CodexAgent
 from twicc.providers.helpers import AgentSettings
 
 
-def make_agent(*, ephemeral=True):
+def make_agent(*, ephemeral=False):
     agent = CodexAgent("completion-codex", "project", "/tmp", AgentSettings(), AsyncMock(), AsyncMock(),
                        work_dirs=[], ephemeral=ephemeral)
     agent._broadcast_stream_event = AsyncMock()
@@ -119,6 +119,17 @@ def test_async_final_and_child_final_do_not_replace_root_answer():
         agent = make_agent()
         await run(agent, [final("root"), final("async", delivery="async"),
                           final("child", thread_id="child"), event("turn/completed")])
+        assert agent.completion_controller.snapshot().final_refs == (
+            NativeMessageRef("codex_item", "root", "physical-1"),)
+        cleanup(agent)
+    asyncio.run(scenario())
+
+
+def test_async_final_and_child_final_do_not_replace_ephemeral_root_answer():
+    async def scenario():
+        agent = make_agent(ephemeral=True)
+        await run(agent, [final("root"), final("async", delivery="async"),
+                          final("child", thread_id="child"), event("turn/completed")])
         assert agent.ephemeral_final_text == "answer"
         assert agent.completion_controller.snapshot().final_refs == (
             NativeMessageRef("codex_item", "root", "physical-1"),)
@@ -199,7 +210,7 @@ def test_manual_compact_does_not_open_logical_interval():
 def test_child_resume_invalidates_candidate_before_deadline(monkeypatch):
     async def scenario():
         from twicc.providers.codex.agent import agent as module
-        agent = make_agent(ephemeral=False)
+        agent = make_agent()
         await run(agent, [final(), event("turn/completed")])
         candidate = agent.completion_controller.candidate()
         monkeypatch.setattr(module, "_running_first_level_subagent_ids", lambda *_: ["child"])
@@ -260,7 +271,7 @@ def test_manager_guards_title_hook_after_state_changes(monkeypatch):
     async def scenario():
         from twicc.agent.base_manager import BaseAgentManager
         from twicc.providers.codex.agent.manager import CodexAgentManager
-        agent = make_agent(ephemeral=False)
+        agent = make_agent()
         agent._completion_activity()
         agent._resumed = True
         manager = CodexAgentManager()
@@ -362,7 +373,7 @@ def test_native_finals_share_one_durable_interval_and_one_public_start(monkeypat
     async def scenario():
         monkeypatch.setattr(db_writer, "_db_write_lock", asyncio.Lock())
         monkeypatch.setattr(db_writer, "_db_writer_stop_event", asyncio.Event())
-        agent = make_agent(ephemeral=False)
+        agent = make_agent()
         agent.get_pid = lambda: None
         agent.process_run = process
         agent.project_id = project.pk
@@ -410,7 +421,7 @@ def test_command_only_settlement_has_no_durable_turn_boundaries(monkeypatch, com
     async def scenario():
         monkeypatch.setattr(db_writer, "_db_write_lock", asyncio.Lock())
         monkeypatch.setattr(db_writer, "_db_writer_stop_event", asyncio.Event())
-        agent = make_agent(ephemeral=False)
+        agent = make_agent()
         agent.get_pid = lambda: None
         agent.process_run = process
         agent.project_id = project.pk
@@ -464,7 +475,7 @@ def test_manager_settings_failure_rejects_before_provider_delivery(monkeypatch):
 
 def test_goal_with_last_child_release_can_confirm(monkeypatch):
     async def scenario():
-        agent = make_agent(ephemeral=False)
+        agent = make_agent()
         agent._codex = MagicMock()
         monitor = SimpleNamespace(stream=lambda: Turn([event("turn/started"), final(),
                                                        event("turn/completed")]).stream(), close=MagicMock())
@@ -706,7 +717,7 @@ def test_replaced_stream_end_verifies_candidate_only_after_completed_status(stat
 def test_manager_copies_runtime_message_proof_before_worker_use():
     from tests.test_completion_publication import Manager
     async def scenario():
-        agent, manager = make_agent(ephemeral=False), Manager()
+        agent, manager = make_agent(), Manager()
         manager._agents[agent.session_id] = agent
         first = NativeMessageRef("codex_item", "verified-first", "physical-1")
         second = NativeMessageRef("codex_item", "verified-second", "physical-2")
@@ -940,7 +951,6 @@ def test_an_app_server_crash_writes_its_error_on_process_ended():
         return agent
 
     agent = asyncio.run(scenario())
-    agent.ephemeral = False
     record_process_ended(agent, ProcessSnapshot(AgentState.ASSISTANT_TURN.value, False, None))
     row = TimelineEvent.objects.get(session_id="completion-codex", kind=TimelineKind.PROCESS_ENDED)
     assert row.reason == "error"
@@ -989,7 +999,7 @@ def test_a_stop_requested_during_the_status_wait_keeps_its_kill_reason():
 @pytest.mark.usefixtures("short_status_wait")
 def test_a_handle_error_during_a_requested_stop_finishes_the_death_quietly(caplog):
     async def scenario():
-        agent = make_agent(ephemeral=False)  # the error log is visible
+        agent = make_agent()  # the error log is visible
         agent._completion_activity()
         deaths = counted_deaths(agent)
 

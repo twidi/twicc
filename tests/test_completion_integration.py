@@ -42,7 +42,6 @@ def integrated(answer_fixture, monkeypatch):
     agent = claude.make_agent() if f.provider == "claude_code" else codex.make_agent()
     agent.session_id = f.session.id
     agent.project_id = f.session.project_id
-    agent.ephemeral = False
     agent.get_pid = lambda: None
     agent._completion_storage_incarnation = f.session.storage_incarnation
     agent._completion_history_epoch = f.session.history_epoch

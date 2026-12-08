@@ -52,7 +52,7 @@ def capture(agent, monkeypatch):
 @pytest.mark.parametrize('provider', ['claude_code', 'codex'])
 def test_delayed_ending_capture_keeps_original_candidate_time(provider, monkeypatch):
     async def scenario():
-        agent = claude_agent() if provider == 'claude_code' else codex_agent(ephemeral=False)
+        agent = claude_agent() if provider == 'claude_code' else codex_agent()
         if provider == 'claude_code':
             agent._main_turn_open = False
         current = [timezone.now()]
@@ -115,7 +115,7 @@ def test_both_diagnostics_preserve_provider_shell_owner_identifiers(transactiona
     from twicc.timeline_classification import _log_model_result
 
     async def scenario():
-        agent = claude_agent() if provider == 'claude_code' else codex_agent(ephemeral=False)
+        agent = claude_agent() if provider == 'claude_code' else codex_agent()
         if provider == 'claude_code':
             agent._agent_by_tool_use['spawn'] = 'child'
             await shell(agent, 'root', 'SECRET command')
@@ -215,7 +215,7 @@ def test_missing_delivery_evidence_reconsiders_after_45_seconds(monkeypatch):
 
 def test_codex_exit_waits_for_actual_work(monkeypatch):
     async def scenario():
-        agent = codex_agent(ephemeral=False)
+        agent = codex_agent()
         agent._track_shell((agent.session_id, "process"), 10, "uv run pytest")
         context = capture(agent, monkeypatch)
         agent._completion_ending_rejected(context)
@@ -245,7 +245,7 @@ def test_accepted_independent_shell_ending_is_not_reopened(monkeypatch):
 
 def test_codex_root_and_owned_shell_generations_invalidate_approval(monkeypatch):
     async def scenario():
-        agent = codex_agent(ephemeral=False)
+        agent = codex_agent()
         agent._track_shell((agent.session_id, "same"), 10, "npm run dev")
         agent._track_shell(("child", "same"), 10, "uv run pytest")
         context = capture(agent, monkeypatch)
@@ -279,7 +279,7 @@ def test_reused_shell_key_does_not_wait_for_rejected_old_generation(monkeypatch)
 
 def test_mixed_shells_reconsider_remaining_server_once_delivery_settles(monkeypatch):
     async def scenario():
-        agent = codex_agent(ephemeral=False)
+        agent = codex_agent()
         agent._track_shell((agent.session_id, "server"), 10, "npm run dev")
         agent._track_shell(("child", "tests"), 10, "uv run pytest")
         context = capture(agent, monkeypatch)
@@ -532,7 +532,7 @@ def test_watcher_only_codex_exit_keeps_result_after_sdk_drain(live_session, monk
                 "aggregated_output": output, "exit_code": 0}}}
 
     async def scenario():
-        agent = codex_agent(ephemeral=False)
+        agent = codex_agent()
         agent.session_id = f.session.id
         agent._completion_storage_incarnation = f.session.storage_incarnation
         agent._completion_history_epoch = f.session.history_epoch
@@ -551,7 +551,7 @@ def test_watcher_only_codex_exit_keeps_result_after_sdk_drain(live_session, monk
         agent._completion_ending_rejected(rejected)
         manager = CodexAgentManager()
         manager._agents[agent.session_id] = agent
-        other_agent = codex_agent(ephemeral=False)
+        other_agent = codex_agent()
         other_agent.session_id = "another-root"
         other_agent._completion_activity()
         other_agent._completion_storage_incarnation = f.session.storage_incarnation

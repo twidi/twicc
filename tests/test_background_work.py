@@ -476,7 +476,6 @@ class TestPublication:
         manager._persist_process_run_transition = AsyncMock()
         manager._broadcast_info = AsyncMock()
         agent._schedule_background_work_refresh = MagicMock()
-        agent.ephemeral = False
 
         asyncio.run(BaseAgentManager._on_state_change(manager, agent))
 

@@ -330,7 +330,7 @@ def test_candidate_only_interrupt_ends_without_sdk_call(provider):
     async def scenario():
         cls = ClaudeCodeAgent if provider == "claude_code" else CodexAgent
         extra = (AsyncMock(), AsyncMock(), AsyncMock()) if provider == "claude_code" else (Mock(), None)
-        agent = cls("interrupt", "p", "/tmp", AgentSettings(), *extra, ephemeral=True)
+        agent = cls("interrupt", "p", "/tmp", AgentSettings(), *extra)
         agent._state_change_callback = AsyncMock()
         agent._completion_activity()
         agent._completion_provider_ended()
@@ -353,7 +353,7 @@ def test_candidate_only_interrupt_ends_without_sdk_call(provider):
 
 def test_direct_dead_transition_cancels_candidate():
     async def scenario():
-        agent = Agent("dead", "p", "/tmp", AgentSettings(), ephemeral=True)
+        agent = Agent("dead", "p", "/tmp", AgentSettings())
         agent._completion_activity()
         agent._completion_provider_ended()
         ticket = agent.completion_controller.candidate()
@@ -417,7 +417,7 @@ def test_actual_root_work_still_uses_sdk_interrupt(provider):
     async def scenario():
         cls = ClaudeCodeAgent if provider == "claude_code" else CodexAgent
         extra = (AsyncMock(), AsyncMock(), AsyncMock()) if provider == "claude_code" else (Mock(), None)
-        agent = cls("interrupt-work", "p", "/tmp", AgentSettings(), *extra, ephemeral=True)
+        agent = cls("interrupt-work", "p", "/tmp", AgentSettings(), *extra)
         agent._completion_activity()
         sdk = Mock(interrupt=AsyncMock())
         if provider == "claude_code":
@@ -482,7 +482,7 @@ def test_candidate_interrupt_commits_closed_journal_and_user_state_together(brid
 def test_root_activity_burst_coalesces_persistence_and_preserves_terminal_order():
     async def scenario():
         manager = Manager()
-        agent = Agent("burst", "p", "/tmp", AgentSettings(), ephemeral=True)
+        agent = Agent("burst", "p", "/tmp", AgentSettings())
         manager._agents[agent.session_id] = agent
         entered, release = asyncio.Event(), asyncio.Event()
         writes = []
@@ -518,7 +518,7 @@ def test_root_activity_burst_coalesces_persistence_and_preserves_terminal_order(
 
 def test_death_sets_state_before_waiting_for_persistence_and_drains_on_cancel():
     async def scenario():
-        agent = Agent("death-drain", "p", "/tmp", AgentSettings(), ephemeral=True)
+        agent = Agent("death-drain", "p", "/tmp", AgentSettings())
         entered, release = asyncio.Event(), asyncio.Event()
 
         async def persist(current, snapshot):

@@ -229,7 +229,7 @@ def test_start_uses_the_content_and_never_invokes_on_delivered(monkeypatch):
     monkeypatch.setattr(trust, "project_is_untrusted", lambda project, directory=None: False)
     agent = ClaudeCodeAgent(
         "id", "project", "/project", AgentSettings(permission_mode="default"),
-        AsyncMock(), AsyncMock(), AsyncMock(), ephemeral=True,
+        AsyncMock(), AsyncMock(), AsyncMock(),
     )
     agent._seed_context_baseline = AsyncMock()
     agent._reconcile_context = AsyncMock()

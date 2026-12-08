@@ -221,8 +221,7 @@ def test_ephemeral_error_during_a_requested_stop_is_not_logged(provider, ephemer
             agent._app_server_exit_status = AsyncMock(return_value=None)
         else:
             from tests.test_claude_completion import make_agent
-            agent = make_agent()
-            agent.ephemeral = ephemeral
+            agent = make_agent(ephemeral=ephemeral)
             agent._shutdown_sdk_client = AsyncMock()
             agent._cli_exit_status = AsyncMock(return_value=None)
         agent._completion_activity()

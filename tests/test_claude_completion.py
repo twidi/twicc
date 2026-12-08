@@ -18,9 +18,9 @@ from twicc.providers.claude_code.agent.agent import ClaudeCodeAgent
 from twicc.providers.helpers import AgentSettings
 
 
-def make_agent():
+def make_agent(*, ephemeral=False):
     agent = ClaudeCodeAgent("completion-claude", "project", "/tmp", AgentSettings(),
-                            AsyncMock(), AsyncMock(), AsyncMock(), ephemeral=True)
+                            AsyncMock(), AsyncMock(), AsyncMock(), ephemeral=ephemeral)
     agent._broadcast_stream_event = AsyncMock()
     agent._broadcast_process_label = AsyncMock()
     agent._broadcast_process_tools = AsyncMock()
@@ -358,7 +358,6 @@ def test_manager_does_not_apply_stale_settings_after_base_publication(monkeypatc
     from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
     async def scenario():
         manager, agent = ClaudeCodeAgentManager(), make_agent()
-        agent.ephemeral = False
         agent._completion_activity()
         agent._set_state(AgentState.USER_TURN)
         agent._old_runs_purged = True
@@ -382,7 +381,6 @@ def test_manager_admits_input_before_live_settings_await():
     from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
     async def scenario():
         manager, agent = ClaudeCodeAgentManager(), make_agent()
-        agent.ephemeral = False
         agent._state_change_callback = AsyncMock()
         await feed(agent, [answer(), result()])
         stale = agent.completion_controller.candidate()
@@ -444,7 +442,6 @@ def test_deferred_settings_restart_keeps_the_admission_token(monkeypatch):
     from twicc.request_origin import RequestOrigin, origin_scope
     async def scenario():
         manager, original = ClaudeCodeAgentManager(), make_agent()
-        original.ephemeral = False
         original._set_state(AgentState.USER_TURN)
         original._state_change_callback = AsyncMock()
         manager._agents[original.session_id] = original
@@ -459,7 +456,6 @@ def test_deferred_settings_restart_keeps_the_admission_token(monkeypatch):
         assert accepted is False
         assert manager._pending_after_restart[original.session_id]["completion_token"] == "deferred"
         replacement = make_agent()
-        replacement.ephemeral = False
         replacement._set_state(AgentState.USER_TURN)
         replacement._build_query_prompt = AsyncMock(return_value="continue")
         replacement._state_change_callback = AsyncMock()
@@ -772,7 +768,6 @@ def test_the_exit_status_is_read_before_the_cli_is_shut_down():
 def test_a_stop_requested_during_the_status_wait_keeps_its_kill_reason(caplog):
     async def scenario():
         agent = make_agent()
-        agent.ephemeral = False  # the error log is visible
         await feed(agent, [answer("a")])
         agent._shutdown_sdk_client = AsyncMock()
         original = agent._transition_to_dead
