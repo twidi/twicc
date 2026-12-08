@@ -15,6 +15,8 @@ import ComposerDropOverlay from '../components/message/ComposerDropOverlay.vue'
 import { provideHomeCardCascade } from '../composables/useHomeCardCascade'
 import { useHomesStore } from '../stores/homes'
 import { getHomeModuleType, HOME_MODULE_TYPES, homeModuleLabelKey } from '../homes/moduleRegistry.js'
+import { cleanMaxColumns } from '../homes/homeConfig.js'
+import { MAX_COLUMNS } from '../homes/masonry.js'
 import HomeModuleGrid from '../components/home/HomeModuleGrid.vue'
 import HomeSwitcher from '../components/home/HomeSwitcher.vue'
 import HomeNameDialog from '../components/home/HomeNameDialog.vue'
@@ -75,7 +77,9 @@ function handleProjectCreated(project) {
 // The page shows one home: its modules on an adaptive grid. The modules ask
 // for the project and workspace dialogs with the window events below.
 const currentHome = computed(() => homesStore.currentHome)
-const isWide = computed(() => currentHome.value?.width !== 'narrow')
+// The home's width follows its column limit (see .home-view): a home of few columns
+// keeps them at a readable width instead of stretching them over a wide screen.
+const maxColumns = computed(() => cleanMaxColumns(currentHome.value?.maxColumns))
 
 // Modules of a type this build does not know (a newer TwiCC, a removed module)
 // are not shown; they stay in the stored home.
@@ -147,10 +151,11 @@ function onAddModule(event) {
     })
 }
 
-const widthOptions = computed(() => [
-    { value: 'narrow', label: t('home.edit.widthNarrow'), icon: 'down-left-and-up-right-to-center' },
-    { value: 'wide', label: t('home.edit.widthWide'), icon: 'up-right-and-down-left-from-center' },
-])
+const maxColumnsOptions = computed(() => Array.from({ length: MAX_COLUMNS }, (_, index) => ({
+    value: String(index + 1),
+    label: String(index + 1),
+    title: t('home.edit.maxColumnsOption', { count: index + 1 }, index + 1),
+})))
 
 // The grid gives the columns shown with each change (`columns`), and where a new module goes.
 const moduleGridRef = ref(null)
@@ -238,7 +243,7 @@ onBeforeUnmount(() => {
             @palette="openPalette"
             @inbox="openPeerInbox"
         />
-        <div class="home-view" :class="{ 'home-view--wide': isWide }">
+        <div class="home-view" :style="{ '--home-max-columns': maxColumns }">
             <header class="home-header">
                 <div
                     class="home-header-title-row"
@@ -289,12 +294,15 @@ onBeforeUnmount(() => {
                             {{ $t(homeModuleLabelKey(entry.type)) }}
                         </wa-dropdown-item>
                     </wa-dropdown>
-                    <SegmentedControl
-                        :label="$t('home.edit.width')"
-                        :model-value="currentHome.width"
-                        :options="widthOptions"
-                        @update:model-value="homesStore.setHomeWidth(currentHome.id, $event)"
-                    />
+                    <span class="home-edit-columns">
+                        <span class="home-edit-columns-label" aria-hidden="true">{{ $t('home.edit.maxColumns') }}</span>
+                        <SegmentedControl
+                            :label="$t('home.edit.maxColumns')"
+                            :model-value="String(maxColumns)"
+                            :options="maxColumnsOptions"
+                            @update:model-value="homesStore.setHomeMaxColumns(currentHome.id, Number($event))"
+                        />
+                    </span>
                     <wa-button size="small" variant="brand" @click="stopEditing">
                         <wa-icon slot="start" name="check"></wa-icon>
                         {{ $t('home.edit.done') }}
@@ -338,6 +346,7 @@ onBeforeUnmount(() => {
                         :home-id="currentHome.id"
                         :modules="shownModules"
                         :editing="editing"
+                        :max-columns="maxColumns"
                         :page-inset-top="editBarBottom"
                         @arrange="onModuleArrange"
                         @remove="onModuleRemove"
@@ -370,7 +379,13 @@ onBeforeUnmount(() => {
     /* The bottom padding matches the header's bottom margin: a home shorter
        than the viewport is centred between the two (see .home-content). */
     padding: var(--wa-space-l) var(--wa-space-l) var(--wa-space-xl);
-    max-width: 900px;
+    /* As wide as its column limit allows (`--home-max-columns`, set inline):
+       columns of at most 36rem, the grid's gap (2rem, HomeModuleGrid) between
+       them, the side paddings; never more than a comfortable 1800px. */
+    max-width: min(
+        1800px,
+        calc(var(--home-max-columns, 6) * 36rem + (var(--home-max-columns, 6) - 1) * 2rem + 2 * var(--wa-space-l))
+    );
     box-sizing: border-box;
     margin: 0 auto;
     display: flex;
@@ -450,10 +465,6 @@ onBeforeUnmount(() => {
     color: var(--wa-color-text-normal);
 }
 
-/* A wide home uses the whole screen (up to a comfortable limit). */
-.home-view--wide {
-    max-width: 1800px;
-}
 
 .home-edit-bar {
     position: sticky;
@@ -490,6 +501,18 @@ onBeforeUnmount(() => {
     flex-wrap: wrap;
     align-items: center;
     gap: var(--wa-space-s);
+}
+
+.home-edit-columns {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--wa-space-xs);
+}
+
+.home-edit-columns-label {
+    font-size: var(--wa-font-size-s);
+    color: var(--wa-color-text-quiet);
+    white-space: nowrap;
 }
 
 .home-empty {

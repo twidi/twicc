@@ -21,7 +21,7 @@ def test_valid_configuration_is_kept():
         "homes": [{
             "id": "mine",
             "name": "Mine",
-            "width": "narrow",
+            "maxColumns": 3,
             "modules": [
                 {"key": "a", "type": "projects", "span": "full"},
                 {"key": "b", "type": "timeline", "span": 2},
@@ -43,7 +43,7 @@ def test_bad_entries_are_dropped_one_by_one():
             {
                 "id": "ok",
                 "name": "  Spaced  ",
-                "width": "huge",
+                "maxColumns": 9,
                 "modules": [
                     {"key": "a", "type": "projects", "span": 0},
                     {"key": "a", "type": "timeline"},
@@ -62,7 +62,7 @@ def test_bad_entries_are_dropped_one_by_one():
         "homes": [{
             "id": "ok",
             "name": "Spaced",
-            "width": "wide",
+            "maxColumns": 6,
             "modules": [
                 {"key": "a", "type": "projects", "span": 1},
                 {"key": "b", "type": "x", "span": 1},
@@ -101,6 +101,13 @@ def test_module_columns_are_kept_when_valid_and_dropped_otherwise():
     ]
 
 
+def test_max_columns_is_kept_when_valid_and_unlimited_otherwise():
+    raw = [3, 1, 6, 0, 7, True, "3", 2.0, None]
+    config = {"homes": [{"id": f"h{i}", "name": "H", "maxColumns": value} for i, value in enumerate(raw)]}
+    clean = homes.sanitize_homes_config(config)
+    assert [home["maxColumns"] for home in clean["homes"]] == [3, 1, 6, 6, 6, 6, 6, 6, 6]
+
+
 def test_limits_are_applied():
     config = {"homes": [
         {"id": f"h{i}", "name": "x" * 500, "modules": [{"key": f"m{j}", "type": "t"} for j in range(300)]}
@@ -124,7 +131,7 @@ def test_read_missing_or_invalid_file_gives_the_empty_configuration():
 def test_read_sanitizes_the_file():
     paths.get_homes_path().write_bytes(orjson.dumps({"homes": [{"id": "a", "name": "A"}], "defaultHomeId": "a"}))
     assert homes.read_homes_config() == {
-        "homes": [{"id": "a", "name": "A", "width": "wide", "modules": []}],
+        "homes": [{"id": "a", "name": "A", "maxColumns": 6, "modules": []}],
         "defaultHomeId": "a",
         "hiddenHomeIds": [],
         "order": [],

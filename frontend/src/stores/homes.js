@@ -16,13 +16,13 @@
 
 import { defineStore } from 'pinia'
 import { i18n } from '../i18n/index.js'
-import { cleanColumn, moveEntry } from '../homes/masonry.js'
+import { cleanColumn, MAX_COLUMNS, moveEntry } from '../homes/masonry.js'
 import {
     cloneModules,
     copyName,
     emptyHomesConfig,
     generateCustomHomeId,
-    HOME_WIDTHS,
+    cleanMaxColumns,
     listHomes,
     MAX_HOME_NAME_LENGTH,
     newModuleKey,
@@ -149,7 +149,7 @@ export const useHomesStore = defineStore('homes', {
             const trimmed = (name || '').trim().slice(0, MAX_HOME_NAME_LENGTH)
             if (!trimmed) return null
             const id = generateCustomHomeId(trimmed, this.allHomes.map((home) => home.id))
-            this._commit({ ...this.config, homes: [...this.config.homes, { id, name: trimmed, width: 'wide', modules: [] }] })
+            this._commit({ ...this.config, homes: [...this.config.homes, { id, name: trimmed, maxColumns: MAX_COLUMNS, modules: [] }] })
             return id
         },
 
@@ -159,7 +159,7 @@ export const useHomesStore = defineStore('homes', {
             const trimmed = (name || '').trim().slice(0, MAX_HOME_NAME_LENGTH)
             if (!source || !trimmed) return null
             const id = generateCustomHomeId(trimmed, this.allHomes.map((home) => home.id))
-            const home = { id, name: trimmed, width: source.width, modules: cloneModules(source.modules) }
+            const home = { id, name: trimmed, maxColumns: cleanMaxColumns(source.maxColumns), modules: cloneModules(source.modules) }
             // The copy comes right after its source in the switcher.
             const order = this.allHomes.map((entry) => entry.id)
             order.splice(order.indexOf(sourceId) + 1, 0, id)
@@ -221,9 +221,10 @@ export const useHomesStore = defineStore('homes', {
             this._commit({ ...this.config, order })
         },
 
-        setHomeWidth(id, width) {
-            if (!HOME_WIDTHS.includes(width)) return
-            this._updateCustom(id, () => ({ width }))
+        /** Set the most columns a custom home shows (1 to MAX_COLUMNS). */
+        setHomeMaxColumns(id, maxColumns) {
+            if (cleanMaxColumns(maxColumns) !== maxColumns) return
+            this._updateCustom(id, () => ({ maxColumns }))
         },
 
         /**

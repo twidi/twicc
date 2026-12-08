@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { computed, nextTick, ref } from 'vue'
 import { parse, compileScript, compileTemplate, compileStyle } from '@vue/compiler-sfc'
+import { cleanMaxColumns } from '../homes/homeConfig.js'
+import { MAX_COLUMNS } from '../homes/masonry.js'
 
 const source = readFileSync(new URL('./HomeView.vue', import.meta.url), 'utf8')
 const { descriptor } = parse(source, { filename: 'HomeView.vue' })
@@ -19,7 +21,7 @@ function setup(storeState = {}, homesState = {}) {
     const routes = []
     const events = []
     const homes = {
-        currentHome: { id: 'classic', official: true, width: 'narrow', modules: [] },
+        currentHome: { id: 'classic', official: true, maxColumns: 3, modules: [] },
         calls: [],
         showHome(id) { this.calls.push(['showHome', id]) },
         addModule(...args) { this.calls.push(['addModule', ...args]) },
@@ -41,6 +43,7 @@ function setup(storeState = {}, homesState = {}) {
         useHomesStore: () => homes,
         getHomeModuleType: type => (['projects', 'timeline'].includes(type) ? { type } : null),
         HOME_MODULE_TYPES: [{ type: 'projects' }, { type: 'timeline' }, { type: 'statistics' }],
+        cleanMaxColumns, MAX_COLUMNS,
         onMounted: fn => hooks.mounted.push(fn),
         onUnmounted: fn => hooks.unmounted.push(fn), onBeforeUnmount: fn => hooks.unmounted.push(fn),
         provideHomeCardCascade() {}, useStartupPolling() {}, useResizeObserver() {},
@@ -107,7 +110,7 @@ test('Home compiles and reserves space for its fixed viewport rail', () => {
     const css = descriptor.styles.map(style => style.content).join('\n')
     assert.match(css, /\.home-page\s*\{[^}]*padding-inline-start:\s*var\(--rail-width\)/)
     assert.match(css, /\.home-rail\s*\{[^}]*position:\s*fixed;[^}]*inset-block:\s*0;[^}]*inset-inline-start:\s*0;[^}]*height:\s*100dvh;/)
-    assert.match(css, /\.home-view\s*\{[^}]*max-width:\s*900px;[^}]*margin:\s*0 auto;/)
+    assert.match(css, /\.home-view\s*\{[^}]*max-width:\s*min\(\s*1800px,[^;]*var\(--home-max-columns, 6\) \* 36rem[^;]*;[^}]*margin:\s*0 auto;/)
 })
 
 test('Home rail passes the selected project to the shared New session handler', () => {
@@ -140,9 +143,9 @@ test('Home shows the modules of the current home whose type is known', () => {
         { key: 'f', type: 'future-module', span: 1 },
         { key: 't', type: 'timeline', span: 1 },
     ]
-    const { state } = setup({}, { currentHome: { id: 'custom-a', official: false, width: 'wide', modules } })
+    const { state } = setup({}, { currentHome: { id: 'custom-a', official: false, maxColumns: 6, modules } })
     assert.deepEqual(state.shownModules.value.map(module => module.key), ['p', 't'])
-    assert.equal(state.isWide.value, true)
+    assert.equal(state.maxColumns.value, 6)
     assert.deepEqual(state.addableModuleTypes.value.map(entry => entry.type), ['statistics'])
 })
 
@@ -154,7 +157,7 @@ test('Editing an official home asks for a copy; a custom home enters the edit mo
     assert.deepEqual(copies, ['classic'])
     assert.equal(official.state.editing.value, false)
 
-    const custom = setup({}, { currentHome: { id: 'custom-a', official: false, width: 'wide', modules: [] } })
+    const custom = setup({}, { currentHome: { id: 'custom-a', official: false, maxColumns: 6, modules: [] } })
     custom.state.startEditing()
     assert.equal(custom.state.editing.value, true)
     const column = { index: 1, of: 3 }

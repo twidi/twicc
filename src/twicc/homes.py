@@ -6,8 +6,9 @@ adaptive grid. Official homes are defined in the frontend code
 (``frontend/src/homes/officialHomes.js``) and are never stored. This file holds
 the user's side only:
 
-- ``homes``: the custom homes, each ``{"id", "name", "width", "modules"}``,
-  where ``modules`` is an ordered list of ``{"key", "type", "span"}``, plus an
+- ``homes``: the custom homes, each ``{"id", "name", "maxColumns", "modules"}``,
+  where ``maxColumns`` (1 to 6) caps the number of columns of the grid and
+  ``modules`` is an ordered list of ``{"key", "type", "span"}``, plus an
   optional ``"column": {"index", "of"}`` (the position the user chose: column
   ``index`` of a grid of ``of`` columns; absent = placed automatically);
 - ``defaultHomeId``: the home shown when the home page opens (an official or a
@@ -33,7 +34,6 @@ MAX_HOMES = 50
 MAX_MODULES_PER_HOME = 100
 MAX_NAME_LENGTH = 100
 MAX_ID_LENGTH = 100
-HOME_WIDTHS = frozenset({"narrow", "wide"})
 FULL_SPAN = "full"
 MAX_SPAN = 6
 MAX_COLUMNS = 6
@@ -103,11 +103,11 @@ def _clean_home(home: object) -> dict | None:
         modules.append(module)
         if len(modules) >= MAX_MODULES_PER_HOME:
             break
-    width = home.get("width")
+    max_columns = home.get("maxColumns")
     return {
         "id": home_id,
         "name": name.strip()[:MAX_NAME_LENGTH],
-        "width": width if width in HOME_WIDTHS else "wide",
+        "maxColumns": max_columns if _is_int(max_columns) and 1 <= max_columns <= MAX_COLUMNS else MAX_COLUMNS,
         "modules": modules,
     }
 

@@ -11,13 +11,14 @@ wrap existing components. New modules plug into the same registry later.
 
 | Term | Meaning |
 | --- | --- |
-| Home | One arrangement of modules: `{ id, name, width, modules }`. |
+| Home | One arrangement of modules: `{ id, name, maxColumns, modules }`. |
 | Official home | A home defined in code. Read-only. Never stored. |
 | Custom home | A home the user created or copied. Stored in `homes.json`. |
 | Module | One block of a home: `{ key, type, span, column? }`. |
 | Module type | An entry of the module registry: component, icon, allowed spans. |
 | Span | Number of grid columns a module covers: `1`..`6` or `"full"`. |
-| Column | The position across the width the user chose for a module: `{ index, of }`, "column `index` (from 0) of a grid of `of` columns". Absent: placed automatically. |
+| Column | The position across the width of a module: `{ index, of }`, "column `index` (from 0) of a grid of `of` columns". Official homes set it for every module; the user changes it in edit mode. Absent: placed automatically, as a fallback (data written before the columns; the `overview` home until its columns are set). |
+| Column limit | `maxColumns`: the most columns a home's grid shows (1..6), whatever the screen width. The home's width follows it. |
 
 ## Data
 
@@ -29,7 +30,7 @@ wrap existing components. New modules plug into the same registry later.
     {
       "id": "custom-my-home",
       "name": "My home",
-      "width": "wide",
+      "maxColumns": 4,
       "modules": [
         { "key": "projects", "type": "projects", "span": 2, "column": { "index": 0, "of": 4 } },
         { "key": "timeline", "type": "timeline", "span": 1, "column": { "index": 2, "of": 4 } }
@@ -46,7 +47,7 @@ wrap existing components. New modules plug into the same registry later.
 - `defaultHomeId`: the home shown when the page opens. `null` = `classic`.
 - `hiddenHomeIds`: homes left out of the home menu.
 - `order`: home menu order. Unknown ids are ignored. Missing homes are appended: official homes in code order, then custom homes in stored order.
-- `width`: `narrow` (a 900px column, like the historical home) or `wide` (up to 1800px).
+- `maxColumns`: the column limit, 1..6. Missing or invalid: 6 (no limit). The home is at most `maxColumns × 36rem` plus the gaps and its side paddings wide, never more than 1800px: a home of few columns keeps them at a readable width on a wide screen. It replaced a `width` of `narrow` (900px) or `wide` (1800px), never released.
 
 ### Backend
 
@@ -98,10 +99,12 @@ shows the default home. The home menu has "Make it the default home".
 
 ## Official homes
 
-| Id | Width | Modules |
+Official homes give every module its column, like a home the user arranged: a copy keeps them. The modules are listed column by column, so the order on one column (a phone) reads column 1, then column 2, then column 3.
+
+| Id | Column limit | Modules |
 | --- | --- | --- |
-| `classic` (default) | narrow | projectless, workspaces, projects (all full width). Same page as before this change. Shown as "Default home": the name tells the user it can be changed. The id stays `classic` (stored as `defaultHomeId`). |
-| `overview` | wide | composer (full), attention (1), drafts (1), recent (1), active (1), pinned (1), bookmarks (1), peerInbox (1), shares (1), projectless (1), projects (2), timeline (1), workspaces (2), quotas (1), quotaDetails (full), statistics (full). Every new module type is added here, so the user can see it; its arrangement comes later. |
+| `classic` (default) | 3 | Composer (full width). Column 1: attention, recent, projectless. Column 2: workspaces, projects. Column 3: quotas, timeline, peerInbox. Statistics (full width). On 2 columns, columns 1 and 2 merge. Shown as "Default home": the name tells the user it can be changed. The id stays `classic` (stored as `defaultHomeId`). |
+| `overview` | 6 | composer (full), attention (1), drafts (1), recent (1), active (1), pinned (1), bookmarks (1), peerInbox (1), shares (1), projectless (1), projects (2), timeline (1), workspaces (2), quotas (1), quotaDetails (full), statistics (full). Every new module type is added here, so the user can see it. Its columns are not set yet: it is placed automatically until it gets them. |
 
 Official ids never start with `custom-`. Custom ids always do. A future official
 home cannot collide with a home a user already created.
@@ -408,13 +411,13 @@ The module shows one draft, its slot:
 
 ## Grid
 
-- Columns: `clamp(floor((width + gap) / (minWidth + gap)), 1, 6)`. Gap: `--wa-space-xl` (2rem); minimum column width: 18.75rem (300px at 16px). Both follow the font size: the grid measures them in CSS pixels on two hidden sizer elements, which its `ResizeObserver` watches.
+- Columns: `clamp(floor((width + gap) / (minWidth + gap)), 1, maxColumns)` (the home's column limit, at most 6). Gap: `--wa-space-xl` (2rem); minimum column width: 18.75rem (300px at 16px). Both follow the font size: the grid measures them in CSS pixels on two hidden sizer elements, which its `ResizeObserver` watches.
 - A span is clamped to the column count. `"full"` covers every column.
 - Users keep a spatial memory of the home ("that info is on the right"). So a module never changes column on its own: not when a module grows, shrinks, empties or fills, not when another module moves. Only the modules below it, in its columns, move up or down.
 - User columns: the user chooses each module's column (edit mode). It is stored as a position across the width, `{ index, of }`, once for every device. On a grid of N columns the module starts at column `floor(index × N / of)`, moved left when its span does not fit (a module on columns 2 and 3 of 3 goes to columns 1 and 2 of 2). On a narrower grid, neighbouring columns merge: the left stays left, the right stays right. Columns 1..6 of 6 on 4 columns: 1, 1, 2, 3, 3, 4; on 3: 1, 1, 2, 2, 3, 3; on 2: 1, 1, 1, 2, 2, 2.
   - The weak case: a home arranged on fewer columns than the screen has leaves columns empty (3 columns shown on 6: columns 1, 3, 5). A module dragged there on that screen fills them, and still falls back into its column on the narrower screen. Spans growing in proportion would avoid the gaps, but a span is absolute (two columns stay two columns), and between 4 and 6 columns the modules would overlap.
 - In a column, the modules follow the home's list order. In one column (phone), the list order is the vertical order.
-- Automatic placement, for a module without a column (a home never arranged, an official home): in list order, the module goes to the lowest run of `span` adjacent columns, the leftmost on a tie. "Lowest" counts each module's nominal height, its type's `placeholderHeight` (registry), never its content of the moment: the column depends only on the order, the spans and the column count.
+- Automatic placement, a fallback for a module without a column (data written before the columns, a column dropped as invalid): in list order, the module goes to the lowest run of `span` adjacent columns, the leftmost on a tie. "Lowest" counts each module's nominal height, its type's `placeholderHeight` (registry), never its content of the moment: the column depends only on the order, the spans and the column count.
 - The first change to a home placed automatically (move, size, add, remove) saves the column every module shows in right now (`shownColumns()` of the grid): nothing moves when it is saved.
 - The vertical position follows the measured heights: each module starts below the real end of the modules above it, in its columns.
 - In one column (phone), the list order is the vertical order.
@@ -461,7 +464,7 @@ each module replaces its placeholder when it is ready. On a home already shown
 - Official home: "Customize a copy" opens the copy dialog. The copy opens in edit mode.
 - Custom home: the pen button or "Edit this home" in the home menu.
 - In edit mode each module shows a toolbar: drag handle, name, size menu, remove button. Each module keeps its real height, so the layout is the one seen out of edit mode: a gap seen before entering edit mode is still there to fill. The dashed frame is drawn over the module and the toolbar lies over its top, so neither takes room. The content is inert. Only a module that renders nothing grows, to the toolbar's height, so it can be grabbed.
-- The edit bar (sticky): "Add a module", width (narrow / wide), "Done".
+- The edit bar (sticky): "Add a module", "Max columns" (1..6), "Done".
 - Every change is saved at once (`update_homes`).
 
 ### Drag and drop

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
+    cleanMaxColumns,
     cloneModules,
     copyName,
     emptyHomesConfig,
@@ -12,20 +13,21 @@ import {
     resolveDefaultHomeId,
     visibleHomes,
 } from './homeConfig.js'
+import { cleanColumn, FULL_SPAN } from './masonry.js'
 import { CUSTOM_HOME_ID_PREFIX, DEFAULT_HOME_ID, OFFICIAL_HOMES } from './officialHomes.js'
 import { HOME_MODULE_TYPES, getHomeModuleType, homeModuleLabelKey } from './moduleRegistry.js'
 
 const translate = (key) => `t:${key}`
-const custom = (id, extra = {}) => ({ id, name: id.toUpperCase(), width: 'wide', modules: [], ...extra })
+const custom = (id, extra = {}) => ({ id, name: id.toUpperCase(), maxColumns: 6, modules: [], ...extra })
 
 test('normalize keeps a valid configuration and drops bad entries', () => {
     assert.deepEqual(normalizeHomesConfig(null), emptyHomesConfig())
     const config = normalizeHomesConfig({
         homes: [
-            { id: 'custom-a', name: ' A ', width: 'narrow', modules: [{ key: 'p', type: 'projects', span: 'full' }, { key: 'p', type: 'timeline' }] },
+            { id: 'custom-a', name: ' A ', maxColumns: 3, modules: [{ key: 'p', type: 'projects', span: 'full' }, { key: 'p', type: 'timeline' }] },
             { id: 'custom-a', name: 'Duplicate' },
             { id: '', name: 'No id' },
-            { id: 'custom-b', name: 'B', width: 'huge', modules: [{ key: 'x', type: 'x', span: 9 }, 'bad'] },
+            { id: 'custom-b', name: 'B', maxColumns: 9, modules: [{ key: 'x', type: 'x', span: 9 }, 'bad'] },
         ],
         defaultHomeId: 4,
         hiddenHomeIds: ['overview', 'overview', ''],
@@ -33,8 +35,8 @@ test('normalize keeps a valid configuration and drops bad entries', () => {
     })
     assert.deepEqual(config, {
         homes: [
-            { id: 'custom-a', name: 'A', width: 'narrow', modules: [{ key: 'p', type: 'projects', span: 'full' }] },
-            { id: 'custom-b', name: 'B', width: 'wide', modules: [{ key: 'x', type: 'x', span: 1 }] },
+            { id: 'custom-a', name: 'A', maxColumns: 3, modules: [{ key: 'p', type: 'projects', span: 'full' }] },
+            { id: 'custom-b', name: 'B', maxColumns: 6, modules: [{ key: 'x', type: 'x', span: 1 }] },
         ],
         defaultHomeId: null,
         hiddenHomeIds: ['overview'],
@@ -103,6 +105,10 @@ test('a module column is kept when valid and dropped otherwise', () => {
     ])
 })
 
+test('a column limit is kept when valid, else there is no limit', () => {
+    assert.deepEqual([3, 1, 6, 0, 7, 2.5, '3', null, undefined].map(cleanMaxColumns), [3, 1, 6, 6, 6, 6, 6, 6, 6])
+})
+
 test('cloneModules returns independent entries', () => {
     const source = [{ key: 'a', type: 'projects', span: 2 }]
     const copy = cloneModules(source)
@@ -116,6 +122,21 @@ test('official homes only use known module types, with unique keys', () => {
         assert.equal(new Set(keys).size, keys.length, home.id)
         for (const module of home.modules) assert.ok(getHomeModuleType(module.type), `${home.id}: ${module.type}`)
     }
+})
+
+test('official homes have a valid column limit', () => {
+    for (const home of OFFICIAL_HOMES) assert.equal(cleanMaxColumns(home.maxColumns), home.maxColumns, home.id)
+})
+
+test('the default home gives every module its column, on a grid of its column limit', () => {
+    const home = OFFICIAL_HOMES.find((entry) => entry.id === DEFAULT_HOME_ID)
+    for (const module of home.modules) {
+        assert.deepEqual(cleanColumn(module.column), module.column, module.key)
+        assert.equal(module.column.of, home.maxColumns, module.key)
+    }
+    // Column by column: the list order is the order on one column (a phone).
+    const starts = home.modules.filter((module) => module.span !== FULL_SPAN).map((module) => module.column.index)
+    assert.deepEqual(starts, [...starts].sort((a, b) => a - b))
 })
 
 test('every module type and official home has its message in the English catalog', () => {

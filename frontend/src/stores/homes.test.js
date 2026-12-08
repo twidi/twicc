@@ -33,10 +33,28 @@ test('copying an official home creates an editable custom home next to it', (con
     assert.equal(copy.official, false)
     assert.deepEqual(copy.modules, store.getHome('classic').modules)
     assert.notEqual(copy.modules, store.getHome('classic').modules)
+    // The copy keeps the columns and the column limit of its source.
+    assert.ok(copy.modules.every((module) => module.column))
+    assert.equal(copy.maxColumns, store.getHome('classic').maxColumns)
     const ids = store.allHomes.map((home) => home.id)
     assert.equal(ids.indexOf(id), ids.indexOf('classic') + 1)
     assert.equal(sent.length, 1)
     assert.equal(sent[0].homes[0].id, id)
+})
+
+test('the column limit of a custom home can be changed, within 1 to 6', (context) => {
+    const { store, sent } = setup(context)
+    const id = store.createHome('Mine')
+    assert.equal(store.getHome(id).maxColumns, 6)
+    store.setHomeMaxColumns(id, 2)
+    assert.equal(store.getHome(id).maxColumns, 2)
+    store.setHomeMaxColumns(id, 0)
+    store.setHomeMaxColumns(id, 7)
+    store.setHomeMaxColumns(id, '3')
+    assert.equal(store.getHome(id).maxColumns, 2)
+    assert.equal(sent.length, 2)
+    store.setHomeMaxColumns('classic', 1)
+    assert.equal(store.getHome('classic').maxColumns, 3)
 })
 
 test('official homes cannot be changed', (context) => {
@@ -45,6 +63,7 @@ test('official homes cannot be changed', (context) => {
     store.arrangeModules('classic', [])
     store.deleteHome('classic')
     store.addModule('classic', 'timeline')
+    store.setHomeMaxColumns('classic', 2)
     assert.equal(sent.length, 0)
     assert.equal(store.getHome('classic').name, i18n.global.t('home.official.classic'))
 })

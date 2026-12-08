@@ -2,7 +2,8 @@
 //
 // Stored shape (homes.json, mirrored by `src/twicc/homes.py`):
 //   {
-//     homes: [{ id, name, width: 'narrow'|'wide', modules: [{ key, type, span, column? }] }],  // custom homes only
+//     homes: [{ id, name, maxColumns, modules: [{ key, type, span, column? }] }],  // custom homes only
+//       maxColumns: 1..MAX_COLUMNS, the most columns the grid shows (the home's width follows it)
 //       column: { index, of }, the position the user chose (masonry.js); absent = placed automatically
 //     defaultHomeId: string|null,   // null = DEFAULT_HOME_ID
 //     hiddenHomeIds: string[],      // left out of the home switcher
@@ -10,10 +11,9 @@
 //   }
 // Official homes come from `officialHomes.js` and are merged in here.
 
-import { cleanColumn, FULL_SPAN } from './masonry.js'
+import { cleanColumn, FULL_SPAN, MAX_COLUMNS } from './masonry.js'
 import { CUSTOM_HOME_ID_PREFIX, DEFAULT_HOME_ID, OFFICIAL_HOMES } from './officialHomes.js'
 
-export const HOME_WIDTHS = ['narrow', 'wide']
 export const MAX_HOME_NAME_LENGTH = 100
 
 export function emptyHomesConfig() {
@@ -27,6 +27,11 @@ function cleanId(value) {
 function cleanSpan(span) {
     if (span === FULL_SPAN) return FULL_SPAN
     return Number.isInteger(span) && span >= 1 && span <= 6 ? span : 1
+}
+
+/** A home's column limit: an integer from 1 to MAX_COLUMNS, else no limit (MAX_COLUMNS). */
+export function cleanMaxColumns(value) {
+    return Number.isInteger(value) && value >= 1 && value <= MAX_COLUMNS ? value : MAX_COLUMNS
 }
 
 function cleanIdList(value) {
@@ -70,7 +75,7 @@ export function normalizeHomesConfig(config) {
         homes.push({
             id,
             name: name.slice(0, MAX_HOME_NAME_LENGTH),
-            width: HOME_WIDTHS.includes(raw.width) ? raw.width : 'wide',
+            maxColumns: cleanMaxColumns(raw.maxColumns),
             modules: cloneModules(raw.modules),
         })
     }
@@ -87,7 +92,7 @@ export function normalizeHomesConfig(config) {
  *
  * @param {object} config - A normalized configuration.
  * @param {(key: string) => string} translate - Resolves an official home's name key.
- * @returns {Array<{id, name, official, width, modules, hidden}>}
+ * @returns {Array<{id, name, official, maxColumns, modules, hidden}>}
  */
 export function listHomes(config, translate) {
     const hidden = new Set(config.hiddenHomeIds)
@@ -96,7 +101,7 @@ export function listHomes(config, translate) {
             id: home.id,
             name: translate(home.nameKey),
             official: true,
-            width: home.width,
+            maxColumns: home.maxColumns,
             modules: home.modules,
         })),
         ...config.homes.map((home) => ({ ...home, official: false })),

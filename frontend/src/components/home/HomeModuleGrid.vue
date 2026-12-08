@@ -22,7 +22,7 @@
 // a height: nothing glides from the grid's corner.
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { columnCount, columnWidth, effectiveSpan, FULL_SPAN, layoutMasonry, pickDrop } from '../../homes/masonry.js'
+import { columnCount, columnWidth, effectiveSpan, FULL_SPAN, layoutMasonry, MAX_COLUMNS, pickDrop } from '../../homes/masonry.js'
 import { getHomeModuleType, homeModuleLabelKey } from '../../homes/moduleRegistry.js'
 import { moduleHeightKey, readModuleHeight, writeModuleHeight } from '../../homes/moduleHeightCache.js'
 import { createEnterCounter, HOME_MODULE_ENTER } from '../../homes/moduleEnter.js'
@@ -36,6 +36,8 @@ const props = defineProps({
     /** Modules to show, in order: `{ key, type, span }`, known types only. */
     modules: { type: Array, required: true },
     editing: { type: Boolean, default: false },
+    /** The most columns the grid shows, whatever the screen width (the home's `maxColumns`). */
+    maxColumns: { type: Number, default: MAX_COLUMNS },
     /** Viewport pixels hidden at the top (the sticky edit bar): the drag's auto-scroll zone starts below them. */
     pageInsetTop: { type: Function, default: () => 0 },
 })
@@ -111,7 +113,7 @@ onBeforeUnmount(() => {
 })
 
 const animate = ref(false)
-const columns = computed(() => columnCount(gridWidth.value, gap.value, columnMinWidth.value))
+const columns = computed(() => columnCount(gridWidth.value, gap.value, columnMinWidth.value, props.maxColumns))
 
 // --- Loading (placeholders, remembered heights, entrances) -------------------
 const readyKeys = reactive(new Set())
