@@ -231,8 +231,7 @@ home cannot collide with a home a user already created.
   through PeerInboxRow's `--pir-text-size` variable; the dialog keeps its size.
 - The rows' tags (status) are reduced: size xs, 1.6em high (a WA tag takes
   the form controls' height, too tall beside the smaller text).
-- The header's actions are the dialog footer's: "New message" (with an active
-  peer; no recipient preset) and the peers manager.
+- The header's only action is the peers manager.
 - A message row opens its review dialog without the inbox chain: closing it
   comes back to the home, not to the inbox dialog. A pending request row opens
   the peers manager.
@@ -240,12 +239,14 @@ home cannot collide with a home a user already created.
   the condition of the other inbox entry points). An empty inbox shows its
   empty message.
 - The pending requests and the messages awaiting review all show: they are the
-  actions. The history keeps its 5 newest rows (`historyLimit`; a row is tall,
-  it carries the text's start). When it is cut, the content's `history-more`
+  actions. The history keeps its 15 newest rows (`historyLimit`; about 3
+  heights of the box on a phone, the box scrolls). When it is cut, the content's `history-more`
   slot holds a `HomeViewAllLink` that opens the full inbox dialog, with its
   filters and search. The dialog has no URL: `HomeViewAllLink` without `to` is
   a button that runs `navigate`, with the link's look.
-- Card look, up to 600px, then the body scrolls.
+- No frame around the inbox: each entry (a message, a pending request) is its
+  own card on the home's background, with the home cards' look. Up to 600px,
+  then the body scrolls.
 
 ### Shared links module
 
@@ -256,7 +257,8 @@ home cannot collide with a home a user already created.
 - `actionsMenu`: each link's actions are one vertical "⋮" menu (`LazyRowMenu`)
   at the end of the link's line, not a row of icons. The line stays one line:
   only the label gives way. The delete confirmation takes the menu's place.
-- The newest 5 objects show (`groupLimit`; a group keeps all its links). When
+- The newest 20 objects show (`groupLimit`; a group keeps all its links; about
+  3 heights of the box on a phone, the box scrolls). When
   the list is cut, the content's `more` slot holds a `HomeViewAllLink` that
   opens the full dialog (no URL: a button running `navigate`).
 - Shown only when a share host is configured (the command palette's condition

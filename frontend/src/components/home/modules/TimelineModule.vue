@@ -78,4 +78,9 @@ const short = computed(() => columns.value === 1)
 .timeline-module-panel :deep(.timeline-day--first) {
     margin-top: 0;
 }
+/* The last card already ends with half the gap between two cards (--timeline-block-gap): the "view all" link
+   adds nothing on top of it. */
+.timeline-module-panel {
+    --home-view-all-gap: 0px;
+}
 </style>

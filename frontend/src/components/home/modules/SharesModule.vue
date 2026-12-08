@@ -4,8 +4,9 @@
 // kind, title, project and links (copy, edit, revoke, delete). A change to the
 // list reaches both places.
 //
-// The newest GROUP_LIMIT objects show (a group holds all its links), then a
-// link opens the full dialog.
+// The newest GROUP_LIMIT objects show (a group holds all its links), about 3
+// heights of the box on a phone (the box scrolls), then a link opens the full
+// dialog. The title opens it too.
 //
 // Shown only when a share host is configured (the command palette's condition
 // for this screen) and at least one link exists: links are created from a
@@ -21,7 +22,7 @@ import ShareLinksContent from '../../share/ShareLinksContent.vue'
 import HomeModuleHeader from '../HomeModuleHeader.vue'
 import HomeViewAllLink from '../HomeViewAllLink.vue'
 
-const GROUP_LIMIT = 5
+const GROUP_LIMIT = 20
 
 const { t } = useI18n()
 const settingsStore = useSettingsStore()
@@ -35,7 +36,7 @@ function openAll() {
 
 <template>
     <div v-if="visible" class="shares-module">
-        <HomeModuleHeader :label="t('home.modules.shares.label')" />
+        <HomeModuleHeader :label="t('home.modules.shares.label')" :navigate="openAll" />
         <div class="shares-module-body">
             <ShareLinksContent :group-limit="GROUP_LIMIT" actions-menu>
                 <template #more>
@@ -53,6 +54,8 @@ function openAll() {
 .shares-module-body {
     max-height: 600px;
     overflow-y: auto;
+    /* The "view all" link at the gap between the cards (ShareLinksContent). */
+    --home-view-all-gap: var(--wa-space-xs);
 }
 .shares-module-body :deep(.sm-group) {
     background-color: var(--block-card-bg);

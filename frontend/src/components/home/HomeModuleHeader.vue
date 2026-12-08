@@ -14,7 +14,9 @@
 // the plain label. A plain click runs `navigate` when given (a navigation the
 // router cannot express, e.g. a scope's Timeline whatever its remembered tab),
 // else pushes `to`; a modified or middle click keeps the browser's behavior
-// (a new tab on the link's href).
+// (a new tab on the link's href). With `navigate` alone (a full view with no
+// URL, as the peer inbox dialog), the label and its arrow are a button that
+// runs it, with the same look.
 //
 // The gap to the module's content is measured from the bottom of the title's
 // capitals: the action buttons overflow the title's line. With `controls` (the
@@ -78,6 +80,9 @@ function onClick(event) {
             <a v-if="href" :href="href" class="home-module-header-label home-module-header-link" @click="onClick">
                 <span class="home-module-header-text">{{ label }}</span><wa-icon name="arrow-right" class="home-module-header-arrow" aria-hidden="true"></wa-icon>
             </a>
+            <button v-else-if="navigate" type="button" class="home-module-header-label home-module-header-link home-module-header-link--button" @click="navigate()">
+                <span class="home-module-header-text">{{ label }}</span><wa-icon name="arrow-right" class="home-module-header-arrow" aria-hidden="true"></wa-icon>
+            </button>
             <span v-else class="home-module-header-label"><span class="home-module-header-text">{{ label }}</span></span>
             <span v-if="slots['after-label']" ref="afterRef" class="home-module-header-after"><slot name="after-label" :compact="compact" /></span>
         </span>
@@ -151,6 +156,15 @@ function onClick(event) {
     gap: 0.4em;
     text-decoration: none;
     border-radius: var(--wa-border-radius-s);
+}
+/* The button form looks as the link (WA's native.css sizes bare buttons as form controls). */
+.home-module-header-link--button {
+    height: auto;
+    padding: 0;
+    border: none;
+    background: none;
+    font: inherit;
+    cursor: pointer;
 }
 .home-module-header-link:focus-visible {
     outline: var(--wa-focus-ring);

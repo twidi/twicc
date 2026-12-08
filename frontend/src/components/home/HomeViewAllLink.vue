@@ -6,6 +6,8 @@
 // middle click keeps the browser's behavior (a new tab on the link's href).
 // Without `to` (a full view with no URL, as the peer inbox dialog), it is a
 // button that runs `navigate`, with the same look.
+// The gap above it is `--home-view-all-gap` (default: size m): a module whose
+// list ends with cards on the home's background sets the gap between its cards.
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 
@@ -44,7 +46,7 @@ function onClick(event) {
     align-items: center;
     gap: var(--wa-space-xs);
     width: fit-content;
-    margin: var(--wa-space-m) auto var(--wa-space-s);
+    margin: var(--home-view-all-gap, var(--wa-space-m)) auto var(--wa-space-s);
     font-size: var(--wa-font-size-s);
     color: var(--wa-color-text-link);
     text-decoration: none;
