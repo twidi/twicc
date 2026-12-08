@@ -121,13 +121,13 @@ function onShow(event) { emit('select', event.detail.name) }
     /* Opaque: it floats above the cards, which now let the canvas show through. */
     background: var(--panel-solid);
 }
-/* While a FilePane preview teleported into this overlay is expanded to full-window
-   (position:fixed; z-index:1000), the overlay's own z-index:11 stacking context traps it
+/* While a pane teleported into this overlay is expanded to full-window in place (a FilePane
+   preview or the whole BrowserPane; position:fixed; z-index:1000), the overlay's own z-index:11 stacking context traps it
    below the gutters (z-index:12, resolved a context higher) — they paint over the fullscreen.
    Lift the overlay above the gutters so the fullscreen escapes them. Same :has() trigger as
    DockRegion's fix; there the region's stacking context comes from `isolation`, so it drops to
    auto, but the overlay's comes from an explicit z-index, so we raise that instead. */
-.layout-overlay:has(.file-pane-preview--fullscreen) {
+.layout-overlay:has(.file-pane-preview--fullscreen, .browser-pane--fullscreen) {
     z-index: 13;
 }
 .overlay-topbar {

@@ -42,9 +42,9 @@ const ALLOWED = new Map([
     // Third-party (Notivue) wrappers.
     ['components/tips/TipToast.vue', '.Notivue__content-message:has(> .tip-toast)'],
     ['components/tips/TipToast.vue', '.Notivue__notification:has(.tip-toast) .Notivue__icon'],
-    // Teleported file previews (the dock region / overlay that ends up holding them).
-    ['components/session/layout/LayoutOverlay.vue', '.layout-overlay:has(.file-pane-preview--fullscreen)'],
-    ['components/session/layout/DockRegion.vue', '.dock-region:has(.file-pane-preview--fullscreen)'],
+    // Teleported full-window panes: FilePane preview, BrowserPane (the dock region / overlay that ends up holding them).
+    ['components/session/layout/LayoutOverlay.vue', '.layout-overlay:has(.file-pane-preview--fullscreen, .browser-pane--fullscreen)'],
+    ['components/session/layout/DockRegion.vue', '.dock-region:has(.file-pane-preview--fullscreen, .browser-pane--fullscreen)'],
     // Footer blocks' maximized / restoring state (several child components).
     ['components/session/detail/SessionItemsList.vue', '.session-footer:has(.pending-request-form.maximized)'],
     ['components/session/detail/SessionItemsList.vue', '.session-footer:has(.hybrid-terminal-block.maximized)'],

@@ -202,13 +202,13 @@ function onEmptyBarDblClick(event) {
     min-width: 0;
     min-height: 0;
 }
-/* While a FilePane preview inside is expanded to full-window (position:fixed; z-index:1000), drop the
-   isolation so the overlay escapes this region and covers the splitters / gutters — otherwise it is
-   trapped at the region's z-auto level and the gutters (z-index:12, resolved a context higher) paint
-   over it. Pure CSS via :has() — no provide/inject chain (the panels teleport, so an inject-based host
-   never reliably reached this region). Verified live: dropping only this isolation puts the fullscreen
-   image above the gutters. */
-.dock-region:has(.file-pane-preview--fullscreen) {
+/* While a pane inside is expanded to full-window in place (position:fixed; z-index:1000) — a FilePane
+   preview or the whole BrowserPane — drop the isolation so the overlay escapes this region and covers
+   the splitters / gutters — otherwise it is trapped at the region's z-auto level and the gutters
+   (z-index:12, resolved a context higher) paint over it. Pure CSS via :has() — no provide/inject chain
+   (the panels teleport, so an inject-based host never reliably reached this region). Verified live:
+   dropping only this isolation puts the fullscreen image above the gutters. */
+.dock-region:has(.file-pane-preview--fullscreen, .browser-pane--fullscreen) {
     isolation: auto;
 }
 
