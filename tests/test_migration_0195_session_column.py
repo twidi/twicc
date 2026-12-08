@@ -9,7 +9,7 @@ from django.db.migrations.executor import MigrationExecutor
 MIGRATE_FROM = ("core", "0194_projectless")
 MIGRATE_TO = ("core", "0195_remove_session_hybrid")
 NOW = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
-AUTO_RESUME = {"at": "2026-12-08T13:00:00Z", "reason": "rate_limit"}
+AUTO_RESUME = {"at": "2026-11-30T13:00:00Z", "reason": "rate_limit"}
 
 
 def _apps(target):

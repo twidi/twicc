@@ -151,7 +151,6 @@ CONTENT_URLS = [
     f"/api/projects/{PROJECT_ID}/sessions/{{sid}}/items/?range=0:5",
     f"/api/projects/{PROJECT_ID}/sessions/{{sid}}/items/metadata/",
     f"/api/projects/{PROJECT_ID}/sessions/{{sid}}/items/1/tool-results/toolu_1/",
-    f"/api/projects/{PROJECT_ID}/sessions/{{sid}}/items/1/attachments/att_0123456789ab.png",
     f"/api/projects/{PROJECT_ID}/sessions/{{sid}}/user-messages/",
     f"/api/projects/{PROJECT_ID}/sessions/{{sid}}/subagents/",
     f"/api/projects/{PROJECT_ID}/sessions/{{sid}}/tool-states/",

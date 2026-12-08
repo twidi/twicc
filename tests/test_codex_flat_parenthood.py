@@ -160,7 +160,14 @@ def test_watcher_defers_missing_or_cyclic_ancestry(provider_home, cycle):
 @pytest.mark.django_db
 def test_actual_migration_deep_chain_repairs_former_parents_and_projects():
     migration = importlib.import_module("twicc.core.migrations.0142_flatten_codex_subagent_parents")
-    apps = MigrationLoader(connection).project_state([("core", "0141_mcp_oauth_source_hash")]).apps
+    state = MigrationLoader(connection).project_state([("core", "0141_mcp_oauth_source_hash")])
+    # Drop the historical fields whose column a later migration removed from the current schema.
+    with connection.cursor() as cursor:
+        columns = {column.name for column in connection.introspection.get_table_description(cursor, "core_session")}
+    for field in state.apps.get_model("core", "Session")._meta.concrete_fields:
+        if field.column not in columns:
+            state.remove_field("core", "session", field.name)
+    apps = state.apps
     HistoricalSession = apps.get_model("core", "Session")
     # The test DB has the current schema. Seed its required fields with current
     # models; the migration still reads and updates through its historical apps.
