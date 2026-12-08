@@ -6,6 +6,7 @@ import { i18n } from '../../i18n/index.js'
 // and `via` TOGETHER, never from a NULL `via` alone: NULL means "unknown" (old rows) or "automatic".
 
 import { messageParts } from './parts.js'
+import { PEER_KINDS } from './peerEvents.js'
 import { truncateText } from './eventTime.js'
 import { sessionMention } from './sessions.js'
 
@@ -65,6 +66,10 @@ export function describeAuthor(event, { sessions, isSubagent }) {
             // The peer label; `claimed` (relation rows) or `peer_claimed` (message rows): a name the other instance claims.
             const name = event.actor_name ? truncateText(event.actor_name, 80).text : null
             const data = event.data && typeof event.data === 'object' ? event.data : {}
+            // A peer row's wording names its peer (peerEvents.js): the label would only repeat it. An unnamed
+            // author matches a wording without a stored label ("a peer").
+            const worded = data.peer_label || data.label || null
+            if (PEER_KINDS.has(event.kind) && event.kind !== 'peer.renamed' && (event.actor_name || null) === worded) return NO_LABEL
             let label = i18n.global.t('session.timeline.author.peer')
             if (name) label = i18n.global.t(data.claimed || data.peer_claimed ? 'session.timeline.author.peerClaimed' : 'session.timeline.author.peerNamed', { name })
             return { kind: 'text', parts: [text(label)], unknown: false }

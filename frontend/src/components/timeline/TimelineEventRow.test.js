@@ -1211,8 +1211,9 @@ test('a project row is a project block: a card whose header names the project, t
     const [card] = byClass(root, 'timeline-row-card')
     const order = descendants(card, (n) => ['timeline-row-header', 'timeline-event-line'].some((name) => classesOf(n).split(' ').includes(name)))
     assert.deepEqual(order.map((n) => classesOf(n).split(' ')[0]), ['timeline-row-header', 'timeline-event-line'])
-    // The Peer author label shows on a project row.
-    assert.match(textOf(line), /by Alice/)
+    // The wording names the peer: no "by Alice" repeats it.
+    assert.match(textOf(line), /from Alice/)
+    assert.doesNotMatch(textOf(line), /by Alice/)
 })
 
 test('the header of a project block shows even in its own project; an unknown project is plain text', async (t) => {
