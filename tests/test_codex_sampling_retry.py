@@ -19,6 +19,7 @@ import pytest
 
 from openai_codex.generated.v2_all import ErrorNotification
 from twicc.agent import AgentState
+from twicc.agent.completion import CompletionController
 from twicc.providers.codex import sampling_retry
 from twicc.providers.codex.agent.agent import CodexAgent
 from twicc.providers.codex.sampling_retry import (
@@ -195,6 +196,8 @@ def _agent():
     agent._subagent_hold_active = False
     agent._live_subagents = {}
     agent._active_tools = {}
+    agent.completion_controller = CompletionController(run_id="run")
+    agent._completion_blocking_shells = ()
     agent._broadcast_process_label = AsyncMock()
     agent._spawn = lambda coroutine, name=None: coroutine.close()
     return agent

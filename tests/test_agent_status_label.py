@@ -17,6 +17,7 @@ from __future__ import annotations
 import time
 from unittest.mock import AsyncMock
 
+from twicc.agent.completion import CompletionController
 from twicc.agent.states import AgentInfo, AgentState, serialize_agent_info
 from twicc.core.enums import Provider
 from twicc.providers.claude_code.agent.agent import ClaudeCodeAgent
@@ -34,6 +35,8 @@ def _claude_agent() -> ClaudeCodeAgent:
     agent._pending_wakeup_at = None
     agent._waiting_label_active = False
     agent._broadcast_process_label = AsyncMock()
+    agent.completion_controller = CompletionController(run_id="run")
+    agent._completion_blocking_shells = ()
     return agent
 
 
@@ -44,6 +47,8 @@ def _codex_agent() -> CodexAgent:
     agent._subagent_wait_label_active = False
     agent._subagent_hold_active = False
     agent._manual_compaction = False
+    agent.completion_controller = CompletionController(run_id="run")
+    agent._completion_blocking_shells = ()
     return agent
 
 
@@ -164,5 +169,7 @@ class TestDefaultAgentHasNoLabel:
         agent._subagent_wait_label_active = False
         agent._subagent_hold_active = False
         agent._manual_compaction = False
+        agent.completion_controller = CompletionController(run_id="run")
+        agent._completion_blocking_shells = ()
 
         assert agent.current_status_label() is None

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from twicc.agent import AgentState
+from twicc.agent.completion import CompletionController
 from twicc.providers.codex.agent.agent import CodexAgent
 from twicc.providers.codex.agent.goal_continuation import GoalContinuation
 from twicc.providers.codex.agent.hardcoded_commands import HardcodedCommand
@@ -49,6 +50,8 @@ async def test_busy_command_refusal_retains_runtime_error_and_command_parameter(
 def test_status_metadata_tracks_current_child_count_and_compaction():
     agent = object.__new__(CodexAgent)
     agent._manual_compaction = False
+    agent.completion_controller = CompletionController(run_id='run')
+    agent._completion_blocking_shells = ()
     agent._subagent_wait_label_active = True
     agent._subagent_hold_active = False
     agent._live_subagents = {'a': '/root/a', 'b': '/root/b'}

@@ -1599,9 +1599,10 @@ class BaseAgentManager:
             return context
 
         snapshot = None
+        rejected = False
         async with agent._completion_publication_lock:
             async def admitted():
-                nonlocal snapshot
+                nonlocal snapshot, rejected
                 context = current()
                 if context is None:
                     return
@@ -1628,6 +1629,7 @@ class BaseAgentManager:
                         state=AgentState.USER_TURN if agent.completion_controller.snapshot() == snapshot else agent.state)
                 elif classification is not None:
                     agent._completion_ending_rejected(context)
+                    rejected = True
                     await asyncio.to_thread(resolve_decision, decision_id=decision_id, classification=classification,
                         effective_route=effective_route, now=now)
             try:
@@ -1641,6 +1643,9 @@ class BaseAgentManager:
             finally:
                 if snapshot is not None:
                     agent._completion_schedule_retry()
+        if rejected:
+            # Broadcast outside the DB write lock: the label only explains the hold.
+            await agent._completion_announce_shell_hold()
         if snapshot is None:
             agent._completion_refresh()
             return False

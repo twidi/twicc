@@ -333,6 +333,8 @@ class BaseAgent(StopOriginMixin):
         self._completion_tool_refs: dict[NativeMessageRef, None] = {}
         self._completion_tool_context_incomplete = False
         self._completion_blocking_shells: tuple[dict, ...] = ()
+        # True while the "waiting for N background shells" label is shown.
+        self._completion_shell_hold_shown = False
         self._completion_delivery_waits: dict[tuple[str, int], float] = {}
         self._completion_delivery_seen: set[tuple[str, int]] = set()
         self._completion_delivery_deadline: float | None = None
@@ -909,6 +911,11 @@ class BaseAgent(StopOriginMixin):
 
     def _completion_clear_shell_delivery(self) -> None:
         self._completion_blocking_shells = ()
+        if self._completion_shell_hold_shown:
+            # Root activity, a claim or the turn end: the hold is over. One
+            # place for every provider path that reopens or closes the turn.
+            self._completion_shell_hold_shown = False
+            self._spawn(self._withdraw_shell_hold_label(), name=f"shell-hold-label-{self.session_id}")
         self._completion_delivery_waits.clear()
         self._completion_delivery_seen.clear()
         self._completion_delivery_deadline = None
@@ -922,6 +929,31 @@ class BaseAgent(StopOriginMixin):
         self.completion_controller.defer_due(context.candidate, self._completion_delivery_now())
         if self._completion_pending_ending is context:
             self._completion_pending_ending = None
+
+    def _completion_shell_hold_count(self) -> int:
+        """Shells a rejected ending waits for while its turn stays open, else 0.
+
+        Root activity, the turn end and a claimed ending empty the retained
+        shells, so the count never outlives the hold it explains.
+        """
+        return len(self._completion_blocking_shells) if self.completion_controller.is_open else 0
+
+    async def _completion_announce_shell_hold(self) -> None:
+        """Show why a rejected ending keeps the turn open, instead of a bare "thinking".
+
+        Called by the manager after a NO verdict, outside the DB write lock.
+        A no-op when root activity already took the hold back.
+        """
+        if self._completion_shell_hold_count() == 0:
+            return
+        self._completion_shell_hold_shown = True
+        await self._show_shell_hold_label()
+
+    async def _show_shell_hold_label(self) -> None:
+        """Broadcast the status label of a shell hold. Providers override it."""
+
+    async def _withdraw_shell_hold_label(self) -> None:
+        """Replace the shell hold label with the current status. Providers override it."""
 
     def _completion_note_shell_delivery(self, key: str, phase: str) -> None:
         """Consume provider delivery evidence before forgetting a shell identity."""

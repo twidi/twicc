@@ -415,7 +415,8 @@ class ClaudeCodeAgent(BaseAgent):
         # True while a "waiting" process label is what the frontend shows —
         # either "waiting for N subagents" (live background agents),
         # "waiting for N workflows" (live Workflow runs),
-        # "monitoring" (live Monitor tools), or "waiting for scheduled wakeup
+        # "monitoring" (live Monitor tools), "waiting for N background shells"
+        # (an ending rejected for its shells), or "waiting for scheduled wakeup
         # (HH:MM)" (a pending ScheduleWakeup).
         # Broadcast when a turn ends held in ASSISTANT_TURN; refreshed as the
         # held state changes, cleared as soon as the parent streams its own
@@ -2315,9 +2316,10 @@ class ClaudeCodeAgent(BaseAgent):
 
         Live background agents win ("waiting for N subagents"), then live
         Workflow runs ("waiting for workflow" / "waiting for N workflows"),
-        then live Monitors ("monitoring"); with none left but a pending
-        ScheduleWakeup it becomes "waiting for scheduled wakeup (HH:MM)".
-        ``None`` when nothing holds.
+        then live Monitors ("monitoring"), then the background shells a
+        rejected ending waits for ("waiting for N background shells"); with
+        none left but a pending ScheduleWakeup it becomes "waiting for
+        scheduled wakeup (HH:MM)". ``None`` when nothing holds.
 
         Pure and stateless on purpose: both the broadcast path
         (:meth:`_refresh_waiting_label`) and the snapshot path
@@ -2334,6 +2336,9 @@ class ClaudeCodeAgent(BaseAgent):
             return f"waiting for {workflows} workflows"
         if self._live_monitor_tasks:
             return "monitoring"
+        shells = self._completion_shell_hold_count()
+        if shells > 0:
+            return f"waiting for {shells} background shell{'s' if shells > 1 else ''}"
         if self._has_pending_wakeup():
             return f"waiting for scheduled wakeup ({self._format_wakeup_time()})"
         return None
@@ -2361,6 +2366,9 @@ class ClaudeCodeAgent(BaseAgent):
             return ui_message("backend.claude.waiting_workflows", {"count": workflows}, count=workflows)
         if self._live_monitor_tasks:
             return ui_message("backend.claude.monitoring")
+        shells = self._completion_shell_hold_count()
+        if shells > 0:
+            return ui_message("backend.claude.waiting_shells", {"count": shells}, count=shells)
         if self._has_pending_wakeup():
             return ui_message("backend.claude.waiting_wakeup", {"time": self._format_wakeup_time()})
         return None
@@ -2379,6 +2387,15 @@ class ClaudeCodeAgent(BaseAgent):
             return
         self._waiting_label_active = True
         await self._broadcast_process_label(label, self.current_status_label_ui_message())
+
+    async def _show_shell_hold_label(self) -> None:
+        # A hold with a higher priority keeps its own wording.
+        await self._refresh_waiting_label()
+
+    async def _withdraw_shell_hold_label(self) -> None:
+        # Root activity is the truth again; any remaining hold is
+        # re-established at the next turn end.
+        await self._clear_waiting_label()
 
     async def _clear_waiting_label(self) -> None:
         """Drop the waiting label if it is currently shown (no-op otherwise)."""

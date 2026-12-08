@@ -2040,19 +2040,24 @@ class CodexAgent(BaseAgent):
         # Recomputed, never stored: the count is read off the live set at the
         # moment a client asks. A manual /compact owns the line while it runs
         # (its own synthetic turn), otherwise the label only exists while the
-        # agent blocks on ``wait_agent`` or is parked in the subagent hold —
-        # any other moment, what Codex is doing speaks for itself. A pending
-        # model-request retry wins over both: the wait is the news.
+        # agent blocks on ``wait_agent``, is parked in the subagent hold, or
+        # waits for the shells of a rejected ending — any other moment, what
+        # Codex is doing speaks for itself. A pending model-request retry
+        # wins over all of them: the wait is the news.
         if (retry := self._current_retry_label()) is not None:
             return retry[0]
         if self._manual_compaction:
             return "compacting"
-        if not (self._subagent_wait_label_active or self._subagent_hold_active):
-            return None
-        count = len(self._live_subagents)
-        if not count:
-            return "waiting"
-        return f"waiting for {count} subagent{'s' if count > 1 else ''}"
+        if self._subagent_wait_label_active or self._subagent_hold_active:
+            count = len(self._live_subagents)
+            if not count:
+                return "waiting"
+            return f"waiting for {count} subagent{'s' if count > 1 else ''}"
+        # An ending rejected for its background shells keeps the turn open.
+        shells = self._completion_shell_hold_count()
+        if shells > 0:
+            return f"waiting for {shells} background shell{'s' if shells > 1 else ''}"
+        return None
 
     def current_status_label_ui_message(self) -> dict | None:
         """Describe TwiCC's status from state, without parsing its English label."""
@@ -2060,12 +2065,29 @@ class CodexAgent(BaseAgent):
             return retry[1]
         if self._manual_compaction:
             return ui_message("backend.codex.compacting")
-        if not (self._subagent_wait_label_active or self._subagent_hold_active):
-            return None
-        count = len(self._live_subagents)
-        if not count:
-            return ui_message("backend.codex.waiting")
-        return ui_message("backend.codex.waitingForSubagents", {"count": count}, count=count)
+        if self._subagent_wait_label_active or self._subagent_hold_active:
+            count = len(self._live_subagents)
+            if not count:
+                return ui_message("backend.codex.waiting")
+            return ui_message("backend.codex.waitingForSubagents", {"count": count}, count=count)
+        shells = self._completion_shell_hold_count()
+        if shells > 0:
+            return ui_message("backend.codex.waitingForShells", {"count": shells}, count=shells)
+        return None
+
+    async def _show_shell_hold_label(self) -> None:
+        await self._broadcast_current_status_label()
+
+    async def _withdraw_shell_hold_label(self) -> None:
+        await self._broadcast_current_status_label()
+
+    async def _broadcast_current_status_label(self) -> None:
+        """Broadcast the label that applies now, or drop the override when none does."""
+        label = self.current_status_label()
+        if label is not None:
+            await self._broadcast_process_label(label, self.current_status_label_ui_message())
+        else:
+            await self._broadcast_process_label("")
 
     async def _clear_subagent_wait_label(self) -> None:
         """Drop the waiting label if it is currently shown (no-op otherwise)."""
