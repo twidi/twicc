@@ -456,3 +456,13 @@ def test_migration_drops_fixed_theme_and_accent_keys():
     settings = {"waTheme": "awesome", "waBrand": "red", "autoUnpinOnArchive": False}
     assert ss._migrate_legacy_settings(settings) is True
     assert settings == {"autoUnpinOnArchive": False}
+
+
+def test_migration_drops_ephemeral_explainer_key():
+    # Ephemeral sessions are removed: their explainer flag is no longer a setting.
+    import twicc.synced_settings as ss
+
+    settings = {"ephemeralExplainerSeen": True, "autoUnpinOnArchive": False}
+    assert ss._migrate_legacy_settings(settings) is True
+    assert settings == {"autoUnpinOnArchive": False}
+    assert "ephemeralExplainerSeen" not in ss.SYNCED_SETTINGS_DEFAULTS

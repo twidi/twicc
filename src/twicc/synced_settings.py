@@ -89,7 +89,6 @@ _GENERIC_SYNCED_SETTINGS_DEFAULTS: dict = {
         "{text}"
     ),
     "autoUnpinOnArchive": True,
-    "ephemeralExplainerSeen": False,
     # Template for the base directory of new git worktrees, resolved per project
     # on the frontend. Supported placeholders: ``{git_root}`` (the project's git
     # root), ``{project_name}`` (its name, or its directory leaf when unnamed),
@@ -251,6 +250,8 @@ _GENERIC_OBSOLETE_SYNCED_SETTINGS_KEYS: tuple[str, ...] = (
     # ``default``, accent ``cyan``): no longer a user choice.
     "waTheme",
     "waBrand",
+    # Ephemeral sessions are removed: their composer explainer no longer exists.
+    "ephemeralExplainerSeen",
 )
 
 

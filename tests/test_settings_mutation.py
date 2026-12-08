@@ -557,3 +557,27 @@ def test_obsolete_keys_are_neither_stored_nor_broadcast(temp_settings, monkeypat
     assert stored["autoUnpinOnArchive"] is False
     assert "waTheme" not in stored
     assert broadcast_patches == [{"autoUnpinOnArchive": False}]
+
+
+def test_ephemeral_explainer_key_is_neither_stored_nor_broadcast(temp_settings, monkeypatch):
+    # A tab opened before ephemeral sessions were removed may still send the
+    # explainer flag: it is dropped, the rest of the patch goes through.
+    import orjson
+
+    from twicc.core.services import settings_mutation as sm
+
+    broadcast_patches = []
+
+    async def record(patch, result):
+        broadcast_patches.append(patch)
+
+    monkeypatch.setattr(sm, "_apply_transitions_and_broadcast", record)
+    r = async_to_sync(sm.update_synced_settings)(
+        {"ephemeralExplainerSeen": True, "autoUnpinOnArchive": False}, broadcast=True,
+    )
+    assert r.status == "accepted"
+    assert r.corrections == {}
+    stored = orjson.loads(temp_settings.read_bytes())
+    assert stored["autoUnpinOnArchive"] is False
+    assert "ephemeralExplainerSeen" not in stored
+    assert broadcast_patches == [{"autoUnpinOnArchive": False}]

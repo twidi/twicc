@@ -875,3 +875,22 @@ def test_timeline_final_only_setting_defaults_on_and_persists_off(temp_settings)
     ss._cache.clear()
     assert ss.read_synced_settings()["timelineSpeechFinalOnly"] is False
     assert build_settings_dump()["timelineSpeechFinalOnly"] is False
+
+
+@pytest.mark.parametrize("args", [
+    ["get", "ephemeralExplainerSeen"],
+    ["set", "ephemeralExplainerSeen", "true"],
+    ["unset", "ephemeralExplainerSeen"],
+])
+def test_ephemeral_explainer_key_is_refused_as_unknown(args):
+    # Ephemeral sessions are removed: their explainer flag is no longer a setting.
+    from typer.testing import CliRunner
+
+    from twicc.cli.settings._keys import GENERIC_KEY_DESCRIPTIONS, classify_key
+    from twicc.cli.settings.command import settings_app
+
+    assert classify_key("ephemeralExplainerSeen") == "unknown"
+    assert "ephemeralExplainerSeen" not in GENERIC_KEY_DESCRIPTIONS
+    result = CliRunner().invoke(settings_app, args)
+    assert result.exit_code == 1
+    assert "unknown_key" in result.output
