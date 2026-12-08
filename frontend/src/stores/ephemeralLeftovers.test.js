@@ -54,7 +54,7 @@ function fixture({ drafts = {}, messages = {}, medias = [], attachments = [], pe
         INFLIGHT_SEND_TTL_MS: 7 * 86400000,
         // The module-level in-memory registry of data.js.
         inflightSends: new Map(),
-        useSettingsStore: () => ({ defaultProvider: 'claude_code', isClaudeHybridEnabled: false }),
+        useSettingsStore: () => ({ defaultProvider: 'claude_code' }),
         resolveProjectDefaultProvider: () => null,
         getAllDraftSessions: async () => Object.fromEntries(db.draftSessions),
         deleteDraftSessionFromDb: async id => {

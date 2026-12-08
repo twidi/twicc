@@ -138,11 +138,6 @@ export const SETTINGS_SCHEMA = {
     // Agent-created shares (design 2026-08-10): opt-in gates, default off.
     allowAgentSessionShares: null,
     allowAgentArtifactShares: null,
-    // Whether the user has seen the hybrid-mode explainer dialog (never shown
-    // in the settings panel; gates the hybrid toggle's explainer).
-    claudeHybridExplainerSeen: null,
-    // Start new Claude Code sessions in hybrid mode by default (drafts only).
-    claudeHybridDefault: null,
     // Anonymous telemetry opt-in/out (default-on when unset).
     telemetryEnabled: null,
     // Whether the user has seen the telemetry notice/explainer.
@@ -151,9 +146,6 @@ export const SETTINGS_SCHEMA = {
     _disabledProvidersPresent: false,
     _devMode: false,
     _uvxMode: false,
-    // Server capability flag (from /api/bootstrap/): whether hybrid Claude CLI
-    // mode is enabled on this backend. Gates every hybrid surface in the UI.
-    _claudeHybridEnabled: false,
     _effectiveColorScheme: null,
     _isTouchDevice: false,
     _isMac: false,
@@ -200,8 +192,6 @@ const SETTINGS_VALIDATORS = {
     projectlessInAllProjects: (v) => typeof v === 'boolean',
     approvalTimeoutAction: isApprovalTimeoutAction,
     approvalTimeoutSeconds: isApprovalTimeoutSeconds,
-    claudeHybridExplainerSeen: (v) => typeof v === 'boolean',
-    claudeHybridDefault: (v) => typeof v === 'boolean',
     telemetryEnabled: (v) => typeof v === 'boolean',
     telemetryNoticeSeen: (v) => typeof v === 'boolean',
     worktreeDirectoryTemplate: (v) => typeof v === 'string' && validateWorktreeTemplate(v).valid,
@@ -425,10 +415,6 @@ export const useSettingsStore = defineStore('settings', {
         getApprovalTimeoutSeconds: (state) => state.approvalTimeoutSeconds,
         isAllowAgentSessionShares: (state) => state.allowAgentSessionShares === true,
         isAllowAgentArtifactShares: (state) => state.allowAgentArtifactShares === true,
-        // null (not yet loaded / never set) reads as "not seen".
-        isClaudeHybridExplainerSeen: (state) => state.claudeHybridExplainerSeen === true,
-        // Whether new Claude Code sessions should start in hybrid mode.
-        isClaudeHybridDefault: (state) => state.claudeHybridDefault === true,
         // Default-on when unset (null = not yet loaded, or never explicitly disabled).
         isTelemetryEnabled: (state) => state.telemetryEnabled !== false,
         // null (not yet loaded / never set) reads as "not seen".
@@ -509,13 +495,6 @@ export const useSettingsStore = defineStore('settings', {
          * Whether the app was launched via `uvx twicc` (ephemeral) vs installed package.
          */
         isUvxMode: (state) => state._uvxMode,
-        /**
-         * Whether hybrid Claude CLI mode is enabled on this backend (feature
-         * flag, default OFF). The single source of truth every hybrid surface
-         * reads — toggle, settings block, announcement, shortcuts, palette,
-         * and the hybrid terminal block on an already-hybrid session.
-         */
-        isClaudeHybridEnabled: (state) => state._claudeHybridEnabled,
         /**
          * Effective color scheme: always returns 'light' or 'dark', never 'system'.
          */
@@ -768,30 +747,6 @@ export const useSettingsStore = defineStore('settings', {
         setAllowAgentArtifactShares(enabled) {
             if (SETTINGS_VALIDATORS.allowAgentArtifactShares(enabled)) {
                 this.allowAgentArtifactShares = enabled
-            }
-        },
-
-        /**
-         * Record whether the user has seen the hybrid-mode explainer dialog.
-         * Synced (so it follows the user across devices) but never surfaced in
-         * the settings panel; written only via the dialog's "don't show again"
-         * switch.
-         * @param {boolean} seen
-         */
-        setClaudeHybridExplainerSeen(seen) {
-            if (SETTINGS_VALIDATORS.claudeHybridExplainerSeen(seen)) {
-                this.claudeHybridExplainerSeen = seen
-            }
-        },
-
-        /**
-         * Whether new Claude Code sessions start in hybrid mode by default.
-         * Synced; applies to new drafts only (never to existing sessions).
-         * @param {boolean} enabled
-         */
-        setClaudeHybridDefault(enabled) {
-            if (SETTINGS_VALIDATORS.claudeHybridDefault(enabled)) {
-                this.claudeHybridDefault = enabled
             }
         },
 
@@ -1335,9 +1290,8 @@ export const useSettingsStore = defineStore('settings', {
  * @param {number} version - Settings version from the backend
  * @param {boolean} disabledProvidersPresent - Whether disabledProviders key exists in settings.json
  * @param {string[]} disabledProviders - List of provider keys that are disabled
- * @param {boolean} claudeHybridEnabled - Whether hybrid Claude CLI mode is enabled on this backend
  */
-export function applyDefaultSettings(defaultSettings, currentSettings, devMode, uvxMode, version, disabledProvidersPresent, disabledProviders, claudeHybridEnabled) {
+export function applyDefaultSettings(defaultSettings, currentSettings, devMode, uvxMode, version, disabledProvidersPresent, disabledProviders) {
     if (defaultSettings && typeof defaultSettings === 'object') {
         // Only merge defaults for keys declared in the generic schema; provider-owned
         // keys are silently ignored here (their bootstrap-current values flow through
@@ -1348,7 +1302,6 @@ export function applyDefaultSettings(defaultSettings, currentSettings, devMode, 
     }
     SETTINGS_SCHEMA._devMode = !!devMode
     SETTINGS_SCHEMA._uvxMode = !!uvxMode
-    SETTINGS_SCHEMA._claudeHybridEnabled = !!claudeHybridEnabled
     // Store current settings for applySyncedSettings() to use after store init
     _pendingSyncedSettings = currentSettings
     _pendingSettingsVersion = version
@@ -1462,8 +1415,6 @@ export function initSettings() {
             projectlessTrustByDefault: store.projectlessTrustByDefault,
             approvalTimeoutAction: store.approvalTimeoutAction,
             approvalTimeoutSeconds: store.approvalTimeoutSeconds,
-            claudeHybridExplainerSeen: store.claudeHybridExplainerSeen,
-            claudeHybridDefault: store.claudeHybridDefault,
             telemetryEnabled: store.telemetryEnabled,
             telemetryNoticeSeen: store.telemetryNoticeSeen,
             worktreeDirectoryTemplate: store.worktreeDirectoryTemplate,

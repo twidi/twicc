@@ -188,13 +188,6 @@ export const SYNCED_SETTINGS_KEYS = new Set([
     'notifyOnExtraUsageStart', 'hideFiveHourUsage',
     'sortProjectsAlphabetically',
     'allowAgentSessionShares', 'allowAgentArtifactShares',
-    // Synced but intentionally never shown in the settings panel: records that
-    // the user has seen the hybrid-mode explainer dialog (so it stops gating
-    // the toggle). Written only via the dialog's "don't show again" switch.
-    'claudeHybridExplainerSeen',
-    // Start new Claude Code sessions in hybrid mode by default (drafts only;
-    // never enforced on existing sessions). Shown in the Claude settings section.
-    'claudeHybridDefault',
     // Anonymous telemetry opt-in/out, and whether the user has seen the
     // telemetry notice (gates a one-time explainer). Shown in the General section.
     'telemetryEnabled', 'telemetryNoticeSeen',

@@ -1814,8 +1814,6 @@ const SESSION_COMMAND_IDS = [
     'session.delete-draft',
     'session.focus-input',
     'session.focus-pending',
-    'session.focus-terminal',
-    'session.toggle-hybrid',
     ...CHAT_NAV_COMMANDS.map(c => `session.nav-${c.idSuffix}`),
     'session.collapse-input',
     'session.expand-input',
@@ -2021,39 +2019,6 @@ function registerSessionCommands() {
             // Opens the pending request in the accordion (reducing the others) and
             // focuses its primary control. Mirrors Alt+Shift+PageUp.
             action: () => gotoChatFooterPanel(route, router, 'twicc:goto-pending-request'),
-        },
-        {
-            id: 'session.focus-terminal',
-            labelKey: 'commands.context.openClaudeTerminal',
-            icon: 'terminal',
-            category: 'session',
-            // Hybrid sessions only — the embedded CLI terminal block. Hidden
-            // entirely while the hybrid feature flag is off.
-            when: () => settingsStore.isClaudeHybridEnabled && store.getSession(sessionId.value)?.hybrid === true,
-            // Opens the terminal in the accordion (reducing the others) and
-            // focuses the xterm. (Alt+Shift+T toggles instead; this only opens.)
-            action: () => gotoChatFooterPanel(route, router, 'twicc:goto-terminal'),
-        },
-        {
-            id: 'session.toggle-hybrid',
-            labelKey: 'commands.context.toggleHybrid',
-            icon: 'right-left',
-            category: 'session',
-            // Claude sessions where hybrid is actually toggleable — not a
-            // committed-permanent one (its switch is one-way). Drafts, staged
-            // SDK sessions, and plain non-hybrid SDK sessions all qualify.
-            when: () => {
-                const s = store.getSession(sessionId.value)
-                return !!s
-                    && settingsStore.isClaudeHybridEnabled
-                    && s.provider === 'claude_code'
-                    && !s.hidden
-                    && !s.parent_session_id
-                    && !(!s.draft && s.hybrid === true)
-            },
-            // Same as clicking the composer's hybrid button (enable/disable a
-            // draft, stage/un-stage, or open the confirm dialog). Mirrors Alt+Shift+H.
-            action: () => gotoChatFooterPanel(route, router, 'twicc:toggle-hybrid'),
         },
         ...CHAT_NAV_COMMANDS.map(({ idSuffix, labelKey, icon, move }) => ({
             id: `session.nav-${idSuffix}`,

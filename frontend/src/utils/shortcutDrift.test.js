@@ -75,7 +75,7 @@ test('every SHORTCUT.<NAME> token used in a source is a SHORTCUT key', () => {
 })
 
 test('buildShortcutGroups ids equal SHORTCUT_ROWS ids', () => {
-    const groups = buildShortcutGroups({ t: k => k, mod: 'Ctrl', backquoteKeyLabel: '`', hybridEnabled: true })
+    const groups = buildShortcutGroups({ t: k => k, mod: 'Ctrl', backquoteKeyLabel: '`' })
     const ids = groups.flatMap(group => group.shortcuts.map(row => row.id))
     assert.equal(new Set(ids).size, ids.length, 'duplicate ids in the groups')
     assert.deepEqual([...new Set(ids)].sort(), SHORTCUT_ROWS.map(row => row.id).sort())

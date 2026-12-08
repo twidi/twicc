@@ -32,7 +32,7 @@ function fixture({ drafts = {} } = {}) {
         deleteAllDraftMediasForSession: async () => {},
         deleteDraftAttachmentsBySession: async () => {},
         sweepPendingRequestDrafts: async () => 0,
-        useSettingsStore: () => ({ defaultProvider: 'claude_code', isClaudeHybridEnabled: false }),
+        useSettingsStore: () => ({ defaultProvider: 'claude_code' }),
         resolveProjectDefaultProvider: () => null,
         // bindDraftSession: its lazy router import, stubbed.
         importRouter: async () => ({ router: { currentRoute: { value: { params: {} } } } }),

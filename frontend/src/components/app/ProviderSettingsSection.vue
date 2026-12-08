@@ -31,7 +31,6 @@ import { useSettingsStore } from '../../stores/settings'
 import AgentSettingsPresetsDialog from './AgentSettingsPresetsDialog.vue'
 import AgentSettingsDefaultsPicker from '../message/AgentSettingsDefaultsPicker.vue'
 import MatrixHeadingLinks from '../message/MatrixHeadingLinks.vue'
-import HybridModeExplainer from '../message/HybridModeExplainer.vue'
 
 const props = defineProps({
     provider: {
@@ -164,20 +163,6 @@ function onOrchestrationToggle(event) {
             {{ $t('settings.sections.providerSettings', { provider: helpers.constructor.label }) }}
             <wa-icon name="cloud" class="synced-icon"></wa-icon>
         </h3>
-
-        <!-- Hybrid mode default (Claude Code only): new sessions start in hybrid
-             mode. Drafts only — existing sessions are never enforced. Hidden while
-             the hybrid feature flag is off (the whole feature is dormant). -->
-        <div v-if="provider === 'claude_code' && settingsStore.isClaudeHybridEnabled" class="setting-group settings-before-divider">
-            <label class="setting-group-label">{{ $t('settings.providers.hybridMode') }}</label>
-            <wa-switch
-                :checked="settingsStore.isClaudeHybridDefault"
-                @change="settingsStore.setClaudeHybridDefault($event.target.checked)"
-                class="setting-after-label"
-            >{{ $t('settings.providers.hybridDefault') }}</wa-switch>
-            <HybridModeExplainer class="setting-after-label" />
-        </div>
-        <wa-divider v-if="provider === 'claude_code' && settingsStore.isClaudeHybridEnabled"></wa-divider>
 
         <!-- Default model × effort matrix (+ score task controls) and the switch row.
              Own wrapper class (not .setting-group) so the section's

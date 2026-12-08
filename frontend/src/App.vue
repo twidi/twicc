@@ -34,7 +34,6 @@ import SessionSwitcher from './components/app/SessionSwitcher.vue'
 import StopProcessConfirmDialog from './components/app/StopProcessConfirmDialog.vue'
 import ArchiveDescendantsDialog from './components/app/ArchiveDescendantsDialog.vue'
 import ProviderActivationDialog from './components/app/ProviderActivationDialog.vue'
-import HybridAnnouncementDialog from './components/app/HybridAnnouncementDialog.vue'
 import TelemetryNoticeDialog from './components/app/TelemetryNoticeDialog.vue'
 import HelpDialog from './components/help/HelpDialog.vue'
 import GlobalMediaPreview from './components/media/GlobalMediaPreview.vue'
@@ -466,7 +465,7 @@ function handleGlobalKeydown(e) {
     // always goes to the message input; PageUp to the open pending request (else,
     // from the message input on a hybrid session, the CLI terminal).
     //
-    // Chat tab ONLY (SESSION_CHAT_ROUTES): unlike Alt+Shift+T, these are
+    // Chat tab ONLY (SESSION_CHAT_ROUTES): unlike Alt+Shift+M, these are
     // contextual — where they land depends on what's currently open — so they
     // make no sense without the footer already in view; we don't yank you to the
     // chat tab for them. No in-editable guard (the point is to leave the
@@ -492,36 +491,6 @@ function handleGlobalKeydown(e) {
                     gotoChatFooterPanel(route, router, 'twicc:goto-pending-request')
                 }
             }
-        }
-    }
-    // Alt+Shift+T: toggle between the embedded Claude CLI terminal and the message
-    // input — hybrid sessions only, like Alt+Shift+M for the message input (works
-    // from any session sub-tab, navigating to the chat tab first). e.code
-    // (physical key) for layout safety.
-    if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyT' && SESSION_ROUTES.has(route.name) && isShortcutEnabled(SHORTCUT.TOGGLE_HYBRID_INPUT)) {
-        const sess = dataStore.getSession(route.params.sessionId)
-        if (sess?.hybrid === true && settingsStore.isClaudeHybridEnabled && !hasBlockingOverlay()) {
-            e.preventDefault()
-            e.stopPropagation()
-            gotoChatFooterPanel(route, router, 'twicc:toggle-terminal')
-        }
-    }
-    // Alt+Shift+H: toggle hybrid mode — same as clicking the composer's hybrid
-    // button, where it's toggleable: enable/disable a Claude draft, stage/un-stage
-    // an SDK session, or open the confirm dialog. A committed-permanent session
-    // has nothing to toggle, so the chord is left untouched there.
-    if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyH' && SESSION_ROUTES.has(route.name) && isShortcutEnabled(SHORTCUT.TOGGLE_HYBRID)) {
-        const sess = dataStore.getSession(route.params.sessionId)
-        const toggleable = sess
-            && settingsStore.isClaudeHybridEnabled
-            && sess.provider === 'claude_code'
-            && !sess.hidden
-            && !sess.parent_session_id
-            && !(!sess.draft && sess.hybrid === true)  // not committed-permanent
-        if (toggleable && !hasBlockingOverlay()) {
-            e.preventDefault()
-            e.stopPropagation()
-            gotoChatFooterPanel(route, router, 'twicc:toggle-hybrid')
         }
     }
     // Alt+E: toggle the Edit switch of the active Files/Git CodeMirror editor.
@@ -963,10 +932,6 @@ const toastTheme = computed(() => {
     <!-- Provider activation: non-dismissible first-run / recovery dialog -->
     <ProviderActivationDialog v-if="isAppReady" />
 
-    <!-- Hybrid mode / billing-change announcement: auto-opens once for users who
-         haven't seen the explainer yet (self-gates on the synced flag). Gated by
-         the hybrid feature flag — never mounts while hybrid mode is disabled. -->
-    <HybridAnnouncementDialog v-if="isAppReady && settingsStore.isClaudeHybridEnabled" />
     <TelemetryNoticeDialog v-if="isAppReady" />
 
     <!-- Version mismatch: non-dismissible reload dialog -->

@@ -466,3 +466,17 @@ def test_migration_drops_ephemeral_explainer_key():
     assert ss._migrate_legacy_settings(settings) is True
     assert settings == {"autoUnpinOnArchive": False}
     assert "ephemeralExplainerSeen" not in ss.SYNCED_SETTINGS_DEFAULTS
+
+
+def test_migration_drops_the_hybrid_mode_keys():
+    # The hybrid CLI mode is removed: its explainer flag and its default-mode
+    # switch are obsolete synced settings, dropped on read.
+    import twicc.synced_settings as ss
+
+    keys = ("claudeHybridExplainerSeen", "claudeHybridDefault")
+    assert set(keys) <= ss.get_obsolete_synced_settings_keys()
+    settings = {"claudeHybridExplainerSeen": True, "claudeHybridDefault": True, "autoUnpinOnArchive": False}
+    assert ss._migrate_legacy_settings(settings) is True
+    assert settings == {"autoUnpinOnArchive": False}
+    for key in keys:
+        assert key not in ss.SYNCED_SETTINGS_DEFAULTS

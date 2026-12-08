@@ -271,7 +271,7 @@ async function initializeApp() {
             const resp = await fetch('/api/bootstrap/')
             if (resp.ok) {
                 bootstrapData = await resp.json()
-                const { settings, settings_version, default_settings, dev_mode, uvx_mode, twicc_launch_prefix, providers, disabledProvidersPresent, disabledProviders, providerStates, claudeHybridEnabled } = bootstrapData
+                const { settings, settings_version, default_settings, dev_mode, uvx_mode, twicc_launch_prefix, providers, disabledProvidersPresent, disabledProviders, providerStates } = bootstrapData
                 // Seed the launch prefix into its neutral module *before* any
                 // store / provider helper is instantiated — providers read it
                 // synchronously via ``getTwiccLaunchPrefix()`` (see
@@ -283,7 +283,7 @@ async function initializeApp() {
                 // The home directory, shown as "~" in project paths (project trees, pickers).
                 setHomeDirectory(bootstrapData.home_directory)
                 setUpdateInstructions(bootstrapData.update_instructions)
-                applyDefaultSettings(default_settings, settings, dev_mode, uvx_mode, settings_version, disabledProvidersPresent, disabledProviders, claudeHybridEnabled)
+                applyDefaultSettings(default_settings, settings, dev_mode, uvx_mode, settings_version, disabledProvidersPresent, disabledProviders)
                 // Seed the data store's provider lifecycle map.
                 useDataStore().applyProviderStates(providerStates ?? {})
                 useDataStore().setProjectlessRoot(bootstrapData.projectless_root)

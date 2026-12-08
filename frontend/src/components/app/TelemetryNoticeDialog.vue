@@ -1,8 +1,8 @@
 <script setup>
 // One-time notice for the anonymous usage telemetry feature. Auto-opens once
 // for users who haven't seen it yet (telemetryNoticeSeen === false), only
-// when telemetry is actually on. Modeled on HybridAnnouncementDialog.vue:
-// higher-priority first-run dialogs get the floor first, and any dismissal
+// when telemetry is actually on. Higher-priority first-run dialogs get the
+// floor first, and any dismissal
 // (Got it, Open settings, Esc, X) marks it seen — the notice must never nag
 // twice. It yields the floor but never its turn: it waits for as long as
 // something else holds it (see tryOpen below).
@@ -19,7 +19,7 @@ const dialogRef = ref(null)
 const pendingOpenSettings = ref(false)
 
 // Small delay before the first attempt, so first-run dialogs that have
-// priority (provider activation, hybrid announcement) get to render first.
+// priority (provider activation) get to render first.
 const OPEN_DELAY_MS = 500
 // Then look again on this cadence for as long as one is up. Deliberately
 // UNBOUNDED: the notice must reach the user before anything else happens, so
@@ -51,7 +51,7 @@ onMounted(() => {
     if (settingsStore.isTelemetryNoticeSeen) return
     // We intend to show it → hold the changelog auto-open back until we're
     // done (set now, before any WS message can arrive, so the two never
-    // race). Mirrors HybridAnnouncementDialog's dataStore.hybridAnnouncementActive.
+    // race).
     dataStore.setTelemetryNoticeActive(true)
     openTimer = setTimeout(tryOpen, OPEN_DELAY_MS)
 })

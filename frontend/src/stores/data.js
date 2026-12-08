@@ -741,15 +741,9 @@ export const useDataStore = defineStore('data', {
         currentVersion: null,           // string, from server_version message
         pendingChangelogVersion: null,  // string, version to show in changelog dialog after app is ready
         previousChangelogVersion: null, // string, previousLastChangelogVersionSeen from backend
-        // True while the startup hybrid-mode announcement (App.vue) is pending or
-        // open. The changelog auto-open waits for this to clear so the two dialogs
-        // never stack on launch — the announcement takes priority.
-        hybridAnnouncementActive: false,
-        // Same purpose as hybridAnnouncementActive, but for the telemetry notice
-        // (App.vue). Kept as its own flag rather than folded into the hybrid one —
-        // the two can be pending independently (e.g. hybrid holds the floor first,
-        // then releases into a still-pending telemetry notice) and a shared name
-        // would read as hybrid-specific everywhere else it's referenced.
+        // True while the startup telemetry notice (App.vue) is pending or open.
+        // The changelog auto-open waits for this to clear so the two dialogs
+        // never stack on launch — the notice takes priority.
         telemetryNoticeActive: false,
         // Same purpose again, for the initial provider-activation dialog
         // (App.vue). That dialog is modal and refuses to close until the user
@@ -1837,9 +1831,6 @@ export const useDataStore = defineStore('data', {
         },
         clearPendingChangelogVersion() {
             this.pendingChangelogVersion = null
-        },
-        setHybridAnnouncementActive(active) {
-            this.hybridAnnouncementActive = active
         },
         setTelemetryNoticeActive(active) {
             this.telemetryNoticeActive = active

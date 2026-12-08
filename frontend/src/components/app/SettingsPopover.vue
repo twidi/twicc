@@ -370,7 +370,6 @@ const shortcutGroups = computed(() => {
         t,
         mod,
         backquoteKeyLabel: backquoteKeyLabel.value,
-        hybridEnabled: store.isClaudeHybridEnabled,
     })
     // Splice the dynamic command activation rows into the composer group,
     // right after the "@" (insert file) row.
@@ -1342,20 +1341,18 @@ window.addEventListener('open-changelog', onOpenChangelogEvent)
 onBeforeUnmount(() => window.removeEventListener('open-changelog', onOpenChangelogEvent))
 
 // Auto-open the changelog on a new version — but hold it back while the
-// provider-activation dialog, the startup hybrid-mode announcement or the
-// telemetry notice is pending or open (each takes priority). Watching every
-// source means this re-fires when the last holdout closes (its flag → false)
-// and opens the deferred changelog then.
+// provider-activation dialog or the telemetry notice is pending or open (each
+// takes priority). Watching every source means this re-fires when the last
+// holdout closes (its flag → false) and opens the deferred changelog then.
 watch(
     [
         () => dataStore.pendingChangelogVersion,
-        () => dataStore.hybridAnnouncementActive,
         () => dataStore.telemetryNoticeActive,
         () => dataStore.providerActivationActive,
     ],
-    ([version, announcementActive, telemetryNoticeActive, providerActivationActive]) => {
+    ([version, telemetryNoticeActive, providerActivationActive]) => {
         if (
-            version && !announcementActive && !telemetryNoticeActive
+            version && !telemetryNoticeActive
             && !providerActivationActive && !forcedChangelogOpen.value
         ) {
             forcedChangelogOpen.value = true

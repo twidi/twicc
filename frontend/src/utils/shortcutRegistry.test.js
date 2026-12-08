@@ -10,7 +10,7 @@ import {
     tabShortcutId,
 } from './shortcutRegistry.js'
 
-const ctx = (hybridEnabled = true) => ({ t: k => k, mod: 'Ctrl', backquoteKeyLabel: '`', hybridEnabled })
+const ctx = () => ({ t: k => k, mod: 'Ctrl', backquoteKeyLabel: '`' })
 const allRows = groups => groups.flatMap(g => g.shortcuts)
 
 test('tabShortcutId: project direct only accepts digits 1-5', () => {
@@ -68,15 +68,11 @@ test('buildShortcutGroups: group ids are the stable list', () => {
     )
 })
 
-test('buildShortcutGroups: hybrid rows and goPending description depend on hybridEnabled', () => {
-    const off = allRows(buildShortcutGroups(ctx(false)))
-    const on = allRows(buildShortcutGroups(ctx(true)))
-    for (const id of ['toggleHybridInput', 'toggleHybrid']) {
-        assert.ok(!off.some(r => r.id === id))
-        assert.ok(on.some(r => r.id === id))
-    }
-    assert.equal(off.find(r => r.id === 'goPending').description, 'settings.shortcuts.goPending')
-    assert.equal(on.find(r => r.id === 'goPending').description, 'settings.shortcuts.goPendingHybrid')
+test('buildShortcutGroups: goPending has one description and no row is hybrid', () => {
+    const rows = allRows(buildShortcutGroups(ctx()))
+    assert.equal(rows.find(r => r.id === 'goPending').description, 'settings.shortcuts.goPending')
+    assert.ok(!rows.some(r => r.id.includes('Hybrid')), 'no hybrid shortcut row')
+    assert.ok(!Object.values(SHORTCUT).some(id => id.includes('Hybrid')), 'no hybrid shortcut id')
 })
 
 test('SHORTCUT_ROWS matches SHORTCUT: every id once, toggleable except terminalEof', () => {

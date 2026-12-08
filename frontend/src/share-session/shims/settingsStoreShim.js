@@ -32,7 +32,6 @@ export const useSettingsStore = defineStore('shareSettings', {
         isTouchDevice: () => matchMedia('(pointer: coarse)').matches,
         isToolDiffSideBySide: () => false,
         isToolDiffWordWrap: () => true,
-        isClaudeHybridEnabled: () => false,
         isTitleGenerationEnabled: () => false,
         getTitleSystemPrompt: () => '',
     },

@@ -29,8 +29,6 @@ export const SHORTCUT = Object.freeze({
     FOCUS_INPUT: 'focusInput',
     GO_INPUT: 'goInput',
     GO_PENDING: 'goPending',
-    TOGGLE_HYBRID_INPUT: 'toggleHybridInput',
-    TOGGLE_HYBRID: 'toggleHybrid',
     EMERGENCY_STOP: 'emergencyStop',
     HARD_KILL: 'hardKill',
     MAXIMIZE: 'maximize',
@@ -115,7 +113,7 @@ export const SHORTCUT_ROWS = Object.freeze(
  * Static shortcut groups for the Settings section.
  * Command activation rows are dynamic and added by the caller.
  */
-export function buildShortcutGroups({ t, mod, backquoteKeyLabel, hybridEnabled }) {
+export function buildShortcutGroups({ t, mod, backquoteKeyLabel }) {
     const row = (id, keys, description) => ({
         id,
         toggleable: id !== SHORTCUT.TERMINAL_EOF,
@@ -152,18 +150,7 @@ export function buildShortcutGroups({ t, mod, backquoteKeyLabel, hybridEnabled }
             shortcuts: [
                 row(SHORTCUT.FOCUS_INPUT, ['Alt', 'Shift', 'M'], t('settings.shortcuts.focusInput')),
                 row(SHORTCUT.GO_INPUT, ['Alt', 'Shift', 'PageDown'], t('settings.shortcuts.goInput')),
-                // PageUp is dual-purpose: pending-request nav always, plus the
-                // hybrid CLI terminal only when hybrid mode is enabled.
-                row(
-                    SHORTCUT.GO_PENDING,
-                    ['Alt', 'Shift', 'PageUp'],
-                    t(hybridEnabled ? 'settings.shortcuts.goPendingHybrid' : 'settings.shortcuts.goPending'),
-                ),
-                // Hybrid-only chords: listed only when hybrid mode is enabled.
-                ...(hybridEnabled ? [
-                    row(SHORTCUT.TOGGLE_HYBRID_INPUT, ['Alt', 'Shift', 'T'], t('settings.shortcuts.toggleHybridInput')),
-                    row(SHORTCUT.TOGGLE_HYBRID, ['Alt', 'Shift', 'H'], t('settings.shortcuts.toggleHybrid')),
-                ] : []),
+                row(SHORTCUT.GO_PENDING, ['Alt', 'Shift', 'PageUp'], t('settings.shortcuts.goPending')),
                 row(SHORTCUT.EMERGENCY_STOP, [tripleEscape], t('settings.shortcuts.emergencyStop')),
                 row(SHORTCUT.HARD_KILL, ['Shift', tripleEscape], t('settings.shortcuts.hardKill')),
             ],

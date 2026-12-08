@@ -46,7 +46,6 @@ import MessageSnippetsDialog from './MessageSnippetsDialog.vue'
 import AgentSettingsSummary from './AgentSettingsSummary.vue'
 import AgentSettingsPopover from './AgentSettingsPopover.vue'
 import CollapsedBar from './CollapsedBar.vue'
-import HybridModeExplainer from './HybridModeExplainer.vue'
 import AsyncQuestions from './AsyncQuestions.vue'
 import { ASYNC_QUESTION_RECOVERY_NOTICE_KEY, ASYNC_QUESTION_RECOVERY_NOTICE, classifyAsyncQuestionSend, prepareAsyncQuestionSend } from '../../utils/asyncQuestions.js'
 import { useMessageSnippetsStore } from '../../stores/messageSnippets'
@@ -259,172 +258,15 @@ function onAsyncQuestionKeydown(event) {
     handleSend()
 }
 
-// ── Hybrid CLI mode toggle ──────────────────────────────────────────────────
-// Claude Code only, never for hidden/orchestrated sessions or subagents.
-//
-// Three lifecycle states the button distinguishes (see the decision tree in the
-// hybrid design doc):
-//   - committed  (real session, ``session.hybrid`` true)  → green, locked-in
-//   - pending    (draft choice OR a staged switch on an SDK session) → orange,
-//                 still reversible; applied/committed on the next Send/Apply
-//   - off        (neutral)
-// Switching an existing SDK session is a STARTUP-type change: the dialog only
-// *stages* it locally; ``set_session_hybrid`` is fired on the next Send/Apply
-// (handleSend), exactly like the staged agent settings. Re-clicking a staged
-// (not-yet-committed) toggle un-stages it silently.
-const isHybridAvailable = computed(() =>
-    settingsStore.isClaudeHybridEnabled
-    && session.value?.provider === 'claude_code'
-    && !session.value?.hidden
-    && !session.value?.parent_session_id
-)
+// ── Hybrid state ────────────────────────────────────────────────────────────
+// The hybrid CLI mode is removed: the composer offers no control to choose it
+// or to stage a switch. The send path still reads these flags for a session
+// row or a staged switch left from that mode.
 const isHybrid = computed(() => session.value?.hybrid === true)
 const isHybridCommitted = computed(() => !isDraft.value && isHybrid.value)
 // Staged is meaningless once committed (a committed session is never stagable),
 // so hide any leftover local flag behind the committed state.
 const isHybridStaged = computed(() => !isHybridCommitted.value && store.isHybridStaged(props.sessionId))
-// Orange "pending" state: a draft chose hybrid (applied when sent), or an SDK
-// session has a staged switch (applied on the next Send/Apply).
-const hybridPending = computed(() => (isDraft.value && isHybrid.value) || isHybridStaged.value)
-
-const hybridTooltipLabel = computed(() => {
-    if (isHybridCommitted.value) return t('composer.hybrid.permanentTooltip')
-    if (isDraft.value && isHybrid.value) return t('composer.hybrid.draftTooltip')
-    if (isHybridStaged.value) return t('composer.hybrid.stagedTooltip')
-    return t('composer.hybrid.enableTooltip')
-})
-
-// ── Hybrid dialog (single dialog, three variants) ───────────────────────────
-// Variants: 'draft-enable' | 'sdk-explainer' | 'sdk-confirm'. The explanation
-// lives in a <details>, always present; only the intro text, its open state and
-// the switch differ between variants. (A committed session no longer opens a
-// dialog — the icon opens the embedded terminal instead.)
-const hybridDialogRef = ref(null)
-const hybridConfirmBtnRef = ref(null)
-const hybridDialogVariant = ref(null)
-// "Don't show this again" defaults OFF (opt-in): the explainer keeps showing
-// until the user actively asks to silence it.
-const hybridDontShowAgain = ref(false)
-// Forced-choice guard: switch variants must not be dismissable by Esc / the X /
-// the backdrop, so we never persist the "seen" flag without a real button press.
-// wa-hide can't tell Esc from a programmatic close, so we gate on this flag.
-const hybridDialogAllowClose = ref(false)
-
-const hybridDialogHasSwitch = computed(() =>
-    hybridDialogVariant.value === 'draft-enable' || hybridDialogVariant.value === 'sdk-explainer'
-)
-const hybridDialogDetailsOpen = computed(() => hybridDialogHasSwitch.value)
-const hybridDialogForcedChoice = computed(() => hybridDialogHasSwitch.value)
-const hybridDialogTitle = computed(() => {
-    if (hybridDialogVariant.value === 'draft-enable') return t('composer.hybrid.startTitle')
-    return t('composer.hybrid.switchTitle')
-})
-const hybridDialogIntro = computed(() => {
-    switch (hybridDialogVariant.value) {
-        case 'draft-enable':
-            // Draft = reversible until sent, so no "cannot be undone" now — only
-            // a heads-up that the choice locks in once the session starts.
-            return t('composer.hybrid.startIntro')
-        default: // sdk-explainer / sdk-confirm
-            return t('composer.hybrid.switchIntro')
-    }
-})
-// A draft "starts" hybrid; an existing SDK session "switches" — match the title.
-const hybridConfirmLabel = computed(() =>
-    hybridDialogVariant.value === 'draft-enable' ? t('composer.hybrid.startAction') : t('composer.hybrid.switchAction')
-)
-
-function openHybridDialog(variant) {
-    hybridDialogVariant.value = variant
-    hybridDontShowAgain.value = false
-    hybridDialogAllowClose.value = false
-    if (hybridDialogRef.value) hybridDialogRef.value.open = true
-}
-
-function handleHybridClick() {
-    const seen = settingsStore.isClaudeHybridExplainerSeen
-    if (isDraft.value) {
-        if (isHybrid.value) {
-            store.setDraftHybrid(props.sessionId, false)          // A.2 — toggle off
-        } else if (seen) {
-            store.setDraftHybrid(props.sessionId, true)           // A.1.b — enable directly
-        } else {
-            openHybridDialog('draft-enable')                       // A.1.a — explainer
-        }
-        return
-    }
-    if (isHybridCommitted.value) {
-        emit('open-terminal')                                      // B.2 — open the CLI terminal
-        return
-    }
-    if (isHybridStaged.value) {
-        store.setStagedHybrid(props.sessionId, false)              // staged → un-stage
-        return
-    }
-    openHybridDialog(seen ? 'sdk-confirm' : 'sdk-explainer')       // B.1.b / B.1.a
-}
-
-// Alt+Shift+H / the "Toggle Hybrid Mode" command: same as clicking the hybrid
-// button, but only where hybrid is actually toggleable — Claude sessions that
-// aren't committed-permanent. A committed session has nothing to toggle (the
-// button there just opens the terminal, which Alt+Shift+T already covers), so
-// the shortcut is a no-op on it. Enable/disable a draft, stage/un-stage an SDK
-// session, or open the confirm dialog — exactly as handleHybridClick decides.
-function hybridToggle() {
-    if (!isHybridAvailable.value || isHybridCommitted.value) return
-    handleHybridClick()
-}
-
-// Persist the synced "seen" flag only when the dialog actually carries the
-// switch and the user left it on. Never on the info / short-confirm variants.
-function persistExplainerSeenIfNeeded() {
-    if (hybridDialogHasSwitch.value && hybridDontShowAgain.value) {
-        settingsStore.setClaudeHybridExplainerSeen(true)
-    }
-}
-
-function closeHybridDialog() {
-    hybridDialogAllowClose.value = true
-    if (hybridDialogRef.value) hybridDialogRef.value.open = false
-}
-
-// Footer "Switch to hybrid": stage the choice (draft flag or SDK staged switch);
-// the actual commit happens on Send/Apply for SDK sessions.
-function confirmHybridDialog() {
-    persistExplainerSeenIfNeeded()
-    if (hybridDialogVariant.value === 'draft-enable') {
-        store.setDraftHybrid(props.sessionId, true)
-    } else if (hybridDialogVariant.value === 'sdk-explainer' || hybridDialogVariant.value === 'sdk-confirm') {
-        store.setStagedHybrid(props.sessionId, true)
-    }
-    closeHybridDialog()
-}
-
-function cancelHybridDialog() {
-    persistExplainerSeenIfNeeded()
-    closeHybridDialog()
-}
-
-// Block Esc / X / backdrop on switch variants (the wa-hide event bubbles from
-// the nested wa-switch/wa-details too — scope to the dialog's own event).
-function onHybridDialogHide(event) {
-    if (event.target !== hybridDialogRef.value) return
-    if (hybridDialogForcedChoice.value && !hybridDialogAllowClose.value) {
-        event.preventDefault()
-    }
-}
-function onHybridDialogAfterHide(event) {
-    if (event.target !== hybridDialogRef.value) return
-    hybridDialogVariant.value = null
-    hybridDialogAllowClose.value = false
-}
-// Land the keyboard on the primary (brand) footer button — Start / Switch — once
-// the dialog has fully shown. Guarded against the nested wa-details/wa-switch
-// bubbling their own wa-after-show up to the dialog.
-function onHybridDialogAfterShow(event) {
-    if (event.target !== hybridDialogRef.value) return
-    hybridConfirmBtnRef.value?.focus()
-}
 
 // Activation chars the current provider exposes for its command picker
 // (e.g. ``['/']`` for Claude Code; ``['/', '$']`` for Codex when both
@@ -442,8 +284,6 @@ const fileInputRef = ref(null)
 const attachButtonId = useId()
 const settingsButtonId = useId()
 const textareaAnchorId = useId()
-const hybridButtonId = useId()
-const hybridButtonCollapsedId = useId()
 
 // ── Collapse-to-a-single-line ───────────────────────────────────────────────
 // The composer can grow tall (textarea up to 40dvh + snippets/comments bars),
@@ -2165,7 +2005,7 @@ function getSessionGateState() {
     }
 }
 
-defineExpose({ startSelectionCommentSend, selectionCommentSendPending, selectionCommentSendAvailable, insertTextAtCursor, getSessionSetting, setSessionSetting, getSessionGateState, collapse, expand, requestFocus, hybridToggle })
+defineExpose({ startSelectionCommentSend, selectionCommentSendPending, selectionCommentSendAvailable, insertTextAtCursor, getSessionSetting, setSessionSetting, getSessionGateState, collapse, expand, requestFocus })
 </script>
 
 <template>
@@ -2184,25 +2024,7 @@ defineExpose({ startSelectionCommentSend, selectionCommentSendPending, selection
             :expand-tooltip="$t('composer.input.expandTooltip')"
             :sidebar-toggle-clearance="true"
             @expand="requestExpandAndFocus"
-        >
-            <!-- Hybrid icon kept reachable while the composer is collapsed —
-                 only when the embedded terminal block isn't already visible
-                 above (open or its callout). Mirrors the expanded toolbar icon. -->
-            <template v-if="isHybridAvailable && !terminalVisible" #trailing>
-                <wa-button
-                    :id="hybridButtonCollapsedId"
-                    appearance="plain"
-                    variant="neutral"
-                    size="small"
-                    class="hybrid-toggle-button"
-                    :class="{ 'is-committed': isHybridCommitted, 'is-pending': hybridPending, 'needs-attention': isHybridCommitted && terminalAttention }"
-                    @click.stop="handleHybridClick"
-                >
-                    <wa-icon name="terminal" variant="classic"></wa-icon>
-                </wa-button>
-                <AppTooltip :for="hybridButtonCollapsedId">{{ hybridTooltipLabel }}</AppTooltip>
-            </template>
-        </CollapsedBar>
+        />
 
         <!-- Floating "collapse" button: only when the composer is tall enough to
              be worth collapsing, and not already collapsed. Absolutely positioned
@@ -2439,24 +2261,6 @@ defineExpose({ startSelectionCommentSend, selectionCommentSendPending, selection
                     :sending-locked="sendingLocked"
                 />
 
-                <!-- Hybrid CLI mode toggle (Claude Code, visible sessions only).
-                     Always clickable: committed sessions open the info dialog so a
-                     click is never a no-op the user reads as a bug. Green =
-                     committed, orange = pending (draft choice or staged switch). -->
-                <wa-button
-                    v-if="isHybridAvailable"
-                    :id="hybridButtonId"
-                    appearance="plain"
-                    variant="neutral"
-                    size="small"
-                    class="hybrid-toggle-button"
-                    :class="{ 'is-committed': isHybridCommitted, 'is-pending': hybridPending, 'needs-attention': isHybridCommitted && terminalAttention }"
-                    @click="handleHybridClick"
-                >
-                    <wa-icon name="terminal" variant="classic"></wa-icon>
-                </wa-button>
-                <AppTooltip v-if="isHybridAvailable" :for="hybridButtonId">{{ hybridTooltipLabel }}</AppTooltip>
-
                 <!-- Cancel (draft) / Reset / Clear button, with an arrow menu to clear
                      only the text, only the attachments or only the settings. The main
                      button keeps its action: Cancel leaves the draft; "Reset" (settings
@@ -2545,45 +2349,6 @@ defineExpose({ startSelectionCommentSend, selectionCommentSendPending, selection
             </div>
         </div>
 
-        <!-- Hybrid CLI mode dialog — one dialog, four variants (see script).
-             The explanation lives in a <wa-details>, always present; only the
-             intro, the details' open state, the "don't show again" switch and the
-             footer buttons vary. Switch variants are forced-choice (no Esc / X /
-             backdrop) so the synced "seen" flag is only written on a real press. -->
-        <wa-dialog
-            ref="hybridDialogRef"
-            class="hybrid-dialog"
-            :class="{ 'forced-choice': hybridDialogForcedChoice }"
-            :label="hybridDialogTitle"
-            style="--width: min(40rem, calc(100vw - 2rem))"
-            @wa-hide="onHybridDialogHide"
-            @wa-after-hide="onHybridDialogAfterHide"
-            @wa-after-show="onHybridDialogAfterShow"
-        >
-            <p class="hybrid-dialog-intro">{{ hybridDialogIntro }}</p>
-            <HybridModeExplainer :open="hybridDialogDetailsOpen" />
-
-            <wa-switch
-                v-if="hybridDialogHasSwitch"
-                slot="footer"
-                class="hybrid-dialog-switch"
-                :checked="hybridDontShowAgain"
-                @change="hybridDontShowAgain = $event.target.checked"
-            >{{ $t('composer.sendConfirmation.dontShowAgain') }}</wa-switch>
-            <wa-button
-                slot="footer"
-                variant="neutral"
-                appearance="outlined"
-                @click="cancelHybridDialog"
-            >{{ $t('common.actions.cancel') }}</wa-button>
-            <wa-button
-                ref="hybridConfirmBtnRef"
-                slot="footer"
-                variant="brand"
-                class="hybrid-dialog-confirm"
-                @click="confirmHybridDialog"
-            >{{ hybridConfirmLabel }}</wa-button>
-        </wa-dialog>
     </div>
 </template>
 
@@ -2811,48 +2576,6 @@ body.sidebar-toggle-floating .message-input-toolbar {
             padding-inline: var(--wa-space-xs) var(--wa-space-2xs);
         }
     }
-}
-
-.hybrid-toggle-button {
-    flex-shrink: 0;
-    /* Green = committed hybrid session (locked in); orange = pending (a draft's
-       choice, or a staged switch on an SDK session — still reversible until the
-       next Send/Apply). The button is never disabled now, so no opacity fix. */
-    &.is-committed::part(base) {
-        color: var(--wa-color-success-fill-loud);
-    }
-    &.is-pending::part(base) {
-        color: var(--wa-color-warning-fill-loud);
-    }
-    /* Committed + the embedded terminal needs the user (and is closed): tint
-       warning to match the callout above the composer — overrides the committed
-       green (declared after it so it wins at equal specificity). */
-    &.needs-attention::part(base) {
-        color: var(--wa-color-warning-fill-loud);
-    }
-}
-
-/* Hybrid dialog footer: the "don't show again" switch sits left of the buttons;
-   the close (X) is hidden on forced-choice variants so a footer button must be
-   pressed (we never persist the "seen" flag on an Esc/backdrop dismissal). */
-.hybrid-dialog-intro {
-    margin-block-start: 0;
-}
-.hybrid-dialog-switch {
-    margin-inline-end: auto;
-    align-self: center;
-}
-.hybrid-dialog.forced-choice::part(close-button) {
-    display: none;
-}
-/* Show the focus ring on the dialog's primary (Start / Switch) button even when
-   focus arrived programmatically (@wa-after-show) — default :focus-visible skips
-   non-keyboard focus, hiding the indicator. :focus-within (not :focus) because
-   wa-button delegates focus into its shadow DOM; the host keeps :focus-within
-   accurate via activeElement. Mirrors the pending-request primary-target rule. */
-.hybrid-dialog-confirm:focus-within::part(base) {
-    outline: var(--wa-focus-ring);
-    outline-offset: var(--wa-focus-ring-offset);
 }
 
 .message-input-actions {
