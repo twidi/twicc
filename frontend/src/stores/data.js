@@ -8023,6 +8023,8 @@ export const useDataStore = defineStore('data', {
         async hydrateDraftSessions() {
             const purgedIds = new Set()
             this._purgedLaunchedIds = purgedIds
+            // [id, launch draft id] of each launched entry.
+            const launched = []
             try {
                 const draftSessions = await getAllDraftSessions()
                 const kept = []
@@ -8031,6 +8033,7 @@ export const useDataStore = defineStore('data', {
                         kept.push([sessionId, draft])
                         continue
                     }
+                    launched.push([sessionId, draft.ephemeralDraftId])
                     purgedIds.add(sessionId)
                     if (draft.ephemeralDraftId) purgedIds.add(draft.ephemeralDraftId)
                 }
@@ -8084,18 +8087,31 @@ export const useDataStore = defineStore('data', {
             } catch (err) {
                 console.warn('Failed to load draft sessions from IndexedDB:', err)
             }
-            // The stores the removed ephemeral sweep cleared. A failed deletion
-            // leaves the record for the next load to purge again.
-            const deletions = await Promise.allSettled([...purgedIds].flatMap(id => [
-                deleteDraftSessionFromDb(id),
-                deleteDraftMessage(id),
-                deleteAllDraftMediasForSession(id),
-                deleteDraftAttachmentsBySession(id),
-                sweepPendingRequestDrafts(new Set(), Infinity, id),
-            ]))
-            for (const deletion of deletions) {
-                if (deletion.status === 'rejected') console.warn('Failed to purge an ephemeral leftover from IndexedDB:', deletion.reason)
-            }
+            // The stores the removed ephemeral sweep cleared. The content records
+            // of an entry, keyed by its id and by its launch draft id (unless a
+            // kept draft holds that id), go first. Its draft-session record goes
+            // only when every content deletion succeeded: it is the only record
+            // the next load classifies, so a failed deletion leaves the entry
+            // for the next load to purge again.
+            await Promise.all(launched.map(async ([sessionId, launchDraftId]) => {
+                const ids = [sessionId]
+                if (launchDraftId && purgedIds.has(launchDraftId)) ids.push(launchDraftId)
+                const deletions = await Promise.allSettled(ids.flatMap(id => [
+                    deleteDraftMessage(id),
+                    deleteAllDraftMediasForSession(id),
+                    deleteDraftAttachmentsBySession(id),
+                    sweepPendingRequestDrafts(new Set(), Infinity, id),
+                ]))
+                const failures = deletions.filter(deletion => deletion.status === 'rejected').map(deletion => deletion.reason)
+                if (!failures.length) {
+                    try {
+                        await deleteDraftSessionFromDb(sessionId)
+                    } catch (err) {
+                        failures.push(err)
+                    }
+                }
+                for (const reason of failures) console.warn('Failed to purge an ephemeral leftover from IndexedDB:', reason)
+            }))
         },
 
         // Draft session cleanup

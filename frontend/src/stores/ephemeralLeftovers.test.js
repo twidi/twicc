@@ -29,8 +29,9 @@ const later = () => new Promise(resolve => setImmediate(resolve))
 /**
  * Stubbed IndexedDB stores (maps) and the store under test.
  * Every delete function records its argument and resolves one hop later.
+ * ``failures`` maps a call name to the ids whose next deletion rejects (once).
  */
-function fixture({ drafts = {}, messages = {}, medias = [], attachments = [], pendingDrafts = [], inflight = {} } = {}) {
+function fixture({ drafts = {}, messages = {}, medias = [], attachments = [], pendingDrafts = [], inflight = {}, failures = {} } = {}) {
     const db = {
         draftSessions: new Map(Object.entries(drafts)),
         draftMessages: new Map(Object.entries(messages)),
@@ -42,6 +43,11 @@ function fixture({ drafts = {}, messages = {}, medias = [], attachments = [], pe
     const calls = { deleteDraftSession: [], deleteDraftMessage: [], deleteAllDraftMediasForSession: [],
         deleteDraftAttachmentsBySession: [], sweepPendingRequestDrafts: [], deleteInflightSend: [],
         savedDrafts: [], savedInflight: [], fetches: [], releases: [], forgets: [] }
+    const failOnce = (name, id) => {
+        if (!failures[name]?.has(id)) return
+        failures[name].delete(id)
+        throw new Error(`${name} failed for ${id}`)
+    }
     const deps = {
         i18n, PROCESS_STATE, SYNTHETIC_ITEM, retainsAsyncQuestionSend, isLaunchedEphemeralRecord,
         serializeDraftSession, restorePeerMessageIds,
@@ -54,11 +60,13 @@ function fixture({ drafts = {}, messages = {}, medias = [], attachments = [], pe
         deleteDraftSessionFromDb: async id => {
             calls.deleteDraftSession.push(id)
             await later()
+            failOnce('deleteDraftSession', id)
             db.draftSessions.delete(id)
         },
         deleteDraftMessage: async id => {
             calls.deleteDraftMessage.push(id)
             await later()
+            failOnce('deleteDraftMessage', id)
             db.draftMessages.delete(id)
         },
         deleteAllDraftMediasForSession: async id => {
@@ -153,9 +161,11 @@ test('a launched entry and all its keyed records are purged at hydration', async
     // The entry is classified before the draft normalization: it never reaches the store.
     assert.equal('launched' in store.sessions, false)
     assert.equal('launched-draft' in store.sessions, false)
-    for (const name of ['deleteDraftSession', 'deleteDraftMessage', 'deleteAllDraftMediasForSession', 'deleteDraftAttachmentsBySession']) {
+    for (const name of ['deleteDraftMessage', 'deleteAllDraftMediasForSession', 'deleteDraftAttachmentsBySession']) {
         assert.deepEqual([...calls[name]].sort(), ids, name)
     }
+    // Only the launched entry has a draft-session record: the launch draft id holds none.
+    assert.deepEqual(calls.deleteDraftSession, ['launched'])
     assert.deepEqual(calls.sweepPendingRequestDrafts.map(([live, before, id]) => [live, before, id]).sort(),
         [[0, Infinity, 'launched'], [0, Infinity, 'launched-draft']])
     // Every deletion completed before hydrateDraftSessions returned.
@@ -179,7 +189,61 @@ test('an entry with only a phase or only draft: false is a launched entry too', 
     })
     await store.hydrateDraftSessions()
     assert.deepEqual(store.sessions, {})
-    assert.deepEqual([...calls.deleteDraftSession].sort(), ['phased', 'phased-draft', 'unbound'])
+    assert.deepEqual([...calls.deleteDraftSession].sort(), ['phased', 'unbound'])
+    assert.deepEqual([...calls.deleteDraftMessage].sort(), ['phased', 'phased-draft', 'unbound'])
+})
+
+test('a failed content deletion keeps the launched entry for the next load', async () => {
+    const failures = { deleteDraftMessage: new Set(['launched-draft']) }
+    const { store, db, calls } = fixture({
+        drafts: { launched: LAUNCHED },
+        messages: { launched: { message: 'Private prompt' }, 'launched-draft': { message: 'Private prompt' } },
+        failures,
+    })
+    const warnings = []
+    const warn = console.warn
+    console.warn = (...args) => warnings.push(args)
+    try {
+        await store.hydrateDraftSessions()
+    } finally {
+        console.warn = warn
+    }
+
+    // The draft-session record stays: it is the only record a load classifies.
+    assert.deepEqual(calls.deleteDraftSession, [])
+    assert.ok(db.draftSessions.has('launched'))
+    assert.ok(db.draftMessages.has('launched-draft'))
+    assert.equal('launched' in store.sessions, false)
+    assert.equal(warnings.length, 1)
+    assert.match(String(warnings[0][1]), /deleteDraftMessage failed for launched-draft/)
+
+    // The next load finds the entry again and finishes the purge.
+    await store.hydrateDraftSessions()
+    assert.deepEqual(calls.deleteDraftSession, ['launched'])
+    assert.equal(db.draftSessions.size, 0)
+    assert.equal(db.draftMessages.size, 0)
+    assert.deepEqual([...store._purgedLaunchedIds].sort(), ['launched', 'launched-draft'])
+})
+
+test('a failed draft-session deletion keeps the launched entry for the next load', async () => {
+    const { store, db, calls } = fixture({
+        drafts: { launched: LAUNCHED },
+        messages: { launched: { message: 'Private prompt' } },
+        failures: { deleteDraftSession: new Set(['launched']) },
+    })
+    const warn = console.warn
+    console.warn = () => {}
+    try {
+        await store.hydrateDraftSessions()
+    } finally {
+        console.warn = warn
+    }
+    assert.ok(db.draftSessions.has('launched'))
+    assert.equal(db.draftMessages.size, 0)
+
+    await store.hydrateDraftSessions()
+    assert.deepEqual(calls.deleteDraftSession, ['launched', 'launched'])
+    assert.equal(db.draftSessions.size, 0)
 })
 
 test('an unsent ephemeral draft becomes a normal draft', async () => {
