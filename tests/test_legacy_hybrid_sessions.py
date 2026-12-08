@@ -65,7 +65,7 @@ def test_is_legacy_hybrid_session_is_false_without_a_row(rows):
 # --- Send and resume ----------------------------------------------------------------------------------
 
 
-def test_legacy_hybrid_row_refuses_send_with_the_new_wording(rows):
+def test_create_agent_refuses_a_legacy_hybrid_row_with_the_new_wording(rows):
     with pytest.raises(RuntimeError) as refusal:
         _create_agent(LEGACY, rows.directory)
 

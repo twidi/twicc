@@ -501,7 +501,7 @@ def test_same_session_waits_for_codex_corrective_push(runner, env, session, monk
     assert env.pushes == [(session.id, env.output), (session.id, "User choice")]
 
 
-@pytest.mark.parametrize("startup_phase", ["normal", "provider-failure", "export-failure"])
+@pytest.mark.parametrize("startup_phase", ["normal", "provider-failure", "startup-cancel", "export-failure"])
 def test_server_owns_title_runner_before_provider_start_and_until_teardown(
     runner, monkeypatch, startup_phase,
 ):
@@ -513,6 +513,8 @@ def test_server_owns_title_runner_before_provider_start_and_until_teardown(
 
     async def scenario():
         entered = asyncio.Event()
+        # Set when the startup is held mid-way, after the providers started their work.
+        held = asyncio.Event()
         before = asyncio.all_tasks()
 
         async def noop(*args, **kwargs):
@@ -548,6 +550,11 @@ def test_server_owns_title_runner_before_provider_start_and_until_teardown(
             await wait(entered)
             if startup_phase == "provider-failure":
                 raise RuntimeError("provider startup failed")
+            if startup_phase == "startup-cancel":
+                # A startup step that never ends (a slow provider start): the server task is
+                # cancelled there, as by a signal during the startup.
+                held.set()
+                await asyncio.Event().wait()
 
         async def providers_stop():
             assert effects[-1] == "check-cancel"
@@ -616,6 +623,12 @@ def test_server_owns_title_runner_before_provider_start_and_until_teardown(
         elif startup_phase == "provider-failure":
             with pytest.raises(RuntimeError, match="provider startup failed"):
                 await asyncio.wait_for(run.run_server(0), timeout=5)
+        elif startup_phase == "startup-cancel":
+            server_task = asyncio.create_task(run.run_server(0))
+            await wait(held)
+            server_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(server_task, timeout=5)
         else:
             await asyncio.wait_for(run.run_server(0), timeout=5)
         assert cleanup_started.is_set()

@@ -52,8 +52,8 @@ def get_process_memory(pid: int) -> int | None:
 # Providers read this to decide what must NOT survive the death: a deliberate
 # stop may not resurrect the session (Claude Code drops the ProcessRun row, so
 # neither the runtime nor the boot cron restart can bring it back). Every other
-# reason — ``shutdown``, ``apply-settings``, ``switch-hybrid``, ``error``, an
-# unsolicited crash — is a death nobody asked for, where restoring is the point.
+# reason — ``shutdown``, ``apply-settings``, ``error``, an unsolicited crash —
+# is a death nobody asked for, where restoring is the point.
 DELIBERATE_STOP_REASONS = frozenset({"manual", "force", "archived"})
 
 # Kill reason of an agent whose launch failed before it took ownership of the
