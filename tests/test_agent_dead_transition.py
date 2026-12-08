@@ -656,19 +656,22 @@ def _cron_restart_manager(monkeypatch, restore):
 
 @pytest.mark.parametrize("case", [
     "restart fails", "restart refuses", "no idle agent after the restart", "shutdown during the restart",
-    "shutdown ended during the restart", "send attempted",
+    "shutdown ended during the restart", "send attempted", "send refused",
 ])
 def test_a_cron_restart_that_ends_without_delivery_refuses_the_parked_send(monkeypatch, case):
     """No process received the parked send: its waiter gets a definite refusal, the user may retry.
 
     Once the task calls ``agent.send``, the message may have reached the process
-    (a slash command registers no receipt): only then does the outcome stay unknown.
+    (a slash command registers no receipt): the waiter then gets the send's own
+    ``SendDeliveryError`` if it raised one, else an unknown outcome.
     """
+    from twicc.agent import SendDeliveryError
     from twicc.agent.exceptions import (
-        RESTART_FAILED_BEFORE_DELIVERY, STOPPED_BEFORE_DELIVERY, SessionUnavailableError,
+        RESTART_ENDED_BEFORE_DELIVERY, STOPPED_BEFORE_DELIVERY, SessionUnavailableError,
     )
 
     refusal = SessionUnavailableError("unavailable", session_id="s1", reason="missing")
+    send_refusal = SendDeliveryError("dead", code="agent_dead")
 
     async def restore(session_id, **kwargs) -> None:
         if case == "restart fails":
@@ -679,10 +682,10 @@ def test_a_cron_restart_that_ends_without_delivery_refuses_the_parked_send(monke
             manager._stop_event.set()
             if case == "shutdown ended during the restart":
                 manager._stop_event = None
-        if case == "send attempted":
-            manager._agents["s1"] = SimpleNamespace(
-                state=AgentState.USER_TURN, send=AsyncMock(side_effect=RuntimeError("lost")),
-            )
+        if case.startswith("send"):
+            manager._agents["s1"] = SimpleNamespace(state=AgentState.USER_TURN, send=AsyncMock(
+                side_effect=send_refusal if case == "send refused" else RuntimeError("lost"),
+            ))
 
     manager = _cron_restart_manager(monkeypatch, restore)
 
@@ -695,10 +698,12 @@ def test_a_cron_restart_that_ends_without_delivery_refuses_the_parked_send(monke
     assert manager._pending_after_restart == {}
     if case == "restart refuses":
         assert outcome is refusal
+    elif case == "send refused":
+        assert outcome is send_refusal
     elif case == "send attempted":
         assert outcome.code == "send_uncertain"
     else:
-        expected = STOPPED_BEFORE_DELIVERY if case.startswith("shutdown") else RESTART_FAILED_BEFORE_DELIVERY
+        expected = STOPPED_BEFORE_DELIVERY if case.startswith("shutdown") else RESTART_ENDED_BEFORE_DELIVERY
         assert outcome.code == expected
         assert outcome.ui_message["key"] == f"backend.claude.{expected}"
 

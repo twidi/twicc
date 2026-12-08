@@ -8,9 +8,9 @@ AGENT_START_FAILED = "agent_start_failed"
 STOPPED_BEFORE_DELIVERY = "stopped_before_delivery"
 # A newer send took the session over before a parked send reached a process.
 SUPERSEDED_BEFORE_DELIVERY = "superseded_before_delivery"
-# The session restart that carried a parked send did not complete: no process
-# received it.
-RESTART_FAILED_BEFORE_DELIVERY = "restart_failed_before_delivery"
+# The session restart that carried a parked send ended without delivering it
+# (it failed, found no idle agent, or had no cron left): no process received it.
+RESTART_ENDED_BEFORE_DELIVERY = "restart_ended_before_delivery"
 
 
 class SendDeliveryError(RuntimeError):
@@ -24,7 +24,7 @@ class SendDeliveryError(RuntimeError):
 
     Known codes: ``agent_starting``, ``agent_dead``, ``agent_start_failed``,
     ``stopped_before_delivery``, ``superseded_before_delivery``,
-    ``restart_failed_before_delivery``, and the generic default ``send_failed``.
+    ``restart_ended_before_delivery``, and the generic default ``send_failed``.
     """
 
     def __init__(self, message: str, *, code: str = "send_failed", ui_message: dict | None = None) -> None:

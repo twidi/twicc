@@ -598,7 +598,7 @@ def test_service_observes_real_claude_restart_receipt_and_manager_owned_refs(bri
                 manager._cron_restart_tasks[old.session_id] = task
                 tasks.append(task)
                 if outcome == "cancelled_before_start":
-                    assert manager._cancel_cron_restart_task(old.session_id, _superseded_before_delivery())
+                    assert manager._cancel_cron_restart_task(old.session_id, _superseded_before_delivery)
         old.interrupt_or_kill = kill
         original_send = manager.send_to_session
         async def observe_manager_return(*args, **kwargs):
@@ -628,7 +628,7 @@ def test_service_observes_real_claude_restart_receipt_and_manager_owned_refs(bri
                 assert releases == []
                 assert owners == [(ref,)]
             if outcome == "cancelled":
-                assert manager._cancel_cron_restart_task(old.session_id, _superseded_before_delivery())
+                assert manager._cancel_cron_restart_task(old.session_id, _superseded_before_delivery)
             else:
                 restart_allowed.set()
         result = None if outcome == "service_cancelled" else await asyncio.wait_for(request, 2)
@@ -641,7 +641,7 @@ def test_service_observes_real_claude_restart_receipt_and_manager_owned_refs(bri
             assert not result.success
             # No process received the parked send: a definite refusal, the user may retry.
             assert result.errors[0].code == (
-                "restart_failed_before_delivery" if outcome == "restore_failed" else "superseded_before_delivery"
+                "restart_ended_before_delivery" if outcome == "restore_failed" else "superseded_before_delivery"
             )
             assert "wait_token" not in result.status_extra
             assert releases == []

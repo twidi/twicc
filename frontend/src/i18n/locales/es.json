@@ -4176,7 +4176,7 @@
     "backend.claude.delivery_unresolved": "La entrega del mensaje sigue sin resolverse; no reintentes",
     "backend.claude.stopped_before_delivery": "La sesión se detuvo antes de entregar el mensaje; no se envió",
     "backend.claude.superseded_before_delivery": "Un mensaje más reciente tomó el control de la sesión antes de entregar este; no se envió",
-    "backend.claude.restart_failed_before_delivery": "La sesión no se reinició, así que el mensaje no se envió",
+    "backend.claude.restart_ended_before_delivery": "El reinicio de la sesión que llevaba este mensaje terminó sin entregarlo; no se envió",
     "backend.claude.agent_cannot_send_state": "No se puede enviar el mensaje: el agente está en el estado {state}",
     "backend.claude.message_required": "No se puede iniciar un agente nuevo sin un mensaje",
     "backend.claude.session_already_active": "La sesión {session_id} ya existe y está activa",
