@@ -188,7 +188,7 @@ def check_o5(report: Report) -> None:
 def check_o6(report: Report) -> None:
     needle = b"User answers collected by the permission component"
     if needle in bundled_cli().read_bytes():
-        report.add("O6", PASS, "AskUserQuestion's input schema still declares `answers`, which TwiCC's answers send")
+        report.add("O6", PASS, "AskUserQuestion's input schema still declares `answers`, which TwiCC sends through can_use_tool")
     else:
         report.add(
             "O6", FAIL,
