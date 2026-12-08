@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from asgiref.sync import sync_to_async
 
-from twicc.core.services import temporary_folders
 from twicc.core.session_availability import writable_session_location
 from twicc.core.ui_messages import ui_message
 from twicc.logging_context import provider_log_context
@@ -555,15 +554,6 @@ class BaseAgentManager:
                                 agent.session_id, timeout,
                             )
 
-                    # An agent still registered had no DEAD callback, so no run
-                    # end: its temporary folder must not stay ``live`` until a
-                    # restart. A hot-disable counts as a shutdown: the entry is
-                    # only marked ended, the next run end or startup decides.
-                    for agent in self._agents.values():
-                        if getattr(agent, "ephemeral", False):
-                            from twicc.core.services import temporary_folder_cleanup
-
-                            temporary_folder_cleanup.schedule_run_ended(agent.ephemeral_draft_id, shutdown=True)
                     self._agents.clear()
                     logger.info("All agents shut down")
 
@@ -685,9 +675,6 @@ class BaseAgentManager:
         usual start error. After the first projection, the cost is one row
         read (see :func:`ensure_folder_projected`, which never raises).
 
-        A listed temporary folder is skipped: a projection would make it a
-        normal folder, and TwiCC never re-creates one it may be deleting.
-
         The caller must not hold the DB write lock. ``set_folder_trust`` holds
         the folder's projection lock and then waits for the DB write lock, so a
         start that held the DB write lock while it waits for the projection
@@ -695,8 +682,6 @@ class BaseAgentManager:
         """
         from twicc.core.services.projectless_folders import ensure_folder_projected
 
-        if temporary_folders.is_temporary(folder):
-            return
         try:
             await asyncio.to_thread(os.makedirs, folder, exist_ok=True)
         except OSError:
@@ -2475,24 +2460,15 @@ class BaseAgentManager:
 
     @staticmethod
     def _ephemeral_agent_gone(agent: BaseAgent) -> None:
-        """Schedule the run end of an ephemeral agent that left the registry.
+        """Record the run end of an agent-created ephemeral agent that left the registry.
 
         Never awaits: safe under the manager lock and inside the DEAD callback.
-        The folder decision runs in its own task. A run that owns no temporary
-        folder costs a dict read. During a backend stop (a ``shutdown`` kill
-        reason, or a stop requested before the reason is set), the folder is
-        only marked ended: :func:`schedule_run_ended` starts no decision.
         """
         if not getattr(agent, "ephemeral", False):
             return
         if getattr(agent, "agent_created", False):
             # A start failure removes the agent with no DEAD state change: record its end here.
             BaseAgentManager._record_agent_created_result(agent, AgentState.DEAD)
-        from twicc.core.services import temporary_folder_cleanup
-
-        temporary_folder_cleanup.schedule_run_ended(
-            agent.ephemeral_draft_id, shutdown=agent.kill_reason == "shutdown",
-        )
 
     async def _broadcast_session_updated(self, session_id: str) -> None:
         """Push a ``session_updated`` message via WebSocket.

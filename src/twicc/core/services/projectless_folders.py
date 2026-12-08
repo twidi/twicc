@@ -31,7 +31,7 @@ from django.db import transaction
 
 from twicc.core.enums import Provider
 from twicc.core.models import ProjectlessFolder, Session, SessionType
-from twicc.core.services import temporary_folders, trust
+from twicc.core.services import trust
 from twicc.core.ui_messages import ui_message_text
 from twicc.paths import project_id_for_move
 from twicc.projectless import (
@@ -73,12 +73,7 @@ def ensure_folder_sync(path: str) -> ProjectlessFolder:
 
     The caller holds the DB write lock. A created row is broadcast after the
     commit, so every interface learns the decision of a folder it can show.
-
-    A listed temporary folder that gets a row becomes a normal folder: it
-    leaves the list first. A rollback of the caller's transaction then leaves
-    the folder unlisted with no row: it is never deleted (the safe direction).
     """
-    temporary_folders.note_used(path)
     folder, created = _get_or_create_folder(path)
     if created:
         trusted = folder.trusted
@@ -145,11 +140,11 @@ def project_read_only_message() -> str:
 def reserve_session_folder() -> str:
     """Choose a free session folder path. Writes nothing on disk or in the DB.
 
-    A name is taken when the path is a listed temporary folder, when the
-    folder exists, when Claude Code already has a project folder for that path
-    (a transcript left by an older folder), when TwiCC has a folder row for it,
-    or when a session row names it. Cheapest checks first. Runs off the event
-    loop, through ``sync_to_async`` (it reads the disk and the DB).
+    A name is taken when the folder exists, when Claude Code already has a
+    project folder for that path (a transcript left by an older folder), when
+    TwiCC has a folder row for it, or when a session row names it. Cheapest
+    checks first. Runs off the event loop, through ``sync_to_async`` (it reads
+    the disk and the DB).
     """
     root = projectless_root()
     projects_dir = claude_projects_dir()
@@ -157,8 +152,7 @@ def reserve_session_folder() -> str:
     def is_taken(name: str) -> bool:
         path = f"{root}/{name}"
         return (
-            temporary_folders.is_temporary(path)
-            or os.path.lexists(path)
+            os.path.lexists(path)
             or os.path.lexists(projects_dir / project_id_for_move(Provider.CLAUDE_CODE, path))
             or ProjectlessFolder.objects.filter(path=path).exists()
             # The project filter lets the query use the project index: the

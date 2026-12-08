@@ -287,6 +287,21 @@ def test_reserve_skips_rows_sessions_and_disk_names(monkeypatch):
     assert folders.reserve_session_folder() == f"{root}/dddddd"
 
 
+def test_reserve_never_reads_the_old_temporary_folder_list(monkeypatch, fresh_data_dir):
+    """A folder listed in an old ``projectless-temporary.json`` is never read (spec 2026-12-07 D7).
+
+    The listed name is free when nothing else takes it: no folder, no Claude
+    project dir, no folder row, no session row.
+    """
+    draw_names(monkeypatch, "first1", "secnd2")
+    listed = f"{projectless_root()}/first1"
+    (fresh_data_dir / "projectless-temporary.json").write_bytes(
+        orjson.dumps({"folders": [{"path": listed, "listed_at": 1.0, "run_id": "draft"}]}),
+    )
+
+    assert folders.reserve_session_folder() == listed
+
+
 @pytest.mark.django_db
 def test_first_sight_broadcasts(broadcasts, django_capture_on_commit_callbacks):
     path = f"{projectless_root()}/abc123"
@@ -447,3 +462,21 @@ def test_session_dirs_cleanup_ignores_root(fresh_data_dir):
     _prune_stale_session_dirs()
 
     assert os.path.isdir(path)
+
+
+# --- Claude Code environment ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("case", ["projectless_folder", "project"])
+def test_claude_run_keeps_auto_memory(monkeypatch, tmp_path, case):
+    """The Claude agent never sets ``CLAUDE_CODE_DISABLE_AUTO_MEMORY`` (spec 2026-12-07 D8).
+
+    Only the hermetic environment of TwiCC's own model calls sets it.
+    """
+    from tests.agent_start_helpers import start_claude_agent
+
+    cwd = make_folder() if case == "projectless_folder" else str(tmp_path)
+
+    env = start_claude_agent(monkeypatch, cwd, ephemeral=False).options.env
+
+    assert "CLAUDE_CODE_DISABLE_AUTO_MEMORY" not in env

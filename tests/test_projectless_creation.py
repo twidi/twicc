@@ -411,3 +411,36 @@ def test_falsy_ephemeral_is_ignored(manager, value):
     assert ProjectlessFolder.objects.filter(path=cwd).exists()
     assert get_pending_session_attributes(SESSION_ID).projectless_folder == cwd
     assert "ephemeral" not in manager.create_session.await_args.kwargs
+
+
+def test_ws_falsy_ephemeral_send_reaches_normal_creation(monkeypatch):
+    """A WS ``send_message`` with ``"ephemeral": False`` for a draft id is a normal creation."""
+    claims, _reserved = record_reservations(monkeypatch)
+    service = AsyncMock(return_value=SessionCreationResult(True, SESSION_ID, "codex", PROJECTLESS_PROJECT_ID, None))
+    helpers = SimpleNamespace(
+        resolve_agent_settings=lambda settings: settings,
+        enforce_agent_settings_consistency=lambda settings: settings,
+    )
+    monkeypatch.setattr(asgi, "create_session_from_payload", service)
+    monkeypatch.setattr(asgi, "get_session_provider_and_project_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(asgi, "ensure_provider_running", lambda provider: None)
+    monkeypatch.setattr(asgi, "get_provider_helpers", lambda provider: helpers)
+    monkeypatch.setattr(asgi, "get_agent_manager_registry", lambda: SimpleNamespace(get=lambda provider: None))
+    consumer = WSConsumer()
+    consumer.send_json = AsyncMock()
+    consumer.channel_layer = SimpleNamespace(group_send=AsyncMock())
+
+    async def scenario():
+        await consumer._handle_send_message({
+            "type": "send_message", "session_id": SESSION_ID, "project_id": PROJECTLESS_PROJECT_ID,
+            "provider": "codex", "text": "hi", "request_id": "req-1", "ephemeral": False,
+        })
+        while asgi._DETACHED_TASKS:
+            await asyncio.gather(*list(asgi._DETACHED_TASKS), return_exceptions=True)
+
+    asyncio.run(scenario())
+
+    assert claims == [SESSION_ID]
+    service.assert_awaited_once()
+    assert service.await_args.args[0]["session_id"] == SESSION_ID
+    assert all(call.args[0].get("type") != "error" for call in consumer.send_json.await_args_list)

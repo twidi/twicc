@@ -416,10 +416,6 @@ async def run_server(port: int):
         await run_under_db_write_lock(lambda: sync_to_async(ensure_projectless_project_sync)())
     except Exception as exc:
         logger.error("Boot projectless project creation failed: %s", exc, exc_info=True)
-    # The temporary folders listed before this startup: the startup pass decides on them
-    # (design 2026-12-06-projectless-ephemeral-sessions §4.2). Before any run can start.
-    from twicc.core.services import temporary_folder_cleanup, temporary_folders
-    await asyncio.to_thread(temporary_folders.load_previous)
 
     # The in-memory question live set (design 2026-11-24-codex-question-state §5.4): built
     # before the watcher, the initial sync and the timeline tasks start, so the first source
@@ -515,11 +511,6 @@ async def run_server(port: int):
         search_orchestrator_task = thread_lane_task(
             "search-orchestrator",
             _orchestrate_global_search(orchestrators, shutdown_event, search_index_ready, request_shutdown)
-        )
-        # Decides on the temporary folders of the previous run once the initial sync is done.
-        temporary_folders_startup_task = thread_lane_task(
-            "temporary-folders-startup",
-            temporary_folder_cleanup.temporary_folders_startup_pass(orchestrators, shutdown_event),
         )
 
         # Cross-provider periodic tasks
@@ -728,7 +719,6 @@ async def run_server(port: int):
             # both the boot pass and any hot-toggle re-trigger queued behind
             # it on the run lock.
             await _cancel_task(search_orchestrator_task, "Search lifecycle coordinator")
-            await _cancel_task(temporary_folders_startup_task, "Temporary folders startup pass")
             stop_search_index_task()
             active_indexing_tasks = get_active_indexing_tasks()
             if active_indexing_tasks:
@@ -744,9 +734,6 @@ async def run_server(port: int):
             # Then let every provider tear down its own tasks (in parallel).
             await _cancel_task(timeline_decision_task, "Semantic decision task")
             await orchestrators.shutdown_all()
-            # No agent can end after this point; a decision may still hold the DB
-            # write lock, so this runs before the DB writer stops.
-            await temporary_folder_cleanup.cancel_all()
             # Every watcher on it has stopped: the providers' ones just above, the others before.
             from twicc.shared_file_watch import stop_shared_watch
             await stop_shared_watch()

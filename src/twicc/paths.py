@@ -491,8 +491,7 @@ def get_projectless_root() -> Path:
     """Return the projectless root (``<data_dir>/projectless/``), path only.
 
     Each direct child is the session folder of projectless sessions. TwiCC
-    deletes only the temporary children listed in ``projectless-temporary.json``;
-    see ``temporary_folder_cleanup``. Membership rule: ``twicc.projectless``.
+    never deletes it nor its children. Membership rule: ``twicc.projectless``.
     """
     return get_data_dir() / "projectless"
 
@@ -535,14 +534,6 @@ def get_seen_tips_path() -> Path:
 def get_providers_status_path() -> Path:
     """Path to the persisted per-provider upstream status file (incidents + acknowledgments)."""
     return get_data_dir() / "providers-status.json"
-
-
-def get_projectless_temporary_path() -> Path:
-    """Path to the list of temporary projectless folders (folders TwiCC may delete).
-
-    Not in the data dir backups (``data_backups.COVERED_FILENAMES``).
-    """
-    return get_data_dir() / "projectless-temporary.json"
 
 
 def get_tips_assets_dir() -> Path:

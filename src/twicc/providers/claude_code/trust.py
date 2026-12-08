@@ -7,9 +7,7 @@ Read = the project's **exact** entry only (no walk-up): seeding adopts a genuine
 own decision, never an inherited one. Write = atomic read-modify-write that
 touches only ``hasTrustDialogAccepted`` for the given directory and preserves
 every other key, under an advisory sidecar lock. See
-docs/archives/plans/2026-06-09-project-trust-design.md §7. One exception:
-:func:`remove_project_entries_under` removes whole entries, for the temporary
-projectless folders that TwiCC deletes.
+docs/archives/plans/2026-06-09-project-trust-design.md §7.
 """
 
 from __future__ import annotations
@@ -113,31 +111,6 @@ def clear_trust(directory: str) -> None:
     falls back to its parent walk-up at runtime.
     """
     _mutate_trust({directory: None})
-
-
-def remove_project_entries_under(folder: str) -> list[str]:
-    """Remove the whole ``projects`` entries of *folder* and of every path inside it; return the removed keys.
-
-    A key matches when it equals *folder* or starts with ``folder + "/"``
-    (exact keys: ``<folder>x`` is another path). Same lock and atomic write
-    as :func:`_mutate_trust`. Used when TwiCC deletes a temporary projectless
-    folder (``twicc.core.services.temporary_folder_cleanup``).
-    """
-    inside = folder + "/"
-
-    def remove(data: dict) -> list[str]:
-        projects = data.get("projects")
-        if not isinstance(projects, dict):
-            return []
-        removed = [key for key in projects if key == folder or key.startswith(inside)]
-        for key in removed:
-            del projects[key]
-        return removed
-
-    removed = _update_config(remove)
-    for key in removed:
-        logger.info("Claude project entry for %s removed", key)
-    return removed
 
 
 def _mutate_trust(changes: dict[str, bool | None]) -> list[str]:
