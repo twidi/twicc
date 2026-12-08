@@ -88,7 +88,7 @@ def project():
 def _hook_agent(session_id, **extra):
     """The ``SimpleNamespace`` agent of the hook tests (see ``tests/test_timeline_provider.py``)."""
     return SimpleNamespace(
-        session_id=session_id, project_id=None, provider=Provider.CLAUDE_CODE, ephemeral=False, process_run=None,
+        session_id=session_id, project_id=None, provider=Provider.CLAUDE_CODE, process_run=None,
         pending_requests=(), kill_reason=None, error=None, is_hybrid=False, auto_denied_request_ids=set(),
         **extra,
     )
@@ -373,20 +373,14 @@ def test_death_with_an_open_question_records_interrupted(project):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_an_ephemeral_agent_still_drains_when_its_wait_ends(project):
+def test_the_drain_runs_without_a_previous_snapshot(project):
+    """The drain runs before every early return: a call without a previous snapshot still drains."""
     drain = MagicMock(return_value=None)
-    agent = _hook_agent("answers-ephemeral", drain_question_answer_records=drain)
-    agent.ephemeral = True
-    record_process_changes(
-        agent, ProcessSnapshot("assistant_turn", True, None), new_state="assistant_turn", new_awaiting=False,
-        new_work=None,
-    )
+    agent = _hook_agent("answers-no-snapshot", drain_question_answer_records=drain)
+    record_process_changes(agent, None, new_state="assistant_turn", new_awaiting=False, new_work=None)
     drain.assert_called_once()
     assert drain.call_args.kwargs.keys() == {"at", "final"}
     assert drain.call_args.kwargs["final"] is False
-    # Also without a previous snapshot: the drain runs before every early return.
-    record_process_changes(agent, None, new_state="assistant_turn", new_awaiting=False, new_work=None)
-    assert drain.call_count == 2
     assert not TimelineEvent.objects.filter(session_id=agent.session_id).exists()
 
 

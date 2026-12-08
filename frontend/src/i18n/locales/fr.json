@@ -4292,8 +4292,6 @@
     "backend.codex.compactionFailed": "Échec du compactage : {diagnostic}",
     "backend.codex.deliveryUncertain": "La remise du message reste indéterminée ; ne réessayez pas",
     "backend.codex.deliveryUnresolved": "La remise reste indéterminée",
-    "backend.codex.ephemeralCommandUnsupported": "Les commandes sont indisponibles pour les exécutions éphémères",
-    "backend.codex.ephemeralSubagentsUnavailable": "Impossible d'observer les sous-agents éphémères",
     "backend.codex.exitCode": "Code de sortie {code}",
     "backend.codex.goalContinuationEnded": "Impossible d'orienter : la poursuite de l'objectif est terminée",
     "backend.codex.goalContinuationFailed": "Échec de la poursuite de l'objectif : {diagnostic}",

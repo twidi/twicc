@@ -369,13 +369,16 @@ def test_direct_dead_transition_cancels_candidate():
     asyncio.run(scenario())
 
 
+BASE_AGENT_LOGGER = "twicc.agent.base_agent"
+
+
 @pytest.mark.parametrize("bound", [False, True])
 def test_persistent_ending_without_confirmation_callback_warns_once(monkeypatch, caplog, bound):
     """A persistent agent cannot confirm its own ending: the dead end is logged once, not silent."""
     import logging
 
-    monkeypatch.setattr(logging.getLogger(__name__), "disabled", False)
-    caplog.set_level(logging.WARNING, logger=__name__)
+    monkeypatch.setattr(logging.getLogger(BASE_AGENT_LOGGER), "disabled", False)
+    caplog.set_level(logging.WARNING, logger=BASE_AGENT_LOGGER)
     confirmed = []
 
     async def confirm(agent, candidate):
@@ -398,7 +401,7 @@ def test_persistent_ending_without_confirmation_callback_warns_once(monkeypatch,
 
     agent = asyncio.run(scenario())
     warnings = [record.getMessage() for record in caplog.records
-                if record.levelno == logging.WARNING and record.name == __name__]
+                if record.levelno == logging.WARNING and record.name == BASE_AGENT_LOGGER]
     if bound:
         assert len(confirmed) == 2
         assert warnings == []
@@ -1127,8 +1130,7 @@ def test_worker_entry_race_preserves_history_without_obsolete_process_write(brid
     asyncio.run(scenario())
 
 
-# ``Agent._logger`` is the logger of its class module: this test module.
-_ERROR_LOGGERS = ("twicc.agent.base_manager", __name__, "twicc.core.services.timeline_messages")
+_ERROR_LOGGERS = ("twicc.agent.base_manager", BASE_AGENT_LOGGER, "twicc.core.services.timeline_messages")
 
 
 def _manager_errors(monkeypatch, caplog):

@@ -100,13 +100,13 @@ class ClaudeStart(NamedTuple):
     patch_logging: MagicMock
 
 
-def start_claude_agent(monkeypatch, cwd: str = "/project", *, ephemeral: bool, mcp: bool = False) -> ClaudeStart:
+def start_claude_agent(monkeypatch, cwd: str = "/project", *, mcp: bool = False) -> ClaudeStart:
     """Start a Claude Code agent with a fake SDK client; return the options it built.
 
     Trust is off and the work dirs are empty. ``mcp`` is what ``twicc.mcp.mcp_enabled()``
-    returns (the TwiCC MCP kill switch); with it on, a normal agent writes its MCP config file.
+    returns (the TwiCC MCP kill switch); with it on, the agent writes its MCP config file.
     The agent must start without error. ``agent._resolve_and_create_work_dirs`` and
-    ``patch_logging`` are mocks: a test can check that an ephemeral agent never calls them.
+    ``patch_logging`` are mocks: a test can check their calls.
     """
     from twicc import mcp as mcp_module
     from twicc.core.services import trust
@@ -129,7 +129,7 @@ def start_claude_agent(monkeypatch, cwd: str = "/project", *, ephemeral: bool, m
     monkeypatch.setattr(mcp_module, "mcp_enabled", lambda: mcp)
     agent = module.ClaudeCodeAgent(
         "id", "project", cwd, AgentSettings(permission_mode="default"),
-        AsyncMock(), AsyncMock(), AsyncMock(), ephemeral=ephemeral,
+        AsyncMock(), AsyncMock(), AsyncMock(),
     )
     agent._resolve_and_create_work_dirs = AsyncMock(return_value=[])
     agent._seed_context_baseline = AsyncMock()

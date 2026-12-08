@@ -30,7 +30,7 @@ def make_agent(project, **kw):
     now = timezone.now()
     run = ProcessRun.objects.create(provider="codex", session_id="s1", started_at=now, last_state_change_at=now)
     agent = SimpleNamespace(
-        session_id="s1", project_id=project.id, provider=Provider.CODEX, ephemeral=False,
+        session_id="s1", project_id=project.id, provider=Provider.CODEX,
         process_run=run, pending_requests=(), kill_reason=None, error=None, _work=None, is_hybrid=False,
         get_pid=lambda: 123, background_work_snapshot=lambda: agent._work,
         _completion_pending_publications={}, _completion_input_receipts={},
@@ -186,12 +186,6 @@ def test_archive_death_points_at_the_archive_event(project):
     agent = make_agent(project, kill_reason="archived")
     transition(agent, AgentState.DEAD)
     assert TimelineEvent.objects.get(session_id="s1", kind="process.ended").caused_by_id == cause.id
-
-
-def test_ephemeral_agents_record_nothing(project):
-    agent = make_agent(project, ephemeral=True)
-    transition(agent, AgentState.ASSISTANT_TURN)
-    assert kinds("s1") == []
 
 
 def test_a_failing_hook_never_blocks_the_process_run_update(project, monkeypatch):

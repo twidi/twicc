@@ -4292,8 +4292,6 @@
     "backend.codex.compactionFailed": "Komprimierung fehlgeschlagen: {diagnostic}",
     "backend.codex.deliveryUncertain": "Die Zustellung der Nachricht ist weiterhin ungeklärt; nicht erneut versuchen",
     "backend.codex.deliveryUnresolved": "Die Zustellung ist weiterhin ungeklärt",
-    "backend.codex.ephemeralCommandUnsupported": "Befehle sind für flüchtige Läufe nicht verfügbar",
-    "backend.codex.ephemeralSubagentsUnavailable": "Flüchtige Subagenten konnten nicht beobachtet werden",
     "backend.codex.exitCode": "Exit-Code {code}",
     "backend.codex.goalContinuationEnded": "Steuern nicht möglich: Die Fortsetzung des Ziels ist beendet",
     "backend.codex.goalContinuationFailed": "Fortsetzung des Ziels fehlgeschlagen: {diagnostic}",

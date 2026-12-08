@@ -125,8 +125,6 @@ class BaseAgent(StopOriginMixin):
         project_id: str,
         cwd: str,
         agent_settings: AgentSettings,
-        *,
-        ephemeral: bool = False,
     ) -> None:
         # Fail fast if the subclass forgot to set its provider key. Without
         # this guard, the missing attribute would only surface deep inside
@@ -140,13 +138,6 @@ class BaseAgent(StopOriginMixin):
         self.session_id = session_id
         self.project_id = project_id
         self.cwd = cwd
-        self.ephemeral = ephemeral
-        self.ephemeral_draft_id = session_id
-        self.ephemeral_final_text: str = ""
-        self.ephemeral_usage: dict = {}
-        self.ephemeral_started_monotonic = time.monotonic() if ephemeral else None
-        self.ephemeral_result_emitted = False
-        self.ephemeral_soft_interrupted = False
 
         # The agent's thread lane (``None`` when lanes are off): the sync parts
         # of every agent task run on its thread, in order (design 2026-11-27,
@@ -285,7 +276,7 @@ class BaseAgent(StopOriginMixin):
         self._init_shell_notice_state()
 
         # Providers opt in by recording completion facts. Until then, existing
-        # state transitions and one-shot ephemeral results remain unchanged.
+        # state transitions remain unchanged.
         self.completion_controller = CompletionController(run_id=str(uuid4()))
         self._completion_enabled = False
         self._completion_publication_lock = asyncio.Lock()
@@ -466,8 +457,6 @@ class BaseAgent(StopOriginMixin):
         Sync: providers call it right after the token is set, before any await. An ordinary delivery is a
         cause without a source: it stands for the user message and blocks any trigger of its turn.
         """
-        if self.ephemeral:
-            return
         source = classify_delivery(text, shell_notice=shell_notice, attachment_count=attachment_count)
         if source is None:
             cause = TriggerCause(None, key=token)
@@ -494,8 +483,6 @@ class BaseAgent(StopOriginMixin):
 
     def _turn_trigger_forget_delivery(self, token: str) -> None:
         """Drop a rejected delivery from the pending turn causes (spec §6, class A)."""
-        if self.ephemeral:
-            return
         self._turn_triggers.forget_delivery(token)
 
     def _turn_trigger_register(self, cause: TriggerCause | None) -> None:
@@ -504,7 +491,7 @@ class BaseAgent(StopOriginMixin):
         A repeated ``started`` of a fire already decided (a standalone entry, a chosen trigger, an armed line) is
         ignored and leaves no pending cause: one fire, one entry.
         """
-        if self.ephemeral or cause is None or not cause.line_uuid:
+        if cause is None or not cause.line_uuid:
             return
         from twicc.core.services.timeline_triggers import LINE_EXPECTATIONS
 
@@ -563,8 +550,6 @@ class BaseAgent(StopOriginMixin):
         standalone entry of the current turn. Sync, before any await: the choice must be stored before the
         opening snapshot is queued.
         """
-        if self.ephemeral:
-            return
         opened = snapshot.turn_id != previous.turn_id
         outcome = self._turn_triggers.on_root_activity(opened=opened)
         standalone = [cause for cause in outcome.dropped
@@ -892,7 +877,7 @@ class BaseAgent(StopOriginMixin):
                     input_origins=context.payload["input_context"],
                     tool_refs=[NativeMessageRef(**ref) for ref in context.payload.get("captured_tool_refs", [])])
             except ContentIntegrityError:
-                self._logger.warning("Completion context unavailable for session %s", self.session_id, exc_info=True)
+                logger.warning("Completion context unavailable for session %s", self.session_id, exc_info=True)
             else:
                 if evidence is None:
                     return context
@@ -1016,7 +1001,7 @@ class BaseAgent(StopOriginMixin):
         def done(finished):
             self._completion_tasks.discard(finished)
             if not finished.cancelled() and finished.exception() is not None:
-                self._logger.error("Completion publication failed for %s", self.session_id,
+                logger.error("Completion publication failed for %s", self.session_id,
                                    exc_info=finished.exception())
 
         task.add_done_callback(done)
@@ -1123,16 +1108,11 @@ class BaseAgent(StopOriginMixin):
             await asyncio.sleep(max(0.0, candidate.deadline - asyncio.get_running_loop().time()))
             if self._completion_confirm_callback is not None:
                 await self._completion_confirm_callback(self, candidate)
-            elif self.ephemeral:
-                snapshot = self.completion_controller.claim_due(candidate, asyncio.get_running_loop().time())
-                if snapshot is not None:
-                    self._set_state(AgentState.USER_TURN)
-                    await self._notify_state_change()
             elif not self._completion_unconfirmed_warned:
                 # Only the manager confirms a persistent ending (it publishes the journal).
                 # Without its callback, the agent keeps ASSISTANT_TURN forever.
                 self._completion_unconfirmed_warned = True
-                self._logger.warning(
+                logger.warning(
                     "Completion for %s cannot be confirmed: no confirmation callback is bound; "
                     "the agent stays in assistant_turn", self.session_id,
                 )
@@ -1140,7 +1120,7 @@ class BaseAgent(StopOriginMixin):
             cancelled = True
             raise
         except Exception:
-            self._logger.exception("Completion confirmation failed for %s", self.session_id)
+            logger.exception("Completion confirmation failed for %s", self.session_id)
         finally:
             if self._completion_timer_task is asyncio.current_task():
                 self._completion_timer_task = None
@@ -1158,21 +1138,11 @@ class BaseAgent(StopOriginMixin):
         self._cancel_completion_timer(preserve_admitted=True)
         if snapshot is None:
             return False
-        self.ephemeral_soft_interrupted = self.ephemeral
         if self._completion_end_callback is not None:
             return await self._completion_end_callback(self, snapshot)
         self._set_state(AgentState.USER_TURN)
         await self._notify_state_change()
         return True
-
-    @property
-    def _logger(self) -> logging.Logger:
-        """Suppress provider payload diagnostics for non-persistent runs."""
-        if not getattr(self, "ephemeral", False):
-            return logging.getLogger(type(self).__module__)
-        suppressed = logging.getLogger("twicc.ephemeral.suppressed")
-        suppressed.disabled = True
-        return suppressed
 
     def _set_state(self, new_state: AgentState) -> None:
         """Transition into ``new_state`` and trigger the DEAD-event side-effect."""
@@ -1221,7 +1191,7 @@ class BaseAgent(StopOriginMixin):
                         await asyncio.gather(*tuple(self._completion_tasks))
                     await self._state_change_callback(self)
             except Exception as e:
-                self._logger.error(
+                logger.error(
                     "Error in state change callback for session %s: %s",
                     self.session_id, e, exc_info=True,
                 )
@@ -1384,7 +1354,7 @@ class BaseAgent(StopOriginMixin):
             try:
                 self._turn_trigger_discard(tuple(self._turn_trigger_expected))
             except Exception:
-                self._logger.exception("Turn trigger cleanup failed for session %s", self.session_id)
+                logger.exception("Turn trigger cleanup failed for session %s", self.session_id)
             self._dead_callback_done_event.set()
             # The agent's real end: its lane closes once its last agent task ends.
             self._request_lane_close()
@@ -1445,7 +1415,7 @@ class BaseAgent(StopOriginMixin):
         except Exception as inner_exc:
             if captured_outer_cancel is not None:
                 with provider_log_context(self.provider):
-                    self._logger.error(
+                    logger.error(
                         "DEAD callback for session %s raised while the "
                         "transition was being cancelled; suppressing inner: %s",
                         self.session_id, inner_exc, exc_info=inner_exc,
@@ -1531,7 +1501,7 @@ class BaseAgent(StopOriginMixin):
         timeout = read_approval_timeout()
         if self._approvals_stop_requested:
             with provider_log_context(self.provider):
-                self._logger.info(
+                logger.info(
                     "[session %s] Denying %s request %s at once: the session is stopping",
                     self.session_id, request.tool_name, request.request_id,
                 )
@@ -1645,7 +1615,7 @@ class BaseAgent(StopOriginMixin):
         if remaining <= 0:
             if entry.auto_action == "approve":
                 with provider_log_context(self.provider):
-                    self._logger.info(
+                    logger.info(
                         "[session %s] Auto-approving unanswered %s request %s",
                         self.session_id, entry.tool_name, entry.request_id,
                     )
@@ -1653,7 +1623,7 @@ class BaseAgent(StopOriginMixin):
                 future.set_result(values.approve)
                 return
             with provider_log_context(self.provider):
-                self._logger.info(
+                logger.info(
                     "[session %s] Auto-denying unanswered %s request %s",
                     self.session_id, entry.tool_name, entry.request_id,
                 )
@@ -1746,7 +1716,7 @@ class BaseAgent(StopOriginMixin):
         future = self._pending_futures.get(request_id)
         if future is None or future.done():
             with provider_log_context(self.provider):
-                self._logger.warning(
+                logger.warning(
                     "[session %s] resolve_pending_request: no in-flight Future "
                     "for request_id=%s (known=%s)",
                     self.session_id,
@@ -1847,7 +1817,6 @@ class BaseAgent(StopOriginMixin):
             label=self.current_status_label(),
             label_ui_message=self.current_status_label_ui_message(),
             background_work_in_progress=self.background_work_snapshot(),
-            extra={"ephemeral": True, "ephemeral_draft_id": self.ephemeral_draft_id} if getattr(self, "ephemeral", False) else {},
         )
 
     def current_status_label(self) -> str | None:
@@ -1910,11 +1879,9 @@ class BaseAgent(StopOriginMixin):
         """The background work to report, or ``None``.
 
         :meth:`current_background_work`, filtered: a DEAD agent runs nothing
-        (its children died with its process), and an ephemeral run reports
-        nothing — it has no ``ProcessRun`` row, no visible session, and must
-        not escape the idle auto-stop through a leaked shell.
+        (its children died with its process).
         """
-        if self.state == AgentState.DEAD or getattr(self, "ephemeral", False):
+        if self.state == AgentState.DEAD:
             return None
         return self.current_background_work()
 
@@ -1938,11 +1905,8 @@ class BaseAgent(StopOriginMixin):
         Sync on purpose, so bookkeeping sites (often sync helpers) can call it
         freely. Changes landing while a refresh is pending or in flight are
         folded into it: the refresh loops until no change arrived during its
-        own publication. A no-op for an ephemeral run, which never reports
-        any (see :meth:`background_work_snapshot`).
+        own publication.
         """
-        if getattr(self, "ephemeral", False):
-            return
         self._background_work_dirty = True
         task = self._background_work_refresh_task
         if task is not None and not task.done():
@@ -1991,7 +1955,7 @@ class BaseAgent(StopOriginMixin):
             # transition carries the value anyway.
             self._published_background_work = previous
             self._background_work_broadcast_failures += 1
-            self._logger.error(
+            logger.error(
                 "Error broadcasting background work for session %s (attempt %d): %s",
                 self.session_id, self._background_work_broadcast_failures, e, exc_info=True,
             )
@@ -2004,7 +1968,7 @@ class BaseAgent(StopOriginMixin):
         try:
             await self._background_work_callback(self, snapshot)
         except Exception as e:
-            self._logger.error(
+            logger.error(
                 "Error persisting background work for session %s: %s",
                 self.session_id, e, exc_info=True,
             )
@@ -2081,7 +2045,7 @@ class BaseAgent(StopOriginMixin):
     def shell_notice_state(self) -> ShellNoticeState | None:
         """Provider hook: idle flag and backgrounded shells, owners merged.
 
-        ``None`` skips the agent (no shell tracking, DEAD, ephemeral).
+        ``None`` skips the agent (no shell tracking, DEAD).
         """
         return None
 
@@ -2167,7 +2131,7 @@ class BaseAgent(StopOriginMixin):
             reconcile(self.session_id, current)
         except Exception:
             with provider_log_context(self.provider):
-                self._logger.warning(
+                logger.warning(
                     "Context reconciliation failed for session %s; "
                     "skipping this turn.",
                     self.session_id, exc_info=True,
@@ -2208,7 +2172,7 @@ class BaseAgent(StopOriginMixin):
             await sync_to_async(seed)()
         except Exception:
             with provider_log_context(self.provider):
-                self._logger.warning(
+                logger.warning(
                     "Failed to seed context baseline for session %s; the first "
                     "turn will re-state the full Context block instead.",
                     self.session_id, exc_info=True,
@@ -2306,8 +2270,6 @@ class BaseAgent(StopOriginMixin):
         Provider-agnostic — ``hidden`` is a cross-provider ``Session`` column —
         so it lives here and every provider's agent inherits it.
         """
-        if getattr(self, "ephemeral", False):
-            return False
         if self._hidden is not None:
             return self._hidden
 
@@ -2486,7 +2448,7 @@ class BaseAgent(StopOriginMixin):
             # SIGKILL any survivors
             for proc in alive:
                 try:
-                    self._logger.warning(
+                    logger.warning(
                         "Process %d did not terminate after SIGTERM, sending SIGKILL",
                         proc.pid,
                     )

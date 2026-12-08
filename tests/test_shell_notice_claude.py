@@ -301,10 +301,7 @@ async def test_resolution_is_not_stored_for_a_shell_that_ended():
     assert agent._shell_notice_resolutions == {}
 
 
-def test_dead_or_ephemeral_agent_has_no_state():
+def test_dead_agent_has_no_state():
     agent = make_agent()
     agent.state = AgentState.DEAD
-    assert agent.shell_notice_state() is None
-    agent.state = AgentState.USER_TURN
-    agent.ephemeral = True
     assert agent.shell_notice_state() is None

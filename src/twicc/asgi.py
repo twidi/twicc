@@ -329,13 +329,6 @@ async def broadcast_process_state(info: AgentInfo, *, resync: bool = False) -> N
     so the frontend restores the state without any notification, and the
     external notifications only move their baseline.
     """
-    if info.extra and info.extra.get("ephemeral"):
-        message = serialize_agent_info(info)
-        message["type"] = "process_state"
-        message["mute_on_user_turn"] = False
-        await get_channel_layer().group_send("updates", {"type": "broadcast", "data": message})
-        return
-
     # Root work can resume while the enrichment below awaits the database.
     # Keep the same identity/revision guard used by completion publication.
     completion_agent = None
@@ -733,10 +726,9 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                     if project_parent_name is not None:
                         proc["project_parent_name"] = project_parent_name
                     # Let the provider attach any state it owns
-                    if not proc.get("extra", {}).get("ephemeral"):
-                        await get_provider_helpers(
-                            Provider(proc["provider"])
-                        ).enrich_agent_state(proc, proc["session_id"])
+                    await get_provider_helpers(
+                        Provider(proc["provider"])
+                    ).enrich_agent_state(proc, proc["session_id"])
             enriched = {proc["session_id"]: proc for proc in serialized}
 
             def final_snapshot(infos):
@@ -753,7 +745,6 @@ class WSConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                 ancestors = {
                     info.session_id: get_spawn_ancestors(info.session_id)
                     for info in kept
-                    if not (info.extra and info.extra.get("ephemeral"))
                 }
                 return kept, ancestors
 

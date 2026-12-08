@@ -8,7 +8,6 @@ them (``interrupted`` / ``completed``); the watcher relays the rest: a
 (``notify_subagents_stopped``), and the prune re-checks the set on each
 ``wait`` and hold decision. The three read ``agent_run_states`` under one
 lock, so relays running out of order settle on the latest committed state.
-An ephemeral agent has no watcher rows: it reads ``thread_read`` instead.
 """
 
 from __future__ import annotations
@@ -147,12 +146,9 @@ def close_followup(owner_id: str, call_id: str, at: float) -> None:
 # ---------------------------------------------------------------------------
 
 
-def make_agent(session_id: str = ROOT_ID, *, ephemeral: bool = False,
-               state: AgentState = AgentState.USER_TURN) -> CodexAgent:
-    agent = CodexAgent(session_id, "project", "/tmp", AgentSettings(), AsyncMock(), AsyncMock(),
-                       ephemeral=ephemeral, work_dirs=[])
+def make_agent(session_id: str = ROOT_ID, *, state: AgentState = AgentState.USER_TURN) -> CodexAgent:
+    agent = CodexAgent(session_id, "project", "/tmp", AgentSettings(), AsyncMock(), AsyncMock(), work_dirs=[])
     agent.session_id = session_id
-    agent.ephemeral = ephemeral
     agent.state = state
     agent.previous_state = None
     agent.state_changed_at = 0.0
@@ -165,7 +161,6 @@ def make_agent(session_id: str = ROOT_ID, *, ephemeral: bool = False,
     agent._subagent_hold_active = False
     agent._manual_compaction = False
     agent._goal_continuation_active = False
-    agent._ephemeral_subagent_task = None
     agent._current_turn = None
     agent._schedule_background_work_refresh = MagicMock()
     agent._broadcast_process_label = AsyncMock()
@@ -191,22 +186,6 @@ def activity(agent_id: str, kind: str, agent_path: str = "/root/task") -> Simple
         type="subAgentActivity", id=f"call_{agent_id}", agent_thread_id=agent_id, agent_path=agent_path,
         kind=SimpleNamespace(value=kind),
     )
-
-
-def thread_reader(statuses: dict[str, str]):
-    async def read(child_id):
-        return SimpleNamespace(
-            thread=SimpleNamespace(status=SimpleNamespace(root=SimpleNamespace(type=statuses[child_id])))
-        )
-    return SimpleNamespace(_client=SimpleNamespace(thread_read=read))
-
-
-def forbid_db(monkeypatch) -> None:
-    """Fail on any run-model read: the ephemeral paths must never touch the DB."""
-    def boom(*_args):
-        raise AssertionError("ephemeral agent read the run model")
-    monkeypatch.setattr(agent_module, "_stopped_subagent_ids", boom)
-    monkeypatch.setattr(agent_module, "_running_first_level_subagent_ids", boom)
 
 
 # ---------------------------------------------------------------------------
@@ -288,13 +267,12 @@ class TestResumeRelay:
         assert labels(idle) == []
         idle._schedule_background_work_refresh.assert_called_once_with()
 
-    def test_ephemeral_agent_ignores_the_relay(self, monkeypatch) -> None:
-        forbid_db(monkeypatch)
-        agent = make_agent(ephemeral=True)
-
-        asyncio.run(agent.notify_subagents_resumed([(CHILD, "/root/child")]))
-
+    def test_interacted_never_re_adds_a_child(self) -> None:
+        """The stream's ``interacted`` item cannot tell a ``followup_task``: only the resume relay re-adds."""
+        agent = make_agent()
+        agent._note_sub_agent_activity(activity(CHILD, "interacted", "/root/child"))
         assert agent._live_subagents == {}
+        agent._schedule_background_work_refresh.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -467,86 +445,6 @@ class TestRelayOrder:
         asyncio.run(run())
 
         assert agent._live_subagents == {}
-
-
-# ---------------------------------------------------------------------------
-# Ephemeral agent (no watcher rows)
-# ---------------------------------------------------------------------------
-
-
-class TestEphemeralAgent:
-    def test_interacted_re_adds_only_when_ephemeral(self) -> None:
-        ephemeral = make_agent(ephemeral=True)
-        ephemeral._note_sub_agent_activity(activity(CHILD, "interacted", "/root/child"))
-        assert ephemeral._live_subagents == {CHILD: "/root/child"}
-
-        backed = make_agent()
-        backed._note_sub_agent_activity(activity(CHILD, "interacted", "/root/child"))
-        assert backed._live_subagents == {}
-        backed._schedule_background_work_refresh.assert_not_called()
-
-    def test_stop_relay_releases_the_hold_without_a_db_read(self, monkeypatch) -> None:
-        forbid_db(monkeypatch)
-        agent = make_agent(ephemeral=True, state=AgentState.ASSISTANT_TURN)
-        agent._live_subagents = {CHILD: "/root/child"}
-        agent._subagent_hold_active = True
-        agent._codex = thread_reader({CHILD: "idle"})
-
-        async def run() -> None:
-            stopped = await agent._ephemeral_finished_subagents()
-            await agent.notify_subagents_stopped(stopped)
-
-        asyncio.run(run())
-
-        assert agent._live_subagents == {}
-        assert agent._subagent_hold_active is False
-        assert agent.state == AgentState.ASSISTANT_TURN
-        assert agent.completion_controller.candidate() is not None
-        agent._notify_state_change.assert_not_awaited()
-
-    def test_stop_relay_keeps_a_child_re_added_and_active_again(self, monkeypatch) -> None:
-        """The poll saw it idle; an ``interacted`` item re-adds it before the relay takes the lock."""
-        forbid_db(monkeypatch)
-        agent = make_agent(ephemeral=True, state=AgentState.ASSISTANT_TURN)
-        agent._live_subagents = {CHILD: "/root/child"}
-        agent._subagent_hold_active = True
-        statuses = {CHILD: "idle"}
-        agent._codex = thread_reader(statuses)
-
-        async def run() -> None:
-            stopped = await agent._ephemeral_finished_subagents()
-            assert stopped == [CHILD]
-            await agent._subagent_set_lock.acquire()
-            relay = asyncio.create_task(agent.notify_subagents_stopped(stopped))
-            await asyncio.sleep(0)
-            agent._note_sub_agent_activity(activity(CHILD, "interacted", "/root/child"))
-            statuses[CHILD] = "active"
-            agent._subagent_set_lock.release()
-            await relay
-
-        asyncio.run(run())
-
-        assert agent._live_subagents == {CHILD: "/root/child"}
-        assert agent._subagent_hold_active is True
-        assert agent.state == AgentState.ASSISTANT_TURN
-        agent._notify_state_change.assert_not_awaited()
-
-    def test_prune_drops_idle_children_without_a_db_read(self, monkeypatch) -> None:
-        forbid_db(monkeypatch)
-        agent = make_agent(ephemeral=True, state=AgentState.ASSISTANT_TURN)
-        agent._live_subagents = {CHILD: "/root/child", OTHER: "/root/other"}
-        agent._subagent_hold_active = True
-        agent._codex = thread_reader({CHILD: "idle", OTHER: "active"})
-
-        asyncio.run(agent._prune_finished_subagents())
-        assert agent._live_subagents == {OTHER: "/root/other"}
-
-        agent._codex = thread_reader({OTHER: "idle"})
-        armed = asyncio.run(agent._try_arm_subagent_hold())
-
-        assert armed is False
-        assert agent._live_subagents == {}
-        assert agent._subagent_hold_active is False
 
 
 # ---------------------------------------------------------------------------

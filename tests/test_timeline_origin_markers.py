@@ -68,7 +68,7 @@ def test_the_funnel_runs_the_callback_under_the_system_marker_and_restores_the_o
 @pytest.mark.parametrize("carrier", [None, UI_ORIGIN, A], ids=["unset", "ui", "agent"])
 def test_a_follow_up_start_launched_by_the_funnel_is_system_whatever_the_triggering_request(project, carrier):
     restart = SimpleNamespace(
-        session_id="s1", project_id=project.id, provider=Provider.CODEX, ephemeral=False, process_run=None,
+        session_id="s1", project_id=project.id, provider=Provider.CODEX, process_run=None,
         is_hybrid=False,
     )
     dying = new_agent()

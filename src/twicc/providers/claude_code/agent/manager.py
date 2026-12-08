@@ -364,8 +364,6 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         await worker.flush_publications(agent.session_id, timeout=worker.SDK_TOTAL_BUDGET if not current.hybrid else 0)
 
     async def _register_and_start(self, agent, text, resume, **start_kwargs):
-        if getattr(agent, 'ephemeral', False):
-            return await super()._register_and_start(agent, text, resume, **start_kwargs)
         from uuid import uuid4
         worker = self._ensure_title_publications()
         # A confirmed dead process can retain its route after failed ingestion.
@@ -866,7 +864,6 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         *,
         images: list[dict] | None = None,
         documents: list[dict] | None = None,
-        ephemeral: bool = False,
         ephemeral_admission=None,
         attachment_plan: AttachmentPlan | None = None,
         completion_token: str | None = None,
@@ -924,8 +921,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                 session_id, project_id, cwd, text, resume=False,
                 settings=settings,
                 images=images, documents=documents,
-                ephemeral=ephemeral, ephemeral_admission=ephemeral_admission,
-                report_start_failure=not ephemeral,
+                ephemeral_admission=ephemeral_admission,
                 **content_kwargs,
             )
 
@@ -1264,7 +1260,6 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         *,
         resume: bool,
         settings: AgentSettings,
-        ephemeral: bool = False,
         **kwargs: Any,
     ) -> BaseAgent:
         """Build the right agent flavor for the session (SDK or hybrid CLI).
@@ -1280,7 +1275,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         through the SDK: the CLI-era messages would be invisible to it
         (one-way switch, see ``Session.hybrid``).
         """
-        if not ephemeral and await self._session_is_hybrid(session_id):
+        if await self._session_is_hybrid(session_id):
             # ``settings`` is the AgentSettings parameter here; reach Django
             # settings under an alias to honor the hybrid feature flag.
             from django.conf import settings as django_settings
@@ -1305,7 +1300,6 @@ class ClaudeCodeAgentManager(BaseAgentManager):
             get_session_slug=get_session_slug,
             on_cron_created=self._on_cron_created,
             on_cron_deleted=self._on_cron_deleted,
-            ephemeral=ephemeral,
         )
 
     # ------------------------------------------------------------------
@@ -1410,8 +1404,6 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         lives in :meth:`BaseAgentManager._state_based_timeout` and is shared
         with every provider that calls into it.
         """
-        if getattr(agent, "ephemeral", False):
-            return self._state_based_timeout(agent, current_time)
         # Don't timeout agents with active cron jobs.
         try:
             from twicc.core.models import SessionCron
@@ -1444,8 +1436,6 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         :func:`provider_log_context` so records carry the Claude Code
         provider tag (agent message loops do not set it themselves).
         """
-        if getattr(agent, "ephemeral", False):
-            return
         from django.utils import timezone
 
         from twicc.core.content_storage.lifecycle import update_lifecycle
@@ -1527,9 +1517,6 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         attached and is eligible for cron restart".
         """
         guard = self._completion_lifecycle_guard(agent)
-        if getattr(agent, "ephemeral", False):
-            await super()._on_state_change(agent)
-            return
         # Snapshot the state at entry. This is critical because _apply_pending_settings
         # may kill() the agent (changing agent.state to DEAD) while we're handling
         # a USER_TURN callback. Using the snapshot ensures each callback invocation only
@@ -1811,8 +1798,6 @@ class ClaudeCodeAgentManager(BaseAgentManager):
 
         # Associate cron with the current process run (if any)
         agent = self._agents.get(session_id)
-        if agent is not None and agent.ephemeral:
-            return
         process_run = agent.process_run if agent else None
 
         await run_under_db_write_lock(
@@ -1841,9 +1826,6 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         """Delete a cron job from the database and broadcast the update."""
         from twicc.core.models import SessionCron
 
-        agent = self._agents.get(session_id)
-        if agent is not None and agent.ephemeral:
-            return
         deleted, _ = await run_under_db_write_lock(
             lambda: asyncio.to_thread(
                 lambda: SessionCron.objects.filter(cron_id=cron_id).delete()

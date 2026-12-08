@@ -90,7 +90,7 @@ def rename(value, token='manual'):
 
 def agent(sid='s', token='p'):
     return SimpleNamespace(session_id=sid, _title_process_token=token, _title_ready=False,
-        state=AgentState.STARTING, _client=object(), provider=Provider.CLAUDE_CODE, ephemeral=False)
+        state=AgentState.STARTING, _client=object(), provider=Provider.CLAUDE_CODE)
 
 
 async def close(worker, watcher):

@@ -4292,8 +4292,6 @@
     "backend.codex.compactionFailed": "Compaction failed: {diagnostic}",
     "backend.codex.deliveryUncertain": "Message delivery remains unresolved; do not retry",
     "backend.codex.deliveryUnresolved": "Delivery remains unresolved",
-    "backend.codex.ephemeralCommandUnsupported": "Commands are unavailable for ephemeral runs",
-    "backend.codex.ephemeralSubagentsUnavailable": "Could not observe ephemeral subagents",
     "backend.codex.exitCode": "Exit code {code}",
     "backend.codex.goalContinuationEnded": "Cannot steer: goal continuation has ended",
     "backend.codex.goalContinuationFailed": "Goal continuation failed: {diagnostic}",

@@ -100,20 +100,6 @@ def test_send_delivery_error_inherits_string_metadata_and_explicit_metadata_wins
     assert unavailable.reason == "missing"
 
 
-def test_ephemeral_guards_keep_english_and_stable_codes_with_descriptors():
-    try:
-        ephemeral.reserve("ui-test-ephemeral", "codex", "p")
-        with pytest.raises(SendDeliveryError) as failure:
-            ephemeral.check_readonly("ui-test-ephemeral")
-        assert str(failure.value) == "Ephemeral sessions cannot receive another message."
-        assert failure.value.code == "ephemeral_readonly"
-        assert failure.value.ui_message == ui_message("backend.agent.ephemeralReadOnly")
-    finally:
-        admission = ephemeral._known.get("ui-test-ephemeral") or ephemeral._claims.get("ui-test-ephemeral")
-        if admission is not None:
-            ephemeral.release(admission)
-
-
 def test_creation_claim_refusal_keeps_english_and_code():
     admission = ephemeral.reserve("ui-test-normal", "codex", "p", ephemeral=False)
     try:
@@ -124,22 +110,6 @@ def test_creation_claim_refusal_keeps_english_and_code():
         assert failure.value.ui_message == ui_message("backend.agent.creationIdOwned")
     finally:
         ephemeral.release(admission)
-
-
-def test_failed_ephemeral_admission_broadcast_keeps_english_error():
-    async def run():
-        admission = ephemeral.reserve("ui-test-admission", "codex", "p")
-        layer = SimpleNamespace(group_send=AsyncMock())
-        try:
-            with patch("channels.layers.get_channel_layer", return_value=layer):
-                await ephemeral.finish(admission, failed=True)
-            payload = layer.group_send.call_args.args[1]["data"]
-            assert payload["error"] == "The ephemeral run could not start."
-            assert payload["ui_message"] == ui_message("backend.agent.ephemeralStartFailed")
-            assert payload["type"] == "ephemeral_admission_failed"
-        finally:
-            ephemeral.release(admission)
-    asyncio.run(run())
 
 
 def test_unresolved_delivery_receipt_preserves_code_and_provides_metadata():
@@ -153,33 +123,6 @@ def test_unresolved_delivery_receipt_preserves_code_and_provides_metadata():
         assert str(failure.value) == "Message delivery remains unresolved; do not retry"
         assert failure.value.code == "send_uncertain"
         assert failure.value.ui_message == ui_message("backend.agent.deliveryUnresolved")
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("descriptor", [None, ui_message("backend.agent.testFailure", {"error": "external"})])
-def test_ephemeral_result_forwards_known_error_metadata_and_preserves_raw_result(descriptor):
-    async def run():
-        manager = BaseAgentManager()
-        agent = make_agent()
-        agent.ephemeral = True
-        agent.ephemeral_result_emitted = False
-        agent.ephemeral_started_monotonic = 0.0
-        agent.ephemeral_usage = {"duration_ms": 120}
-        agent.ephemeral_final_text = "Provider output stays unchanged"
-        agent.error = "Native error detail"
-        agent.error_ui_message = descriptor
-        agent.kill_reason = "error"
-        layer = SimpleNamespace(group_send=AsyncMock())
-        with patch("channels.layers.get_channel_layer", return_value=layer):
-            await manager._complete_ephemeral(agent, AgentState.DEAD)
-        payload = layer.group_send.call_args.args[1]["data"]
-        assert payload["error"] == "Native error detail"
-        assert payload["text"] == "Provider output stays unchanged"
-        assert payload["status"] == "error"
-        if descriptor is None:
-            assert "error_ui_message" not in payload
-        else:
-            assert payload["error_ui_message"] == descriptor
     asyncio.run(run())
 
 

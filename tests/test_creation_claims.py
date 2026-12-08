@@ -40,7 +40,7 @@ def clean_claims():
 
 
 def claim(session_id, provider="codex", project_id="p"):
-    """Reserve a normal creation claim (the registry default is not a normal claim yet)."""
+    """Reserve a normal creation claim."""
     return ephemeral_runs.reserve(session_id, provider, project_id, ephemeral=False)
 
 
@@ -102,6 +102,15 @@ def test_registry_claims_a_creation_id_until_it_settles():
     assert ephemeral_runs._claims == {}
     claim("draft")
     claim("canonical")
+
+
+def test_reserve_defaults_to_a_normal_claim():
+    admission = ephemeral_runs.reserve("x", "codex", "p")
+
+    # Settled with no registered agent: the claim is released, the id can be reserved again.
+    assert ephemeral_runs.settle(admission)
+    assert ephemeral_runs._claims == {}
+    ephemeral_runs.reserve("x", "codex", "p")
 
 
 def test_release_of_a_provisional_collision_frees_both_ids():

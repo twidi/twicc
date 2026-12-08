@@ -755,25 +755,6 @@ def test_process_end_discards_only_this_agent_expectations(bridge):
     assert LINE_EXPECTATIONS.has("other-session")
 
 
-def test_ephemeral_agent_tracks_nothing(bridge):
-    manager, agent = bridge
-    agent.ephemeral = True
-    lifecycle(agent)
-
-    async def scenario():
-        agent._turn_trigger_note_delivery("notice-1", "Shell done", shell_notice=True)
-        cause = agent._turn_triggers.note_lifecycle("cron-1", "started", "schedule_wakeup")
-        assert cause is not None and cause.line_uuid == "cron-1"
-        agent._turn_trigger_register(cause)
-        agent._completion_activity()
-        agent._cancel_completion_timer()
-
-    asyncio.run(scenario())
-    assert agent._turn_trigger_chosen == {}
-    assert agent._turn_trigger_expected == set()
-    assert LINE_EXPECTATIONS._by_session == {}
-
-
 def test_late_publication_keeps_its_cron_expectation(bridge):
     """R7: a later opening keeps the line of a chosen cause whose opening has not committed yet."""
     manager, agent = bridge

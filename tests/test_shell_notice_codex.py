@@ -188,10 +188,6 @@ async def test_run_end_recorded_by_the_prune(monkeypatch):
                         lambda root_id, session_ids: ["t1"])
     await agent._prune_finished_subagents()
     assert set(agent._subagent_run_ended_at) == {"t1"}
-    agent.ephemeral = True
-    agent._ephemeral_finished_subagents = AsyncMock(return_value=["t2"])
-    await agent._prune_finished_subagents()
-    assert set(agent._subagent_run_ended_at) == {"t1", "t2"}
 
 
 @run_async

@@ -137,7 +137,6 @@ def harness(tmp_path, monkeypatch, settings):
     clock = SimpleNamespace(second=0)
     dates = SimpleNamespace(now=lambda _: datetime(2026, 10, 5, 9, 12, clock.second, tzinfo=UTC),
                             fromtimestamp=datetime.fromtimestamp)
-    monkeypatch.setattr("twicc.providers.codex.agent.agent.datetime", dates)
     # The admission instant of a send (its tw1 client id) reads this clock.
     monkeypatch.setattr("twicc.providers.codex.client_ids.datetime", dates)
     sdk = SimpleNamespace(_client=SimpleNamespace(_sync=SimpleNamespace(_approval_handler=None),

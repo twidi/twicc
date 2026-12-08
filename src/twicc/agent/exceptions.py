@@ -35,7 +35,7 @@ class AgentStartError(SendDeliveryError):
     Built by :mod:`twicc.agent.start_failure`, which owns the classification
     and the messages. ``reason`` is one of its ``REASON_*`` constants.
     ``diagnostic`` is the bounded provider text of a ``start_failed`` reason,
-    and ``None`` for every other reason and for every ephemeral run.
+    and ``None`` for every other reason.
     """
 
     def __init__(

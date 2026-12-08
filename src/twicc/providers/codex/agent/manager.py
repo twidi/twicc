@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from uuid import uuid4
 
 from asgiref.sync import sync_to_async
-from openai_codex.generated.v2_all import ApprovalsReviewer, ConfigReadResponse, SandboxMode
+from openai_codex.generated.v2_all import ApprovalsReviewer, SandboxMode
 
 from twicc.agent import AgentState, BaseAgent, BaseAgentManager, SendDeliveryError
 from twicc.agent.semantic_types import ShellExitEvidence
@@ -32,7 +32,6 @@ from twicc.context_injection import inject_context
 from twicc.core.enums import Provider
 from twicc.core.ui_messages import ui_message
 from twicc.logging_context import provider_log_context
-from twicc.paths import EPHEMERAL_RUN_ENV, EPHEMERAL_RUN_VALUE
 from twicc.pending_session_attributes import get_pending_session_attributes
 from twicc.providers.helpers import AgentSettings, get_provider_helpers
 
@@ -140,9 +139,6 @@ class CodexAgentManager(BaseAgentManager):
         :mod:`twicc.providers.codex.titles`).
         """
         guard = self._completion_lifecycle_guard(agent)
-        if getattr(agent, "ephemeral", False):
-            await super()._on_state_change(agent)
-            return
         await super()._on_state_change(agent)
         if not self._completion_lifecycle_is_current(agent, guard):
             return
@@ -962,7 +958,6 @@ class CodexAgentManager(BaseAgentManager):
         *,
         images: list[dict] | None = None,
         documents: list[dict] | None = None,
-        ephemeral: bool = False,
         ephemeral_admission=None,
         attachment_plan: AttachmentPlan | None = None,
         completion_token: str | None = None,
@@ -1002,14 +997,11 @@ class CodexAgentManager(BaseAgentManager):
         # the model as ordinary turn text. Parsed before the lock (cheap pure
         # check), same as ``send_to_session``.
         command = parse_hardcoded_command(text)
-        if ephemeral and command is not None:
-            raise SendDeliveryError("Commands are unavailable for ephemeral runs", code="ephemeral_command_unsupported",
-                                    ui_message=ui_message("backend.codex.ephemeralCommandUnsupported"))
 
         if attachment_plan is None or not attachment_plan.entries:
             return await self._create_session_locked(
                 session_id, project_id, cwd, text, settings, command,
-                images=images, ephemeral=ephemeral, ephemeral_admission=ephemeral_admission,
+                images=images, ephemeral_admission=ephemeral_admission,
                 **completion_kwargs,
             )
 
@@ -1022,7 +1014,7 @@ class CodexAgentManager(BaseAgentManager):
         try:
             return await self._create_session_locked(
                 session_id, project_id, cwd, text, settings, command,
-                images=images, ephemeral=ephemeral, ephemeral_admission=ephemeral_admission,
+                images=images, ephemeral_admission=ephemeral_admission,
                 **completion_kwargs,
                 prepared_attachments=prepared,
             )
@@ -1039,7 +1031,6 @@ class CodexAgentManager(BaseAgentManager):
         command: HardcodedCommand | None,
         *,
         images: list[dict] | None,
-        ephemeral: bool,
         ephemeral_admission,
         prepared_attachments: PreparedAttachments | None = None,
         completion_token: str | None = None,
@@ -1069,7 +1060,7 @@ class CodexAgentManager(BaseAgentManager):
             return await self._start_agent(
                 session_id, project_id, cwd, text, resume=False,
                 settings=settings, images=images,
-                ephemeral=ephemeral, ephemeral_admission=ephemeral_admission,
+                ephemeral_admission=ephemeral_admission,
                 **attachment_kwargs, **completion_kwargs,
             )
 
@@ -1117,7 +1108,6 @@ class CodexAgentManager(BaseAgentManager):
         *,
         resume: bool,
         settings: AgentSettings,
-        ephemeral: bool = False,
         prepared_attachments: PreparedAttachments | None = None,
         initial_text: str = "",
         **kwargs: Any,
@@ -1160,24 +1150,13 @@ class CodexAgentManager(BaseAgentManager):
         # Keep synchronous question widgets, but remove async questions from
         # every model exposed to this agent and its native subagents.
         config = await make_codex_config(cwd=cwd, disable_async_questions=True, use_agent_launcher=True)
-        if ephemeral:
-            # The marker of an ephemeral run (design 2026-12-06 §4.4): on the
-            # app-server process (so any process it starts inherits it), and set
-            # by the shell environment policy, which a user ``config.toml`` can
-            # narrow (``inherit = "none"``). The TwiCC CLI refuses its commands.
-            config.env = {**(config.env or {}), EPHEMERAL_RUN_ENV: EPHEMERAL_RUN_VALUE}
-            config.config_overrides = (
-                *config.config_overrides,
-                "features.plugins=false",
-                f'shell_environment_policy.set.{EPHEMERAL_RUN_ENV}="{EPHEMERAL_RUN_VALUE}"',
-            )
         codex = TwiccAsyncCodex(config=config)
         # Debug-only: persist the app-server's stderr (RUST_LOG tracing) per
         # session. Must be attached before the first RPC lazily spawns the
         # subprocess and its drain thread — so it only knows the draft id here.
         # The returned callback re-homes the log onto the canonical thread id
         # once thread_start mints it (see below); None in production.
-        rebind_stderr_log = None if ephemeral else attach_stderr_logging(session_id, codex)
+        rebind_stderr_log = attach_stderr_logging(session_id, codex)
 
         # ``thread_start`` / ``thread_resume`` lazy-init the transport via
         # ``_ensure_initialized`` on first call — no need to start it
@@ -1224,7 +1203,7 @@ class CodexAgentManager(BaseAgentManager):
                 settings.permission_mode,
             )
             thread_config = await build_codex_thread_config(
-                codex, session_id, cwd, settings, approvals_reviewer, ephemeral=ephemeral,
+                codex, session_id, cwd, settings, approvals_reviewer,
             )
             if resume:
                 # The canonical id is already known, so establish the extra
@@ -1276,14 +1255,13 @@ class CodexAgentManager(BaseAgentManager):
                     config=thread_config,
                     developer_instructions=developer_instructions,
                     service_tier=service_tier,
-                    **({"ephemeral": True} if ephemeral else {}),
                 )
 
                 # The canonical id only exists after thread/start, while the
                 # work directories are deliberately scoped to that id. Create
                 # them now. ``pending_id`` preserves access to the draft-keyed
                 # orchestration metadata until the watcher creates the row.
-                work_dirs = [] if ephemeral else await resolve_and_create_work_dirs(
+                work_dirs = await resolve_and_create_work_dirs(
                     thread.id,
                     pending_id=session_id,
                 )
@@ -1301,7 +1279,7 @@ class CodexAgentManager(BaseAgentManager):
                 # in place. An immediate thread/resume is invalid here because
                 # Codex has not indexed the brand-new rollout yet ("no rollout
                 # found"). Other sandbox modes do not carry writable roots.
-                if not ephemeral and sandbox is SandboxMode.workspace_write:
+                if sandbox is SandboxMode.workspace_write:
                     sandbox_policy, _, _ = resolve_codex_turn_overrides(
                         settings.permission_mode,
                         writable_roots=work_dirs,
@@ -1317,16 +1295,14 @@ class CodexAgentManager(BaseAgentManager):
                 # own id; it is consumed once at the first turn and scrubbed
                 # from the stored copy by ``compute_base``. Never on resume:
                 # the original block already lives in the replayed rollout.
-                if not ephemeral:
-                    inject_context(thread.id, session_id=thread.id)
+                inject_context(thread.id, session_id=thread.id)
 
                 # The MCP token in thread_config was minted against the DRAFT
                 # session_id; map it to the canonical id Codex just minted so
                 # /mcp resolves the caller correctly (harmless no-op if equal).
                 from twicc.mcp.identity import register_draft_alias
 
-                if not ephemeral:
-                    register_draft_alias(session_id, thread.id)
+                register_draft_alias(session_id, thread.id)
 
             # Re-home the debug stderr log from the draft id (all we had before
             # thread_start) onto the canonical id, so it matches the JSONL
@@ -1348,7 +1324,6 @@ class CodexAgentManager(BaseAgentManager):
                 thread=thread,
                 untrusted=untrusted,
                 work_dirs=work_dirs,
-                ephemeral=ephemeral,
             )
             agent._initial_content = initial_content
 
@@ -1375,7 +1350,7 @@ class CodexAgentManager(BaseAgentManager):
             except Exception:
                 logger.debug(
                     "codex.close() failed while unwinding _create_agent",
-                    exc_info=not ephemeral,
+                    exc_info=True,
                 )
             raise
 
@@ -1424,7 +1399,7 @@ class CodexAgentManager(BaseAgentManager):
 
 async def build_codex_thread_config(
     codex: TwiccAsyncCodex, session_id: str, cwd: str, settings: AgentSettings,
-    approvals_reviewer: ApprovalsReviewer, *, ephemeral: bool = False,
+    approvals_reviewer: ApprovalsReviewer,
 ) -> dict:
     """Build the same thread settings for agent startup and a control-only resume."""
     # Per-thread config overrides. ``config`` on thread_start /
@@ -1449,21 +1424,7 @@ async def build_codex_thread_config(
     # resolve correctly. Gated on the TWICC_NO_MCP kill switch.
     from twicc.mcp import mcp_enabled
 
-    if ephemeral:
-        await codex._ensure_initialized()
-        inherited = await codex._client.request(
-            "config/read", {"includeLayers": False, "cwd": cwd}, response_model=ConfigReadResponse,
-        )
-        # RPC override keys do not parse TOML quoting. A nested table
-        # preserves literal server names and merges their transport settings.
-        inherited_config = inherited.config.model_dump()
-        thread_config["mcp_servers"] = {
-            name: {"enabled": False}
-            for name in inherited_config.get("mcp_servers", {})
-        }
-        if (policy := _ephemeral_shell_policy(inherited_config.get("shell_environment_policy"))) is not None:
-            thread_config["shell_environment_policy"] = policy
-    elif mcp_enabled():
+    if mcp_enabled():
         thread_config["mcp_servers"] = {"twicc": _twicc_mcp_server_config(session_id)}
         _apply_codex_mcp_context_mode(thread_config)
     # Offer request_user_input (the AskUserQuestion-equivalent) in every
@@ -1483,36 +1444,6 @@ async def build_codex_thread_config(
         # Per-turn policy independently reasserts network_access.
         _apply_auto_review_network(thread_config)
     return thread_config
-
-
-def _ephemeral_shell_policy(inherited: dict | None) -> dict | None:
-    """The ``shell_environment_policy`` thread entry that keeps the ephemeral run marker, if one is needed.
-
-    Codex builds a shell environment in this order: ``inherit``, excludes, ``set``, then the
-    include list (``include_only``, or the ``include`` entries of ``filters``). The ``set``
-    override (``_create_agent``) survives every step but the last: a non-empty user include list
-    drops the marker. So the marker joins that list, in the representation the user config uses.
-    A legacy ``include_only`` array replaces wholesale on merge: send the whole list. ``filters``
-    entries merge by pattern: send the marker entry only. Mixing the two forms in one layer is a
-    Codex error, and a layer with the other form displaces the lower one: never mix them.
-
-    Limit (accepted, design 2026-12-06 §6): a legacy managed config (``managed_config.toml``, or
-    macOS MDM) ranks above the thread config, so its own ``include_only`` array replaces this one
-    and drops the marker; a managed ``filters`` or ``set`` merges and keeps it.
-
-    ``inherited`` is the effective ``shell_environment_policy`` that ``config/read`` returns.
-    """
-    if not isinstance(inherited, dict):
-        return None
-    filters = inherited.get("filters")
-    if isinstance(filters, dict):
-        if any(action == "include" for action in filters.values()):
-            return {"filters": {EPHEMERAL_RUN_ENV: "include"}}
-        return None
-    include_only = inherited.get("include_only")
-    if include_only:
-        return {"include_only": [*include_only, EPHEMERAL_RUN_ENV]}
-    return None
 
 
 def _twicc_mcp_server_config(session_id: str) -> dict:

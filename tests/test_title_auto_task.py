@@ -58,7 +58,7 @@ def test_queued_check_cannot_adopt_a_later_agent(runner, env, session, monkeypat
     if not original_local:
         env.agents.clear()
     runner.request_title_check(session.id)
-    env.agents[session.id] = SimpleNamespace(state=AgentState.USER_TURN, ephemeral=False)
+    env.agents[session.id] = SimpleNamespace(state=AgentState.USER_TURN)
 
     async def scenario():
         done = asyncio.Event()

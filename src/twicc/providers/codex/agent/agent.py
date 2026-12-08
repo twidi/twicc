@@ -28,8 +28,6 @@ import subprocess
 import time
 import uuid
 from collections.abc import Collection, Coroutine
-from datetime import UTC, datetime
-from decimal import Decimal
 from pathlib import Path
 from typing import Any, ClassVar, NamedTuple
 
@@ -53,7 +51,6 @@ from openai_codex.generated.v2_all import (
     ResponseStreamConnectionFailedCodexErrorInfo,
     Settings as CollaborationModeSettings,  # the SDK name is too generic here
     ThreadGoalStatus,
-    ThreadTokenUsageUpdatedNotification,
 )
 
 import psutil
@@ -400,7 +397,6 @@ def command_processes_may_run(app_server_pid: int, since: float) -> bool | None:
 _SUB_AGENT_STARTED_KIND = "started"
 _SUB_AGENT_INTERRUPTED_KIND = "interrupted"
 _SUB_AGENT_COMPLETED_KIND = "completed"
-_SUB_AGENT_INTERACTED_KIND = "interacted"
 # Delay before the one retry of a stop relay whose run-model read failed.
 _STOPPED_RELAY_RETRY_DELAY = 1.0
 
@@ -582,18 +578,12 @@ class CodexAgent(BaseAgent):
         thread: TwiccAsyncThread | None,
         untrusted: bool = False,
         work_dirs: list[str] | None = None,
-        *,
-        ephemeral: bool = False,
     ) -> None:
-        super().__init__(session_id, project_id, cwd, agent_settings=settings, ephemeral=ephemeral)
+        super().__init__(session_id, project_id, cwd, agent_settings=settings)
         # ``BaseAgent.__init__`` opened the agent lane. A failure in the rest of
         # the construction leaves no agent to close it: close it here (it has
         # no thread yet, so the close is inline).
         try:
-            self._ephemeral_has_final_answer = False
-            self._ephemeral_usage_total = 0
-            self._ephemeral_cost = Decimal(0)
-            self._ephemeral_cost_unavailable = False
             self._codex = codex
             self._thread = thread
             # The manager passes the trust-clamped settings it also sent to
@@ -703,10 +693,8 @@ class CodexAgent(BaseAgent):
             # prune, see :func:`_stopped_subagent_ids`). The stream carries a
             # ``completed`` item for most run ends but not for every one (a
             # ``FINAL_ANSWER`` only, a child's own turn end, an owner abort), so
-            # the watcher stays the reliable end-of-child source. An ephemeral
-            # agent has no watcher rows: it reads its children's thread status
-            # instead. Every change outside the stream goes through
-            # ``_subagent_set_lock``.
+            # the watcher stays the reliable end-of-child source. Every change
+            # outside the stream goes through ``_subagent_set_lock``.
             #
             # Two consumers:
             # - the "waiting for N subagents" label while the parent blocks
@@ -776,7 +764,6 @@ class CodexAgent(BaseAgent):
             # it once the last child finishes. A new real turn always clears
             # the flag at its top and re-decides at its tail.
             self._subagent_hold_active = False
-            self._ephemeral_subagent_task: asyncio.Task | None = None
 
             # Set when a user approves an Auto-review denial after Codex has already
             # closed the originating turn. ``_run_turn`` consumes it by immediately
@@ -1125,7 +1112,7 @@ class CodexAgent(BaseAgent):
             except TransportClosedError:
                 raise
             except Exception as e:
-                self._logger.warning(
+                logger.warning(
                     "Codex steer failed for session %s: %s",
                     self.session_id, e,
                 )
@@ -1181,7 +1168,7 @@ class CodexAgent(BaseAgent):
                 or (submission and submission.get("provider_delivered"))):
                 raise CodexUiRuntimeError(f"Normal send failed after rejected steer: {exc}",
                                         "backend.codex.sendAfterSteerFailed", {"diagnostic": str(exc)}, cause=exc) from exc
-            self._logger.warning(
+            logger.warning(
                 "Codex normal send rejected after steer for session %s: %s",
                 self.session_id, exc,
             )
@@ -1352,8 +1339,6 @@ class CodexAgent(BaseAgent):
 
     async def _ensure_async_question_session(self) -> None:
         """Create the session row of a new thread through the watcher, before its first turn."""
-        if getattr(self, "ephemeral", False):
-            return
         from django.db import transaction
         from twicc.core.models import Project, Session, SessionType
         from twicc.pending_agent_settings import pop_pending_agent_settings
@@ -1527,7 +1512,7 @@ class CodexAgent(BaseAgent):
             except Exception as e:
                 # Only a launch reports a start failure, and only while Codex cannot have received the message.
                 start_failure = classify_start_failure(
-                    e, directory=self.cwd, provider=self.provider, ephemeral=getattr(self, "ephemeral", False),
+                    e, directory=self.cwd, provider=self.provider,
                 ) if self.report_start_failure and not self.handoff_attempted else None
                 if isinstance(start_failure, AgentStartError):
                     start_failure.__cause__ = e
@@ -1634,7 +1619,7 @@ class CodexAgent(BaseAgent):
         if self._auto_review_retry_after_turn:
             self._auto_review_retry_after_turn = False
             self._auto_review_retry_action = None
-            self._logger.info(
+            logger.info(
                 "Starting Codex continuation after manual Auto-review approval "
                 "for session %s",
                 self.session_id,
@@ -1746,19 +1731,15 @@ class CodexAgent(BaseAgent):
         (``completed`` reaches the parent's stream for most run ends, not
         for every one — the watcher's stop relay covers the rest), and
         ``interacted`` is a ``send_message`` or a ``followup_task``, which
-        the stream cannot tell apart: for a watcher-backed agent it does not
-        change the set (the watcher's resume relay re-adds a resumed child);
-        an ephemeral agent has no watcher, so it re-adds the child, and its
-        ``thread_read`` checks drop it again once idle. Idempotent: the SDK
+        the stream cannot tell apart: it does not change the set (the
+        watcher's resume relay re-adds a resumed child). Idempotent: the SDK
         emits the same item on ``item/started`` and ``item/completed``.
         """
         thread_id = getattr(inner, "agent_thread_id", None)
         if not isinstance(thread_id, str) or not thread_id:
             return
         kind = _enum_value(getattr(inner, "kind", None))
-        if kind == _SUB_AGENT_STARTED_KIND or (
-            kind == _SUB_AGENT_INTERACTED_KIND and getattr(self, "ephemeral", False)
-        ):
+        if kind == _SUB_AGENT_STARTED_KIND:
             agent_path = getattr(inner, "agent_path", None)
             self._live_subagents[thread_id] = agent_path if isinstance(agent_path, str) else ""
             self._subagent_paths[thread_id] = self._live_subagents[thread_id]
@@ -1842,7 +1823,7 @@ class CodexAgent(BaseAgent):
             self._track_shell(key, announced_at - _RELAYED_SHELL_START_MARGIN_SECONDS)
             added.append(process_id)
         if added:
-            self._logger.debug(
+            logger.debug(
                 "Codex session %s: background shell(s) %s of subagent %s started (%d live)",
                 self.session_id, ", ".join(added), thread_id, len(self._live_shells),
             )
@@ -1881,7 +1862,7 @@ class CodexAgent(BaseAgent):
             if self._forget_shell(key):
                 changed = True
         if changed:
-            self._logger.debug(
+            logger.debug(
                 "Codex session %s: background shell(s) %s of thread %s exited (%d live)",
                 self.session_id, ", ".join(process_ids), thread_id, len(self._live_shells),
             )
@@ -1922,7 +1903,7 @@ class CodexAgent(BaseAgent):
         for key in dropped:
             self._forget_shell(key)
         if dropped:
-            self._logger.info(
+            logger.info(
                 "Codex session %s: dropped %d tracked shell(s), no command process runs any more (%s)",
                 self.session_id, len(dropped), ", ".join(f"{t}:{p}" for t, p in dropped),
             )
@@ -1977,7 +1958,7 @@ class CodexAgent(BaseAgent):
         )
 
     def shell_notice_state(self) -> ShellNoticeState | None:
-        if self.state == AgentState.DEAD or getattr(self, "ephemeral", False):
+        if self.state == AgentState.DEAD:
             return None
         return self._shell_notice_snapshot()
 
@@ -2166,7 +2147,7 @@ class CodexAgent(BaseAgent):
             return
         self._sampling_retry = retry
         delay = "" if retry.retry_at is None else f" in {retry.retry_at - retry.announced_at:.0f}s"
-        self._logger.warning(
+        logger.warning(
             "Codex session %s: model request failed (HTTP status %s), retry %s/%s%s",
             self.session_id, retry.status if retry.status is not None else "unknown",
             retry.attempt if retry.attempt is not None else "?",
@@ -2203,9 +2184,6 @@ class CodexAgent(BaseAgent):
         self._sampling_retry = None
         self._retry_read_requested = False
         self._reset_retry_reads(time.time())
-        # An ephemeral run has no live status line.
-        if getattr(self, "ephemeral", False):
-            return
         task = self._sampling_retry_task
         if task is None or task.done():
             self._retry_wake = asyncio.Event()
@@ -2300,60 +2278,26 @@ class CodexAgent(BaseAgent):
         except asyncio.CancelledError:
             raise
         except Exception:
-            self._logger.warning("Codex session %s: retry watcher failed", self.session_id, exc_info=True)
-
-    async def _ephemeral_finished_subagents(self, child_ids: list[str] | None = None) -> list[str]:
-        """Read child runtime state; ephemeral children have no watcher rows.
-
-        Returns, among ``child_ids`` (default: every tracked child), the
-        children whose thread is no longer active.
-        """
-        stopped = []
-        for child_id in tuple(self._live_subagents if child_ids is None else child_ids):
-            response = await self._codex._client.thread_read(child_id)
-            status = _enum_value(response.thread.status.root.type)
-            if status in {"idle", "systemError", "notLoaded"}:
-                stopped.append(child_id)
-        return stopped
-
-    async def _watch_ephemeral_subagents(self) -> None:
-        """Release a held ephemeral run after its in-memory children settle."""
-        try:
-            while self._live_subagents and self.state != AgentState.DEAD:
-                await asyncio.sleep(0.25)
-                stopped = await self._ephemeral_finished_subagents()
-                await self.notify_subagents_stopped(stopped)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            await self._handle_error("Could not observe ephemeral subagents", exc=exc,
-                                     error_ui_message=ui_message("backend.codex.ephemeralSubagentsUnavailable"))
+            logger.warning("Codex session %s: retry watcher failed", self.session_id, exc_info=True)
 
     async def _prune_finished_subagents(self) -> None:
         """Forget the children that no longer run.
 
         Called on each ``wait`` call and before each hold decision.
-        Watcher-backed: drops the children the run model knows and reads
-        as not running (:func:`_stopped_subagent_ids`), so a resumed child
-        stays while its run is open and a child with no link yet stays too.
-        Ephemeral: drops the children its ``thread_read`` reports idle, no
-        DB read. Under ``_subagent_set_lock``, like both relays. Failures
+        Drops the children the run model knows and reads as not running
+        (:func:`_stopped_subagent_ids`), so a resumed child stays while its
+        run is open and a child with no link yet stays too. Under
+        ``_subagent_set_lock``, like both relays. Failures
         are swallowed: an over-count in a status label is not worth
         breaking a turn over.
         """
         async with self._subagent_set_lock:
             if not self._live_subagents:
                 return
-            if getattr(self, "ephemeral", False):
-                stopped = await self._ephemeral_finished_subagents()
-                for child_id in stopped:
-                    if self._live_subagents.pop(child_id, None) is not None:
-                        self._note_subagent_run_end(child_id)
-                return
             try:
                 stopped = await sync_to_async(_stopped_subagent_ids)(self.session_id, list(self._live_subagents))
             except Exception:
-                self._logger.warning(
+                logger.warning(
                     "Codex: failed to prune finished subagents for session %s",
                     self.session_id, exc_info=True,
                 )
@@ -2387,13 +2331,7 @@ class CodexAgent(BaseAgent):
             self._subagent_hold_active = False
             return False
         self._subagent_hold_active = True
-        if getattr(self, "ephemeral", False):
-            task = self._ephemeral_subagent_task
-            if task is None or task.done():
-                self._ephemeral_subagent_task = self._spawn(
-                    self._watch_ephemeral_subagents(), name=f"ephemeral-children-{self.session_id}",
-                )
-        self._logger.info(
+        logger.info(
             "Codex session %s: idle boundary with %d subagent(s) still running "
             "— holding ASSISTANT_TURN (%s)",
             self.session_id,
@@ -2427,16 +2365,12 @@ class CodexAgent(BaseAgent):
         ends, but not for every one (a ``FINAL_ANSWER`` only, a child's own
         turn end, an owner abort), so the watcher forwards the batch's stop
         step here. Under ``_subagent_set_lock``, like the resume relay and
-        the prune. Watcher-backed: the payload is re-checked against the run
-        model read inside the lock, and only the tracked children that are
-        known and not running leave (an older stop relay that runs after a
-        newer resume keeps the resumed child). When that read fails, one
-        delayed retry of the same relay is scheduled (the child is never
-        dropped on an error: it may still run). Ephemeral (no watcher rows):
-        the ids come from ``thread_read`` (:meth:`_watch_ephemeral_subagents`)
-        and leave as given, no DB read — except an id whose thread reads
-        active again under the lock (an ``interacted`` item re-added it
-        between the poll and this relay). Then:
+        the prune. The payload is re-checked against the run model read
+        inside the lock, and only the tracked children that are known and
+        not running leave (an older stop relay that runs after a newer
+        resume keeps the resumed child). When that read fails, one delayed
+        retry of the same relay is scheduled (the child is never dropped on
+        an error: it may still run). Then:
 
         - a real turn is running → it owns the state; just refresh the
           in-turn ``wait_agent`` label's count if one is shown;
@@ -2456,26 +2390,21 @@ class CodexAgent(BaseAgent):
             tracked = [agent_id for agent_id in dict.fromkeys(agent_ids) if agent_id in self._live_subagents]
             if not tracked:
                 return
-            if getattr(self, "ephemeral", False):
-                # Re-check under the lock: an ``interacted`` item may have
-                # re-added a child the poll saw idle, and it now runs again.
-                stopped = await self._ephemeral_finished_subagents(tracked)
-            else:
-                try:
-                    stopped = await sync_to_async(_stopped_subagent_ids)(self.session_id, tracked)
-                except Exception:
-                    self._logger.warning(
-                        "Codex: failed to check stopped subagents for session %s%s",
-                        self.session_id, " — retrying once" if retry_on_error else "", exc_info=True,
+            try:
+                stopped = await sync_to_async(_stopped_subagent_ids)(self.session_id, tracked)
+            except Exception:
+                logger.warning(
+                    "Codex: failed to check stopped subagents for session %s%s",
+                    self.session_id, " — retrying once" if retry_on_error else "", exc_info=True,
+                )
+                if retry_on_error:
+                    task = self._spawn(
+                        self._retry_subagents_stopped(tracked),
+                        name=f"subagents-stopped-retry-{self.session_id}",
                     )
-                    if retry_on_error:
-                        task = self._spawn(
-                            self._retry_subagents_stopped(tracked),
-                            name=f"subagents-stopped-retry-{self.session_id}",
-                        )
-                        self._subagent_stop_retry_tasks.add(task)
-                        task.add_done_callback(self._subagent_stop_retry_tasks.discard)
-                    return
+                    self._subagent_stop_retry_tasks.add(task)
+                    task.add_done_callback(self._subagent_stop_retry_tasks.discard)
+                return
             changed = False
             for agent_id in stopped:
                 if self._live_subagents.pop(agent_id, None) is not None:
@@ -2510,7 +2439,7 @@ class CodexAgent(BaseAgent):
                     await self._broadcast_process_label(label, self.current_status_label_ui_message())
                 return
 
-            self._logger.info(
+            logger.info(
                 "Codex session %s: last held subagent finished — back to USER_TURN",
                 self.session_id,
             )
@@ -2532,11 +2461,8 @@ class CodexAgent(BaseAgent):
         the status label too when one is shown (the in-turn ``wait_agent``
         label, or the hold label). The hold itself is never armed here: a
         child resumed after the turn ended counts in the background work
-        only. Ephemeral: no-op (no watcher relay fires for it; its
-        ``interacted`` items re-add the child).
+        only.
         """
-        if getattr(self, "ephemeral", False):
-            return
         async with self._subagent_set_lock:
             if self.state == AgentState.DEAD:
                 return
@@ -2549,7 +2475,7 @@ class CodexAgent(BaseAgent):
             try:
                 running = await sync_to_async(_running_first_level_subagent_ids)(self.session_id, list(paths))
             except Exception:
-                self._logger.warning(
+                logger.warning(
                     "Codex: failed to check resumed subagents for session %s",
                     self.session_id, exc_info=True,
                 )
@@ -2589,7 +2515,7 @@ class CodexAgent(BaseAgent):
         ``recomputeVisualItems``), since the stabilizer ignores ``_parsedContent``.
         """
         self._note_main_turn_opening()
-        self._logger.info(
+        logger.info(
             "Codex /compact: starting manual compaction for session %s", self.session_id,
         )
         self._manual_compaction = True
@@ -2611,7 +2537,7 @@ class CodexAgent(BaseAgent):
         try:
             await self._thread.inject_user_message("/compact")
         except Exception:
-            self._logger.warning(
+            logger.warning(
                 "Codex /compact: failed to inject the transcript line for session %s",
                 self.session_id, exc_info=True,
             )
@@ -2625,7 +2551,7 @@ class CodexAgent(BaseAgent):
             # frame (its except clause only catches RuntimeError). Never
             # swallowed. The timeout task isn't armed yet, so there's nothing
             # to cancel.
-            self._logger.warning(
+            logger.warning(
                 "Codex compact failed to start for session %s: %s",
                 self.session_id, e,
             )
@@ -2654,7 +2580,7 @@ class CodexAgent(BaseAgent):
         self._manual_compaction = False
         self._cancel_compaction_timeout()
         await self._close_sampling_turn()
-        self._logger.info(
+        logger.info(
             "Codex /compact: compaction finished for session %s — back to USER_TURN",
             self.session_id,
         )
@@ -2675,7 +2601,7 @@ class CodexAgent(BaseAgent):
         except asyncio.CancelledError:
             return
         if self._manual_compaction:
-            self._logger.warning(
+            logger.warning(
                 "Codex /compact: no 'compacted' line after %ds for session %s — "
                 "forcing USER_TURN",
                 COMPACTION_SAFETY_TIMEOUT_S, self.session_id,
@@ -2822,7 +2748,7 @@ class CodexAgent(BaseAgent):
                 try:
                     await self._thread.inject_user_message("/goal clear")
                 except Exception as e:
-                    self._logger.warning(
+                    logger.warning(
                         "Codex /goal clear: failed to inject transcript line "
                         "for session %s: %s",
                         self.session_id, e,
@@ -2834,7 +2760,7 @@ class CodexAgent(BaseAgent):
                 self._goal_continuation_active = True
                 settle_state = AgentState.ASSISTANT_TURN
         except Exception as e:
-            self._logger.warning(
+            logger.warning(
                 "Codex /goal failed for session %s: %s", self.session_id, e,
             )
             self._goal_continuation_active = self._goal_monitor is not None
@@ -3010,7 +2936,7 @@ class CodexAgent(BaseAgent):
         if self._current_turn is not None or self._goal_monitor is not None:
             # The wire stream owns completion while a monitor is attached.
             return
-        self._logger.info(
+        logger.info(
             "Codex /goal: continuation ended for session %s — back to USER_TURN",
             self.session_id,
         )
@@ -3091,7 +3017,7 @@ class CodexAgent(BaseAgent):
                 collaboration_mode=self._build_collaboration_mode(ModeKind.plan),
             )
         except Exception as e:
-            self._logger.warning(
+            logger.warning(
                 "Codex /plan failed for session %s: %s", self.session_id, e,
             )
             await self._settle_after_command(AgentState.USER_TURN, "plan_command_done")
@@ -3099,7 +3025,7 @@ class CodexAgent(BaseAgent):
                 raise
             raise CodexUiRuntimeError(f"/plan failed: {e}", "backend.codex.planFailed", {"diagnostic": str(e)}, cause=e) from e
 
-        self._logger.info(
+        logger.info(
             "Codex /plan: session %s switched to Plan collaboration mode",
             self.session_id,
         )
@@ -3125,7 +3051,7 @@ class CodexAgent(BaseAgent):
         try:
             await self._thread.inject_user_message("/plan")
         except Exception:
-            self._logger.warning(
+            logger.warning(
                 "Codex /plan: failed to inject the transcript line for session %s",
                 self.session_id, exc_info=True,
             )
@@ -3167,7 +3093,7 @@ class CodexAgent(BaseAgent):
             tool_input={},
             created_at=time.time(),
         )
-        self._logger.info(
+        logger.info(
             "Codex plan prompt: asking whether to implement the plan for session %s",
             self.session_id,
         )
@@ -3189,7 +3115,7 @@ class CodexAgent(BaseAgent):
                 # Do NOT run the implement turn while still in Plan mode —
                 # mutating actions are blocked there, the turn would just
                 # produce another plan. Settle idle; the user can retry.
-                self._logger.warning(
+                logger.warning(
                     "Codex plan prompt: failed to switch session %s back to "
                     "Default mode — not starting the implement turn",
                     self.session_id, exc_info=True,
@@ -3199,7 +3125,7 @@ class CodexAgent(BaseAgent):
                 if not await self._try_arm_subagent_hold() and not self._has_actual_turn_work():
                     await self._completion_finish_immediately("normal")
                 return
-            self._logger.info(
+            logger.info(
                 "Codex plan prompt: session %s back to Default mode — "
                 "starting the implement turn",
                 self.session_id,
@@ -3259,8 +3185,6 @@ class CodexAgent(BaseAgent):
             ui_message_text("User interrupted the turn", "backend.codex.turnInterrupted"))
         try:
             await turn_handle.interrupt()
-            if getattr(self, "ephemeral", False):
-                self.ephemeral_soft_interrupted = True
         except Exception as e:
             # Interrupt failed → the turn keeps running and those tools may
             # still complete normally; undo the marks so a later genuine
@@ -3269,11 +3193,11 @@ class CodexAgent(BaseAgent):
             self._unsent_interrupt_requested_at = self._interrupt_requested_at
             for item_id in marked:
                 self._user_terminated_tool_ids.pop(item_id, None)
-            self._logger.warning(
+            logger.warning(
                 "Codex soft interrupt failed for session %s: %s", self.session_id, e,
             )
             return False
-        self._logger.info(
+        logger.info(
             "Soft-interrupting Codex session %s (marked %d in-flight tool(s))",
             self.session_id, len(marked),
         )
@@ -3317,7 +3241,7 @@ class CodexAgent(BaseAgent):
             if payload.get("type") in self._CANCELLABLE_ITEM_TYPES:
                 self._user_terminated_tool_ids[item_id] = reason
                 marked.append(item_id)
-                self._logger.debug(
+                logger.debug(
                     "Codex interrupt: marking in-flight tool session=%s "
                     "itemId=%r type=%r",
                     self.session_id, item_id, payload.get("type"),
@@ -3335,10 +3259,6 @@ class CodexAgent(BaseAgent):
         if self.state == AgentState.DEAD:
             return
 
-        observer = getattr(self, "_ephemeral_subagent_task", None)
-        if observer is not None and observer is not asyncio.current_task() and not observer.done():
-            observer.cancel()
-            await asyncio.gather(observer, return_exceptions=True)
         self._stop_sampling_retry_watch()
         self.kill_reason = reason
         # Capture the CLI subprocess pid up front: ``codex.close()`` clears the
@@ -3377,7 +3297,7 @@ class CodexAgent(BaseAgent):
             try:
                 await turn_handle.interrupt()
             except Exception as e:
-                self._logger.debug(
+                logger.debug(
                     "turn_handle.interrupt() failed for session %s: %s — "
                     "falling back to transport close",
                     self.session_id, e,
@@ -3404,7 +3324,7 @@ class CodexAgent(BaseAgent):
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if self._turn_task not in done:
-                    self._logger.debug(
+                    logger.debug(
                         "Turn didn't unwind (timeout/forced) for session %s — "
                         "closing transport",
                         self.session_id,
@@ -3428,12 +3348,12 @@ class CodexAgent(BaseAgent):
             await asyncio.wait_for(self._codex.close(), timeout=5.0)
             close_ok = True
         except TimeoutError:
-            self._logger.warning(
+            logger.warning(
                 "codex.close() timed out for session %s — forcing process kill",
                 self.session_id,
             )
         except Exception as e:
-            self._logger.warning(
+            logger.warning(
                 "codex.close() failed for session %s: %s", self.session_id, e,
             )
 
@@ -3447,7 +3367,7 @@ class CodexAgent(BaseAgent):
             except asyncio.CancelledError:
                 pass
             except Exception:
-                self._logger.debug(
+                logger.debug(
                     "Turn task raised on cancellation for session %s",
                     self.session_id, exc_info=True,
                 )
@@ -3479,8 +3399,8 @@ class CodexAgent(BaseAgent):
             await self._transition_to_dead()
 
     def _sdk_debug_log_path(self) -> Path | None:
-        """The debug log of ``sdk_logger`` (never written for an ephemeral agent)."""
-        return None if getattr(self, "ephemeral", False) else sdk_logger.debug_log_path(self.session_id)
+        """The debug log of ``sdk_logger``."""
+        return sdk_logger.debug_log_path(self.session_id)
 
     async def _transition_to_dead(self) -> None:
         self._actual_root_active = False
@@ -3505,7 +3425,7 @@ class CodexAgent(BaseAgent):
         stop_requested = getattr(self, "_stop_requested", False)
         if dead or stop_requested or getattr(self, "kill_reason", None) != previous_kill_reason:
             # No error log: this is no crash.
-            self._logger.debug(
+            logger.debug(
                 "Error for session %s owned by another stop path (kill_reason=%s): %s",
                 self.session_id, getattr(self, "kill_reason", None), error_message,
             )
@@ -3519,14 +3439,11 @@ class CodexAgent(BaseAgent):
                     await self._transition_to_dead()
             return
 
-        if getattr(self, "ephemeral", False):
-            self._logger.error("Ephemeral agent for session %s failed", self.session_id)
-        else:
-            self._logger.error(
-                "Codex agent for session %s died: %s",
-                self.session_id, error_message,
-                exc_info=exc,
-            )
+        logger.error(
+            "Codex agent for session %s died: %s",
+            self.session_id, error_message,
+            exc_info=exc,
+        )
         self._completion_note_stop_error(self._crash_stop_error(exit_status), replace=False)
         self.error = error_message
         self.error_ui_message = error_ui_message or getattr(exc, "ui_message", None)
@@ -3543,7 +3460,7 @@ class CodexAgent(BaseAgent):
             await self._codex.close()
         except Exception:
             # Already broken — don't pile more errors on top.
-            self._logger.debug(
+            logger.debug(
                 "codex.close() during error handling failed for session %s",
                 self.session_id, exc_info=True,
             )
@@ -3591,7 +3508,7 @@ class CodexAgent(BaseAgent):
             return
         if self._crash_stop_error(status) is None:
             return
-        self._logger.error(
+        logger.error(
             "Codex app-server for session %s stopped unexpectedly (exit status %s): %s",
             self.session_id, status, exc,
         )
@@ -3690,33 +3607,6 @@ class CodexAgent(BaseAgent):
                     return True
         return bool(_AUTH_STATUS_IN_MESSAGE.search(payload.error.message))
 
-    async def _record_ephemeral_cost(self, payload: ThreadTokenUsageUpdatedNotification) -> None:
-        """Price each new parent-thread usage report using the normal Codex calculator."""
-        total = payload.token_usage.total.total_tokens
-        if total == self._ephemeral_usage_total:
-            return
-        self._ephemeral_usage_total = total
-        if self._ephemeral_cost_unavailable:
-            return
-        from ..pricing import to_token_usage
-
-        helpers = get_provider_helpers(Provider.CODEX)
-        model = helpers.resolve_sdk_model(self.agent_settings.selected_model) or self._thread.initial_model
-        if not model:
-            self._ephemeral_cost_unavailable = True
-            self.ephemeral_usage.pop("cost_usd", None)
-            return
-        usage = to_token_usage(payload.token_usage.last.model_dump())
-        cost = await sync_to_async(helpers.calculate_line_cost)(
-            usage, f"{helpers.OPENROUTER_MODEL_PREFIX}{model}", datetime.now(UTC).date(),
-        )
-        if cost is None:
-            self._ephemeral_cost_unavailable = True
-            self.ephemeral_usage.pop("cost_usd", None)
-            return
-        self._ephemeral_cost += cost
-        self.ephemeral_usage["cost_usd"] = float(self._ephemeral_cost)
-
     def _serialize_active_tools(self) -> list[dict]:
         """Return ``_active_tools`` as a list of dicts ready for transport."""
         return [
@@ -3784,8 +3674,7 @@ class CodexAgent(BaseAgent):
         """
         # Mirror the raw SDK notification into the per-session debug log
         # before any local processing. No-op when TWICC_DEBUG is unset.
-        if not getattr(self, "ephemeral", False):
-            log_stream_event(self.session_id, event)
+        log_stream_event(self.session_id, event)
 
         # Refresh last_activity on every stream event so the
         # ASSISTANT_TURN inactivity timeout only fires on a truly silent
@@ -3797,15 +3686,14 @@ class CodexAgent(BaseAgent):
         payload = event.payload
 
         # Plans are wire-only snapshots. Route by the originating thread before
-        # the parent streaming filter; never persist ephemeral helper plans.
+        # the parent streaming filter.
         if method == "turn/plan/updated":
-            if not getattr(self, "ephemeral", False):
-                from ..plan_snapshots import persist_plan_notification
+            from ..plan_snapshots import persist_plan_notification
 
-                try:
-                    await persist_plan_notification(payload)
-                except Exception:
-                    logger.exception("Codex plan persistence failed for %s", payload.thread_id)
+            try:
+                await persist_plan_notification(payload)
+            except Exception:
+                logger.exception("Codex plan persistence failed for %s", payload.thread_id)
             return
 
         # Subagent traffic filter: Codex routes every notification from
@@ -3890,11 +3778,6 @@ class CodexAgent(BaseAgent):
             # ``item/completed`` never arrived (interrupt, failure).
             await self._clear_active_tools()
 
-        if method == "thread/tokenUsage/updated":
-            if self.ephemeral and isinstance(payload, ThreadTokenUsageUpdatedNotification):
-                await self._record_ephemeral_cost(payload)
-            return
-
         if (
             method == "item/autoApprovalReview/completed"
             and isinstance(payload, ItemGuardianApprovalReviewCompletedNotification)
@@ -3928,12 +3811,12 @@ class CodexAgent(BaseAgent):
 
             is_auth_error = self._is_unauthorized_error(payload)
             if is_auth_error:
-                self._logger.error(
+                logger.error(
                     "Codex auth error for session %s: %s",
                     self.session_id, payload.error.message,
                 )
             else:
-                self._logger.error(
+                logger.error(
                     "Codex terminal error for session %s: %s (codex_error_info=%r)",
                     self.session_id,
                     payload.error.message,
@@ -3977,7 +3860,7 @@ class CodexAgent(BaseAgent):
             try:
                 await self._codex.close()
             except Exception:
-                self._logger.debug(
+                logger.debug(
                     "codex.close() after error notification failed for session %s",
                     self.session_id, exc_info=True,
                 )
@@ -3995,12 +3878,7 @@ class CodexAgent(BaseAgent):
                     self._items_by_id[item_id] = inner.model_dump(
                         mode="json", by_alias=True,
                     )
-                    # An ephemeral run has no live status line (the frontend ignores
-                    # its ``process_tools``), so skip the bookkeeping and broadcast.
-                    if (
-                        not getattr(self, "ephemeral", False)
-                        and (active := active_tool_from_item(inner)) is not None
-                    ):
+                    if (active := active_tool_from_item(inner)) is not None:
                         self._active_tools[item_id] = {"name": active[0], "input": active[1]}
                         self._last_started_tool_id = item_id
                         await self._broadcast_process_tools()
@@ -4010,7 +3888,7 @@ class CodexAgent(BaseAgent):
                 # for full-file diffs on the frontend. See
                 # :func:`_capture_original_files_for_apply_patch` for the
                 # timing rationale.
-                if getattr(inner, "type", None) == "fileChange" and not getattr(self, "ephemeral", False):
+                if getattr(inner, "type", None) == "fileChange":
                     _capture_original_files_for_apply_patch(inner, self.session_id)
                 # Multi-agent v2 bookkeeping: ``subAgentActivity`` tracks
                 # which children are alive, a starting ``wait``
@@ -4137,17 +4015,6 @@ class CodexAgent(BaseAgent):
                 return
 
             if item_type == "agentMessage":
-                if getattr(self, "ephemeral", False):
-                    if _enum_value(getattr(inner, "delivery", None)) == "async":
-                        return
-                    phase = getattr(inner, "phase", None)
-                    phase = getattr(phase, "value", phase)
-                    if phase == "final_answer":
-                        self._ephemeral_has_final_answer = True
-                        self.ephemeral_final_text = inner.text
-                    elif phase is None and not self._ephemeral_has_final_answer:
-                        self.ephemeral_final_text = inner.text
-                    return
                 item_id = inner.id
                 await self._broadcast_stream_event({
                     "type": "stream_block_stop",
@@ -4228,14 +4095,14 @@ class CodexAgent(BaseAgent):
         )
         response = await self._await_pending_request(request)
         if response.get("decision") != "accept":
-            self._logger.info(
+            logger.info(
                 "User kept Codex Auto-review denial %s for session %s",
                 payload.review_id, self.session_id,
             )
             return
 
         await self._thread.approve_guardian_denied_action(event)
-        self._logger.info(
+        logger.info(
             "User manually approved Codex Auto-review denial %s for session %s",
             payload.review_id, self.session_id,
         )
@@ -4258,7 +4125,7 @@ class CodexAgent(BaseAgent):
                 # even though our stream loop has not consumed that notification
                 # yet. Continue below rather than treating this expected race as
                 # a provider failure.
-                self._logger.info(
+                logger.info(
                     "Could not steer completed Codex turn after Auto-review "
                     "approval for session %s (%s); scheduling a continuation",
                     self.session_id, exc,
@@ -4282,11 +4149,9 @@ class CodexAgent(BaseAgent):
         bridge crash, etc. Those failure-mode responses are exactly what
         debug logs need to surface.
         """
-        if not getattr(self, "ephemeral", False):
-            log_approval_request(self.session_id, method, params)
+        log_approval_request(self.session_id, method, params)
         response = self._sync_approval_handler_impl(method, params)
-        if not getattr(self, "ephemeral", False):
-            log_approval_response(self.session_id, method, response)
+        log_approval_response(self.session_id, method, response)
         return response
 
     def _sync_approval_handler_impl(self, method: str, params: dict | None) -> dict:
@@ -4308,7 +4173,7 @@ class CodexAgent(BaseAgent):
             # which is safer than crashing the read loop. PR2a does not
             # naturally exercise this path — the warning is here to flag
             # an unsupported server request the day it shows up.
-            self._logger.warning(
+            logger.warning(
                 "Unhandled Codex server request method=%r (delegating to SDK default)",
                 method,
             )
@@ -4318,7 +4183,7 @@ class CodexAgent(BaseAgent):
             # Approval before ``start()`` ran, or after the loop was torn
             # down. Either way we can't bridge to async; return a safe
             # wire default so the SDK doesn't hang.
-            self._logger.error(
+            logger.error(
                 "Codex approval received before loop init or after close: method=%r",
                 method,
             )
@@ -4347,7 +4212,7 @@ class CodexAgent(BaseAgent):
             # a safe default. Re-raising would leak the exception into the
             # SDK's worker thread which would then crash the entire read
             # loop.
-            self._logger.error(
+            logger.error(
                 "Codex approval bridge failed for method=%r: %s",
                 method, exc, exc_info=True,
             )
@@ -4393,7 +4258,7 @@ class CodexAgent(BaseAgent):
     ) -> dict:
         """Body of :meth:`_async_approval_handler`, inside the provider log context."""
         item_id_for_log = params.get("itemId") if params else None
-        self._logger.debug(
+        logger.debug(
             "Codex approval request: session=%s method=%s itemId=%s",
             self.session_id, method, item_id_for_log,
         )
@@ -4410,13 +4275,13 @@ class CodexAgent(BaseAgent):
             is_mcp_tool_call_approval(method, enriched_params)
             and await self._effective_permission_mode() == "yolo"
         ):
-            self._logger.info(
+            logger.info(
                 "Auto-approving Codex MCP tool-call for session %s (yolo — no "
                 "prompt for tool execution)", self.session_id,
             )
             return approve_mcp_tool_call_response()
         if await self._should_auto_approve_work_dir(method, enriched_params):
-            self._logger.info(
+            logger.info(
                 "Auto-approving Codex %s for session %s — targets only system "
                 "work dirs", method, self.session_id,
             )
@@ -4439,7 +4304,7 @@ class CodexAgent(BaseAgent):
             # turn. Release it without registering it, so the reader thread
             # can read the interrupt and the turn end.
             self._label_interrupted(params)
-            self._logger.info(
+            logger.info(
                 "[session %s] Declining %s request %s at once: queued before a soft interrupt",
                 self.session_id, request.tool_name, request.request_id,
             )
@@ -4474,7 +4339,7 @@ class CodexAgent(BaseAgent):
         thread_id = params.get("threadId")
         if self._is_main_thread_request_before_soft_interrupt(params, request):
             self._label_interrupted(params)
-            self._logger.info(
+            logger.info(
                 "[session %s] Auto-denied %s after a soft interrupt: no reason sent",
                 self.session_id, request.request_id,
             )
@@ -4553,22 +4418,22 @@ class CodexAgent(BaseAgent):
             await self._thread.inject_message(AUTO_DENY_MESSAGE, role="developer", thread_id=thread_id)
         except Exception as exc:
             if isinstance(exc, JsonRpcError) and _V2_SUBAGENT_DIRECT_INPUT_ERROR in (exc.message or ""):
-                self._logger.debug(
+                logger.debug(
                     "[session %s] Auto-deny reason not sent to v2 sub-agent thread %s: %s",
                     self.session_id, thread_id, exc.message,
                 )
                 return
             if self.state == AgentState.DEAD:
-                self._logger.debug(
+                logger.debug(
                     "[session %s] Auto-deny reason not sent to thread %s: agent stopped (%s)",
                     self.session_id, thread_id, exc,
                 )
                 return
-            self._logger.warning(
+            logger.warning(
                 "[session %s] Auto-deny reason not sent to thread %s: %s", self.session_id, thread_id, exc,
             )
         else:
-            self._logger.info("[session %s] Auto-deny reason sent to thread %s", self.session_id, thread_id)
+            logger.info("[session %s] Auto-deny reason sent to thread %s", self.session_id, thread_id)
 
     def _enrich_params_with_item_payload(
         self, method: str, params: dict | None,
@@ -4717,13 +4582,13 @@ class CodexAgent(BaseAgent):
             if not granted:
                 # Empty granted profile = user refused permissions.
                 self._user_terminated_tool_ids[item_id] = ui_message_text("User refused permissions", "backend.codex.permissionsRefused")
-                self._logger.debug(
+                logger.debug(
                     "Codex decision recorded: session=%s itemId=%s "
                     "outcome=permissions_denied reason=%r",
                     self.session_id, item_id, "User refused permissions",
                 )
             else:
-                self._logger.debug(
+                logger.debug(
                     "Codex decision recorded: session=%s itemId=%s "
                     "outcome=permissions_granted (no marking)",
                     self.session_id, item_id,
@@ -4734,7 +4599,7 @@ class CodexAgent(BaseAgent):
         decision = response.get("decision")
         if decision == "decline":
             self._user_terminated_tool_ids[item_id] = ui_message_text("User denied this action", "backend.codex.actionDenied")
-            self._logger.debug(
+            logger.debug(
                 "Codex decision recorded: session=%s itemId=%s "
                 "outcome=decline reason=%r",
                 self.session_id, item_id, "User denied this action",
@@ -4753,11 +4618,11 @@ class CodexAgent(BaseAgent):
                 if payload.get("type") in self._CANCELLABLE_ITEM_TYPES:
                     self._user_terminated_tool_ids[other_id] = ui_message_text("User cancelled this turn", "backend.codex.turnCancelled")
                     siblings_marked.append(other_id)
-                    self._logger.debug(
+                    logger.debug(
                         "Codex cancel: marking sibling session=%s itemId=%r type=%r",
                         self.session_id, other_id, payload.get("type"),
                     )
-            self._logger.debug(
+            logger.debug(
                 "Codex decision recorded: session=%s itemId=%s "
                 "outcome=cancel reason=%r siblings_marked=%s",
                 self.session_id, item_id,
@@ -4767,7 +4632,7 @@ class CodexAgent(BaseAgent):
         # Anything else (notably "approve" on command/file) is a pass-through
         # with no map entry — trace it so the smoke-test grep shows the
         # full approve/deny picture for each itemId.
-        self._logger.debug(
+        logger.debug(
             "Codex decision recorded: session=%s itemId=%s "
             "outcome=%s (no marking)",
             self.session_id, item_id, decision,

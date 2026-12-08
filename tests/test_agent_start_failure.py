@@ -97,15 +97,6 @@ def test_an_existing_send_error_is_returned_unchanged(tmp_path):
     assert classify_start_failure(error, directory=str(tmp_path), provider=Provider.CODEX) is error
 
 
-@pytest.mark.parametrize("error", [RuntimeError("secret prompt"), CLINotFoundError("secret")])
-def test_ephemeral_failures_stay_generic(tmp_path, error):
-    failure = classify_start_failure(error, directory=str(tmp_path), provider=Provider.CODEX, ephemeral=True)
-    assert failure.code == "agent_start_failed"
-    assert failure.diagnostic is None
-    assert "secret" not in str(failure)
-    assert failure.ui_message == ui_message("backend.agent.ephemeralStartFailed")
-
-
 class Manager(BaseAgentManager):
     provider = Provider.CODEX
 
@@ -157,7 +148,7 @@ def test_an_existing_send_error_from_create_keeps_its_code(tmp_path):
 
 def test_a_recorded_failure_is_raised_after_the_agent_started(tmp_path):
     failure = AgentStartError("x", reason="start_failed", diagnostic="x")
-    agent = SimpleNamespace(session_id="s", start_failure=failure, ephemeral=False, interrupt_or_kill=AsyncMock())
+    agent = SimpleNamespace(session_id="s", start_failure=failure, interrupt_or_kill=AsyncMock())
     manager = Manager(AsyncMock(return_value=agent))
     manager._register_and_start = AsyncMock()
     with pytest.raises(AgentStartError) as caught:
@@ -168,7 +159,7 @@ def test_a_recorded_failure_is_raised_after_the_agent_started(tmp_path):
 
 def started_agent(**kwargs):
     return SimpleNamespace(
-        session_id="s", start_failure=None, handoff_attempted=False, ephemeral=False,
+        session_id="s", start_failure=None, handoff_attempted=False,
         note_interrupt_requested=AsyncMock(), interrupt_or_kill=AsyncMock(),
         _completion_input_settled=MagicMock(), **kwargs,
     )
@@ -244,18 +235,6 @@ def test_the_completion_wait_raises_the_recorded_start_failure():
     asyncio.run(run())
 
 
-def test_an_ephemeral_directory_failure_stays_generic(tmp_path):
-    with pytest.raises(AgentStartError) as caught:
-        start(Manager(AsyncMock()), str(tmp_path / "gone"), ephemeral=True)
-    assert caught.value.ui_message == ui_message("backend.agent.ephemeralStartFailed")
-
-
-def test_an_ephemeral_create_failure_logs_only_the_exception_type(tmp_path):
-    with patch("twicc.agent.start_failure.logger") as logger, pytest.raises(AgentStartError):
-        start(Manager(AsyncMock(side_effect=RuntimeError("secret prompt"))), str(tmp_path), ephemeral=True)
-    logger.error.assert_called_once_with("Ephemeral agent failed to start (%s)", "RuntimeError")
-
-
 def make_started_claude_agent(monkeypatch, directory, connect=None, query=None, report=True):
     from twicc.core.services import trust
     from twicc.providers.claude_code import sessions_watcher
@@ -273,7 +252,7 @@ def make_started_claude_agent(monkeypatch, directory, connect=None, query=None, 
     monkeypatch.setattr(trust, "project_is_untrusted", lambda project, directory=None: False)
     agent = agent_module.ClaudeCodeAgent(
         "id", "project", directory, AgentSettings(permission_mode="default"),
-        AsyncMock(), AsyncMock(), AsyncMock(), ephemeral=False,
+        AsyncMock(), AsyncMock(), AsyncMock(),
     )
     agent._seed_context_baseline = AsyncMock()
     agent._reconcile_context = AsyncMock()

@@ -288,7 +288,7 @@ def test_the_boot_reconciliation_uses_the_process_run_provider_even_without_a_se
 
 def test_the_process_hooks_pass_the_agent_provider(project, explicit_hints):
     agent = SimpleNamespace(
-        session_id="nosession", project_id=None, provider=Provider.CODEX, ephemeral=False, process_run=None,
+        session_id="nosession", project_id=None, provider=Provider.CODEX, process_run=None,
         pending_requests=(), kill_reason=None, error=None, is_hybrid=False,
     )
     record_process_started(agent, resume=False)
@@ -435,7 +435,7 @@ def test_the_guard_itself_detects_a_null_provider():
 
 def test_an_auto_denied_wait_ends_with_the_auto_denied_reason(project):
     agent = SimpleNamespace(
-        session_id="autodeny", project_id=None, provider=Provider.CLAUDE_CODE, ephemeral=False, process_run=None,
+        session_id="autodeny", project_id=None, provider=Provider.CLAUDE_CODE, process_run=None,
         pending_requests=(), kill_reason=None, error=None, is_hybrid=False, auto_denied_request_ids={"req-1"},
     )
     record_process_changes(
@@ -456,7 +456,7 @@ def test_an_auto_denied_wait_ends_with_the_auto_denied_reason(project):
 
 def test_an_auto_denied_wait_stores_the_real_delay_of_the_request(project):
     agent = SimpleNamespace(
-        session_id="autodeny-30", project_id=None, provider=Provider.CLAUDE_CODE, ephemeral=False, process_run=None,
+        session_id="autodeny-30", project_id=None, provider=Provider.CLAUDE_CODE, process_run=None,
         pending_requests=(), kill_reason=None, error=None, is_hybrid=False, auto_denied_request_ids={"req-1"},
         last_auto_deny_delay=30,
     )
@@ -470,7 +470,7 @@ def test_an_auto_denied_wait_stores_the_real_delay_of_the_request(project):
 
 def test_an_armed_wait_records_the_arming_on_both_rows(project):
     armed = SimpleNamespace(request_type="tool_approval", tool_name="Bash", auto_deny_at=123.0)
-    agent = SimpleNamespace(session_id="armed", project_id=None, provider=Provider.CLAUDE_CODE, ephemeral=False,
+    agent = SimpleNamespace(session_id="armed", project_id=None, provider=Provider.CLAUDE_CODE,
                             process_run=None, pending_requests=(armed,), kill_reason=None, error=None,
                             is_hybrid=False, auto_denied_request_ids=set())
     record_process_changes(agent, ProcessSnapshot("assistant_turn", False, None),
@@ -489,7 +489,7 @@ def test_an_armed_wait_records_the_arming_on_both_rows(project):
 
 def test_an_unarmed_wait_stores_no_arming_field(project):
     question = SimpleNamespace(request_type="ask_user_question", tool_name="AskUserQuestion", auto_deny_at=None)
-    agent = SimpleNamespace(session_id="plain", project_id=None, provider=Provider.CLAUDE_CODE, ephemeral=False,
+    agent = SimpleNamespace(session_id="plain", project_id=None, provider=Provider.CLAUDE_CODE,
                             process_run=None, pending_requests=(question,), kill_reason=None, error=None,
                             is_hybrid=False, auto_denied_request_ids=set())
     record_process_changes(agent, ProcessSnapshot("assistant_turn", False, None),

@@ -59,7 +59,6 @@ from twicc.core.enums import Provider
 from twicc.core.ui_messages import ui_message, ui_message_text
 from twicc.core.services.attachments.manifest import build_manifest
 from twicc.core.services.attachments.types import AttachmentContent
-from twicc.paths import EPHEMERAL_RUN_ENV, EPHEMERAL_RUN_VALUE
 from twicc.pending_session_attributes import read_system_prompt_addendum
 from twicc.providers.claude_code.bin import resolve_bundled_binary
 from twicc.providers.claude_code.constants import FORCED_CLI_SETTINGS
@@ -312,8 +311,6 @@ class ClaudeCodeAgent(BaseAgent):
         get_session_slug: Callable[[str], Coroutine[Any, Any, str | None]],
         on_cron_created: CronCreatedCallback,
         on_cron_deleted: CronDeletedCallback,
-        *,
-        ephemeral: bool = False,
     ) -> None:
         """Initialize a Claude Code agent wrapper.
 
@@ -333,7 +330,7 @@ class ClaudeCodeAgent(BaseAgent):
             on_cron_deleted: Async callback fired when a CronDelete PostToolUse event occurs.
                 Receives (session_id, cron_id).
         """
-        super().__init__(session_id, project_id, cwd, agent_settings=settings, ephemeral=ephemeral)
+        super().__init__(session_id, project_id, cwd, agent_settings=settings)
         self._move_boundary = MoveBoundary()
         # The only provider with ``command_lifecycle``: keep in-flight delivery uuids (turn triggers spec §6).
         self._turn_triggers = TurnTriggerTracker(track_lifecycle=True)
@@ -444,7 +441,7 @@ class ClaudeCodeAgent(BaseAgent):
         self._first_user_turn_reached = False           # True only if USER_TURN was reached (not DEAD)
         self._old_runs_purged = False                   # True after old ProcessRuns are purged at first USER_TURN
 
-        self._logger.debug(
+        logger.debug(
             "ClaudeCodeAgent created for session %s, project %s, cwd=%s, settings=%s",
             session_id,
             project_id,
@@ -457,9 +454,7 @@ class ClaudeCodeAgent(BaseAgent):
 
         This callback is passed to the SDK to capture stderr lines.
         """
-        if getattr(self, "ephemeral", False):
-            return
-        self._logger.warning(
+        logger.warning(
             "Claude Code stderr for session %s: %s",
             self.session_id,
             line.rstrip(),
@@ -557,8 +552,6 @@ class ClaudeCodeAgent(BaseAgent):
             input_data: The PostToolUseHookInput dict from the SDK, containing
                 tool_name, tool_input, and tool_response.
         """
-        if getattr(self, "ephemeral", False):
-            return
         tool_name = input_data.get("tool_name")
         tool_input = input_data.get("tool_input", {})
         tool_response = input_data.get("tool_response")
@@ -589,7 +582,7 @@ class ClaudeCodeAgent(BaseAgent):
                 it = cron_occurrences(cron_expr, created_at)
                 next_fire = next(it)
             except Exception:
-                self._logger.warning(
+                logger.warning(
                     "Failed to parse cron expression '%s' for session %s, skipping persistence",
                     cron_expr,
                     self.session_id,
@@ -598,7 +591,7 @@ class ClaudeCodeAgent(BaseAgent):
 
             # For one-shot crons, skip if next_fire is already in the past
             if not recurring and next_fire <= created_at:
-                self._logger.warning(
+                logger.warning(
                     "One-shot cron '%s' for session %s has next_fire in the past (%s), skipping persistence",
                     cron_expr,
                     self.session_id,
@@ -606,7 +599,7 @@ class ClaudeCodeAgent(BaseAgent):
                 )
                 return
 
-            self._logger.info(
+            logger.info(
                 "Cron job created for session %s: id=%s, cron=%s, recurring=%s, next_fire=%s, expires_at=%s",
                 self.session_id,
                 job_id,
@@ -622,19 +615,19 @@ class ClaudeCodeAgent(BaseAgent):
                     prompt, created_at, next_fire, expires_at,
                 )
             except Exception as e:
-                self._logger.error("Error in on_cron_created callback for session %s: %s", self.session_id, e)
+                logger.error("Error in on_cron_created callback for session %s: %s", self.session_id, e)
 
         elif tool_name == "CronDelete" and isinstance(tool_response, dict):
             job_id = tool_response.get("id") or tool_input.get("id")
             if not job_id:
                 return
 
-            self._logger.info("Cron job deleted for session %s: id=%s", self.session_id, job_id)
+            logger.info("Cron job deleted for session %s: id=%s", self.session_id, job_id)
 
             try:
                 await self._on_cron_deleted(self.session_id, job_id)
             except Exception as e:
-                self._logger.error("Error in on_cron_deleted callback for session %s: %s", self.session_id, e)
+                logger.error("Error in on_cron_deleted callback for session %s: %s", self.session_id, e)
 
     def _serialize_active_tools(self) -> list[dict]:
         """Return ``_active_tools`` as a list of dicts ready for transport."""
@@ -958,7 +951,7 @@ class ClaudeCodeAgent(BaseAgent):
                 tool_name, input_data, getattr(context, "blocked_path", None),
             )
             if self._targets_only_work_dirs(paths, fully_known):
-                self._logger.info(
+                logger.info(
                     "Auto-approving %s for session %s — targets only system "
                     "work dirs", tool_name, self.session_id,
                 )
@@ -1004,7 +997,7 @@ class ClaudeCodeAgent(BaseAgent):
             else:
                 response = await self._await_pending_request(request)
         except asyncio.CancelledError:
-            self._logger.warning(
+            logger.warning(
                 "[session %s] [permission %s] Future cancelled while awaiting (tool=%r)",
                 self.session_id, request_id, tool_name,
             )
@@ -1064,7 +1057,7 @@ class ClaudeCodeAgent(BaseAgent):
         SDK's own cancel semantics.
         """
         request = make_elicitation_pending_request(params)
-        self._logger.info(
+        logger.info(
             "MCP elicitation for session %s: server=%r mode=%r",
             self.session_id, request.tool_input.get("serverName"),
             request.tool_input.get("mode"),
@@ -1231,7 +1224,7 @@ class ClaudeCodeAgent(BaseAgent):
         self._note_external_send()
         self._open_main_turn()
 
-        self._logger.debug(
+        logger.debug(
             "Starting process for session %s (resume=%s)", self.session_id, resume
         )
 
@@ -1300,7 +1293,7 @@ class ClaudeCodeAgent(BaseAgent):
                 # Subagent tools carry an "agent_id" field; the parent session must
                 # ignore them so its working-status feed stays scoped to its own work.
                 is_subagent_tool = "agent_id" in input_data
-                if tool_name in ("Edit", "Write") and not is_subagent_tool and not self.ephemeral:
+                if tool_name in ("Edit", "Write") and not is_subagent_tool:
                     _capture_original_file(input_data, tool_use_id)
                 # Streaming registered the tool with streaming=True so the frontend
                 # always shows its summary while input chunks were arriving. By the
@@ -1338,8 +1331,6 @@ class ClaudeCodeAgent(BaseAgent):
             # ``bypassPermissions`` once the project is trusted mid-run — without
             # it, the CLI could never honor the mode for the process lifetime.
             extra_args["allow-dangerously-skip-permissions"] = None
-            if getattr(self, "ephemeral", False):
-                extra_args["no-session-persistence"] = None
 
             # Always pass ``fastMode`` explicitly (true or false) via the
             # flag-settings layer so the per-session choice overrides any
@@ -1351,11 +1342,10 @@ class ClaudeCodeAgent(BaseAgent):
             # The CLI reads Code Mode from ``settings`` in SDK runs. A resume
             # keeps the mode of the transcript (design doc 2026-11-28 §5.7); a
             # new session follows ``TWICC_CLAUDE_CODE_MODE_DEFAULT``.
-            if not getattr(self, "ephemeral", False):
-                from ..code_mode import start_needs_code_mode, with_code_mode_env
+            from ..code_mode import start_needs_code_mode, with_code_mode_env
 
-                if await start_needs_code_mode(self.session_id, resume=resume):
-                    fast_mode_settings = with_code_mode_env(fast_mode_settings)
+            if await start_needs_code_mode(self.session_id, resume=resume):
+                fast_mode_settings = with_code_mode_env(fast_mode_settings)
 
             # ``question_widget=False`` → the agent must ask its questions as
             # plain text. We strip ``AskUserQuestion`` from the tools the SDK
@@ -1366,9 +1356,6 @@ class ClaudeCodeAgent(BaseAgent):
                 if self.agent_settings.question_widget is False
                 else []
             )
-
-            if getattr(self, "ephemeral", False):
-                disallowed_tools.extend(["CronCreate", "CronDelete", "CronList"])
 
             # TwiCC's system-prompt addendum: read the frozen value from
             # the Session row (resume case) or from the pending buffer
@@ -1397,7 +1384,7 @@ class ClaudeCodeAgent(BaseAgent):
             # under plan — harmless either way. ``add_dirs`` needs existing
             # dirs (Claude silently ignores a missing target), hence the
             # pre-creation inside the helper.
-            work_dirs = [] if self.ephemeral else await self._resolve_and_create_work_dirs()
+            work_dirs = await self._resolve_and_create_work_dirs()
 
             # TwiCC's own MCP server (/mcp): pass its per-session config as a
             # FILE path (never the inline dict form, which the SDK serialises
@@ -1415,7 +1402,7 @@ class ClaudeCodeAgent(BaseAgent):
             from twicc.mcp import mcp_enabled
             from twicc.mcp.wiring import write_claude_mcp_config
 
-            _mcp_on = not self.ephemeral and mcp_enabled()
+            _mcp_on = mcp_enabled()
             mcp_servers_option = str(write_claude_mcp_config(self.session_id)) if _mcp_on else {}
             mcp_allowed_option = ["mcp__twicc"] if _mcp_on else []
 
@@ -1432,11 +1419,6 @@ class ClaudeCodeAgent(BaseAgent):
             # subagent, at the price of extra model requests. TwiCC does not show
             # them: skip the summaries and the requests that write them.
             env_option["CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES"] = "1"
-            # Every ephemeral run, whatever its folder: the marker reaches every
-            # process the run starts, at any depth, and the TwiCC CLI refuses
-            # them (design 2026-12-06 §4.4).
-            if self.ephemeral:
-                env_option[EPHEMERAL_RUN_ENV] = EPHEMERAL_RUN_VALUE
             # Configured provider homes (CLAUDE_CONFIG_DIR & co): explicit even
             # though os.environ inheritance would carry them — the invariant
             # that a launched process never touches another home must not
@@ -1460,8 +1442,7 @@ class ClaudeCodeAgent(BaseAgent):
                 # repo-controlled and must not shape the session (trust §13.4).
                 setting_sources=["user"] if self._untrusted else ["user", "project", "local"],
                 settings=fast_mode_settings,
-                plugins=[] if self.ephemeral else [{"type": "local", "path": str(get_plugin_dir())}],
-                strict_mcp_config=self.ephemeral,
+                plugins=[{"type": "local", "path": str(get_plugin_dir())}],
                 can_use_tool=self._handle_pending_request,
                 allowed_tools=mcp_allowed_option,
                 disallowed_tools=disallowed_tools,
@@ -1469,9 +1450,7 @@ class ClaudeCodeAgent(BaseAgent):
                     "PreToolUse": [HookMatcher(matcher=None, hooks=[_pre_tool_use])],
                     "PostToolUse": [
                         HookMatcher(matcher=None, hooks=[_post_tool_use]),
-                        *([] if self.ephemeral else [
-                            HookMatcher(matcher="CronCreate|CronDelete", hooks=[_on_cron_tool]),
-                        ]),
+                        HookMatcher(matcher="CronCreate|CronDelete", hooks=[_on_cron_tool]),
                     ],
                     # PostToolUseFailure fires instead of PostToolUse when a tool
                     # errors out (or is interrupted) — without it, the entry would
@@ -1503,8 +1482,7 @@ class ClaudeCodeAgent(BaseAgent):
                 await self._seed_context_baseline()
 
             self._client = ClaudeSDKClient(options=options)
-            if not getattr(self, "ephemeral", False):
-                patch_client_for_logging(self._client, self.session_id)
+            patch_client_for_logging(self._client, self.session_id)
 
             # The SDK copies ``os.environ`` for the CLI process (and so for its Bash
             # tools) and cannot unset a key: drop twicc's own settings module here.
@@ -1536,7 +1514,7 @@ class ClaudeCodeAgent(BaseAgent):
             await self._client.query(query_prompt)
             self._completion_input_settled(completion_token, "accepted")
 
-            self._logger.debug(
+            logger.debug(
                 "Connection established for session %s",
                 self.session_id,
             )
@@ -1552,7 +1530,7 @@ class ClaudeCodeAgent(BaseAgent):
                 name=f"claude_code-process-{self.session_id}",
             )
 
-            self._logger.debug(
+            logger.debug(
                 "Message loop task created for session %s",
                 self.session_id,
             )
@@ -1625,7 +1603,7 @@ class ClaudeCodeAgent(BaseAgent):
                 Provider.CLAUDE_CODE, mode,
             )
 
-        self._logger.debug(
+        logger.debug(
             "Setting permission mode to '%s' for session %s",
             mode,
             self.session_id,
@@ -1650,7 +1628,7 @@ class ClaudeCodeAgent(BaseAgent):
         if self._client is None:
             raise RuntimeError(ui_message_text("Process not started", "backend.claude.process_not_started"))
 
-        self._logger.info(
+        logger.info(
             "Stopping subagent %s in session %s",
             subagent_id,
             self.session_id,
@@ -1681,7 +1659,7 @@ class ClaudeCodeAgent(BaseAgent):
             raise RuntimeError(ui_message_text("Process not started", "backend.claude.process_not_started"))
 
         self._interrupting = True
-        self._logger.info("Interrupting session %s", self.session_id)
+        logger.info("Interrupting session %s", self.session_id)
         await self._client.interrupt()
 
     async def soft_interrupt(self) -> bool:
@@ -1704,7 +1682,7 @@ class ClaudeCodeAgent(BaseAgent):
             raise RuntimeError(ui_message_text("Process not started", "backend.claude.process_not_started"))
 
         self._soft_interrupting = True
-        self._logger.info("Soft-interrupting session %s", self.session_id)
+        logger.info("Soft-interrupting session %s", self.session_id)
         await self._client.interrupt()
         return True
 
@@ -1729,12 +1707,12 @@ class ClaudeCodeAgent(BaseAgent):
                 # Wait for the clean DEAD, but bail early on a force-kill.
                 if await self._race_force(self.wait_for_dead(), timeout=30.0):
                     return
-                self._logger.debug(
+                logger.debug(
                     "Interrupt timeout/forced for session %s, falling back to kill",
                     self.session_id,
                 )
             except Exception:
-                self._logger.debug(
+                logger.debug(
                     "Interrupt failed for session %s, falling back to kill",
                     self.session_id,
                 )
@@ -1755,7 +1733,7 @@ class ClaudeCodeAgent(BaseAgent):
         if self._client is None:
             raise RuntimeError(ui_message_text("Process not started", "backend.claude.process_not_started"))
 
-        self._logger.debug(
+        logger.debug(
             "Setting SDK model to '%s' for session %s",
             sdk_model,
             self.session_id,
@@ -2038,7 +2016,7 @@ class ClaudeCodeAgent(BaseAgent):
         )
 
     def shell_notice_state(self) -> ShellNoticeState | None:
-        if self.state == AgentState.DEAD or getattr(self, "ephemeral", False):
+        if self.state == AgentState.DEAD:
             return None
         return self._shell_notice_snapshot()
 
@@ -2127,10 +2105,9 @@ class ClaudeCodeAgent(BaseAgent):
 
         if msg.subtype == "task_started":
             # Owner record of every task type, before ``_new_shell_task`` pops the parent (turn triggers spec §6).
-            if not self.ephemeral:
-                tool_use_id = data.get("tool_use_id")
-                parent = self._tool_use_parents.get(tool_use_id) if isinstance(tool_use_id, str) else None
-                self._turn_triggers.note_task_started(task_id, main_owned=parent is not None and parent[0] is None)
+            tool_use_id = data.get("tool_use_id")
+            parent = self._tool_use_parents.get(tool_use_id) if isinstance(tool_use_id, str) else None
+            self._turn_triggers.note_task_started(task_id, main_owned=parent is not None and parent[0] is None)
             task_type = data.get("task_type")
             if task_type == "local_agent":
                 self._live_background_tasks[task_id] = data.get("description") or ""
@@ -2138,14 +2115,14 @@ class ClaudeCodeAgent(BaseAgent):
                 agent_tool_use_id = data.get("tool_use_id")
                 if isinstance(agent_tool_use_id, str) and agent_tool_use_id:
                     self._agent_by_tool_use[agent_tool_use_id] = task_id
-                self._logger.debug(
+                logger.debug(
                     "Session %s: background agent %s started (%d live)",
                     self.session_id, task_id, len(self._live_background_tasks),
                 )
                 self._schedule_background_work_refresh()
             elif task_type == "local_workflow":
                 self._live_workflow_tasks[task_id] = data.get("workflow_name") or data.get("description") or ""
-                self._logger.debug(
+                logger.debug(
                     "Session %s: workflow %s started (%d live)",
                     self.session_id, task_id, len(self._live_workflow_tasks),
                 )
@@ -2156,7 +2133,7 @@ class ClaudeCodeAgent(BaseAgent):
                 backgrounded = data.get("is_backgrounded") is True
                 self._live_shell_tasks[task_id] = self._new_shell_task(task_id, data, backgrounded)
                 if backgrounded:
-                    self._logger.debug(
+                    logger.debug(
                         "Session %s: background shell %s started",
                         self.session_id, task_id,
                     )
@@ -2167,7 +2144,7 @@ class ClaudeCodeAgent(BaseAgent):
         # killed); ``task_updated`` with a terminal status arrives slightly
         # earlier — honour both, idempotently.
         terminal = msg.subtype == "task_notification"
-        if terminal and not self.ephemeral:
+        if terminal:
             self._turn_triggers.note_task_notification(task_id, status=data.get("status"), summary=data.get("summary"))
         if not terminal and msg.subtype == "task_updated":
             patch = data.get("patch")
@@ -2182,7 +2159,7 @@ class ClaudeCodeAgent(BaseAgent):
                 and not record.backgrounded
             ):
                 record.backgrounded = True
-                self._logger.debug(
+                logger.debug(
                     "Session %s: shell %s moved to the background",
                     self.session_id, task_id,
                 )
@@ -2192,7 +2169,7 @@ class ClaudeCodeAgent(BaseAgent):
 
         record = self._forget_shell_task(task_id)
         if record is not None and record.backgrounded:
-            self._logger.debug(
+            logger.debug(
                 "Session %s: background shell %s stopped",
                 self.session_id, task_id,
             )
@@ -2201,21 +2178,21 @@ class ClaudeCodeAgent(BaseAgent):
         released = self._live_background_tasks.pop(task_id, None) is not None
         if released:
             self._subagent_run_ended_at[task_id] = time.time()
-            self._logger.debug(
+            logger.debug(
                 "Session %s: background agent %s stopped (%d live)",
                 self.session_id, task_id, len(self._live_background_tasks),
             )
         if self._live_workflow_tasks.pop(task_id, None) is not None:
             self._ended_workflow_tasks.add(task_id)
             released = True
-            self._logger.debug(
+            logger.debug(
                 "Session %s: workflow %s stopped (%d live)",
                 self.session_id, task_id, len(self._live_workflow_tasks),
             )
         if task_id in self._live_monitor_tasks:
             self._live_monitor_tasks.discard(task_id)
             released = True
-            self._logger.debug(
+            logger.debug(
                 "Session %s: Monitor %s stopped (%d live)",
                 self.session_id, task_id, len(self._live_monitor_tasks),
             )
@@ -2247,7 +2224,7 @@ class ClaudeCodeAgent(BaseAgent):
             self._forget_shell_task(task_id)
         self._listed_background_tasks = listed
         if gone:
-            self._logger.debug(
+            logger.debug(
                 "Session %s: background shell(s) %s left the CLI task list",
                 self.session_id, ", ".join(gone),
             )
@@ -2310,7 +2287,7 @@ class ClaudeCodeAgent(BaseAgent):
             self._live_monitor_tasks.add(task_id)
             # A Monitor is not a shell, it has its own count.
             self._forget_shell_task(task_id)
-            self._logger.debug(
+            logger.debug(
                 "Session %s: Monitor %s started (%d live)",
                 self.session_id, task_id, len(self._live_monitor_tasks),
             )
@@ -2328,7 +2305,7 @@ class ClaudeCodeAgent(BaseAgent):
 
         if isinstance(stopped_task_id, str) and stopped_task_id in self._live_monitor_tasks:
             self._live_monitor_tasks.remove(stopped_task_id)
-            self._logger.debug(
+            logger.debug(
                 "Session %s: Monitor %s stopped by TaskStop (%d live)",
                 self.session_id, stopped_task_id, len(self._live_monitor_tasks),
             )
@@ -2453,7 +2430,7 @@ class ClaudeCodeAgent(BaseAgent):
         # ``scheduledFor`` from the stop result.
         if tool_use_result.get("stopped"):
             if self._pending_wakeup_at is not None:
-                self._logger.debug(
+                logger.debug(
                     "Session %s: ScheduleWakeup stopped — pending wake-up cleared",
                     self.session_id,
                 )
@@ -2470,7 +2447,7 @@ class ClaudeCodeAgent(BaseAgent):
             self._pending_wakeup_at = None
             return
         self._pending_wakeup_at = scheduled_for_ms / 1000.0
-        self._logger.debug(
+        logger.debug(
             "Session %s: ScheduleWakeup noted — holding until %s",
             self.session_id, self._format_wakeup_time(),
         )
@@ -2642,7 +2619,7 @@ class ClaudeCodeAgent(BaseAgent):
             self._note_external_send(lift_approve_block=not keep_approve_block)
         self._open_main_turn()
 
-        self._logger.debug("Sending message to session %s", self.session_id)
+        logger.debug("Sending message to session %s", self.session_id)
 
         try:
             # Only transition and notify if we're not already in ASSISTANT_TURN
@@ -2690,12 +2667,12 @@ class ClaudeCodeAgent(BaseAgent):
         Args:
             reason: Reason for killing the process (e.g., "manual", "shutdown")
         """
-        self._logger.debug(
+        logger.debug(
             "Kill requested for session %s (reason: %s)", self.session_id, reason
         )
 
         if self.state == AgentState.DEAD:
-            self._logger.debug("Session %s already dead, skipping kill", self.session_id)
+            logger.debug("Session %s already dead, skipping kill", self.session_id)
             return
 
         self.kill_reason = reason
@@ -2777,7 +2754,7 @@ class ClaudeCodeAgent(BaseAgent):
         if self._client is None:
             return
 
-        self._logger.debug("Entering message loop for session %s", self.session_id)
+        logger.debug("Entering message loop for session %s", self.session_id)
 
         # State variables when streaming is about assistant messages and thinking
         current_stream_message_id: str | None = None
@@ -2832,7 +2809,7 @@ class ClaudeCodeAgent(BaseAgent):
                 try:
                     self._note_shell_notice_stream(msg)
                 except Exception:
-                    self._logger.warning(
+                    logger.warning(
                         "Session %s: background shell notice bookkeeping failed", self.session_id, exc_info=True,
                     )
                 if root_state_changed:
@@ -2979,7 +2956,7 @@ class ClaudeCodeAgent(BaseAgent):
                                 # Parsed only as far as the status line needs: see StreamedToolInput.
                                 parsed_input = current_stream_tool_input.add(chunk)
                             except Exception as exc:
-                                self._logger.exception(f"Failed to parse tool input: {exc}")
+                                logger.exception(f"Failed to parse tool input: {exc}")
                             else:
                                 if parsed_input is not None:
                                     cleaned = filter_tool_input(current_stream_tool_name, parsed_input)
@@ -3011,7 +2988,7 @@ class ClaudeCodeAgent(BaseAgent):
                                     try:
                                         final_input = current_stream_tool_input.final()
                                     except Exception as exc:
-                                        self._logger.exception(f"Failed to parse tool input: {exc}")
+                                        logger.exception(f"Failed to parse tool input: {exc}")
                                 if final_input is not None:
                                     cleaned = filter_tool_input(current_stream_tool_name, final_input)
                                     if cleaned != current_stream_tool_input_cleaned:
@@ -3052,7 +3029,7 @@ class ClaudeCodeAgent(BaseAgent):
                     last_finished_block_type = None
 
                 elif isinstance(msg, AssistantMessage) and msg.error == "authentication_failed":
-                    self._logger.error(
+                    logger.error(
                         "Authentication failed for session %s — Claude Code CLI is not logged in",
                         self.session_id,
                     )
@@ -3077,11 +3054,6 @@ class ClaudeCodeAgent(BaseAgent):
                     state_changed(self.session_id)
                     # The error of the turn this result closes; the next turn starts without one.
                     root_error, last_root_error = last_root_error, None
-                    if getattr(self, "ephemeral", False):
-                        self.ephemeral_final_text = msg.result or ""
-                        self.ephemeral_usage = {
-                            "cost_usd": msg.total_cost_usd, "duration_ms": msg.duration_ms, "usage": msg.usage,
-                        }
                     # Claude finished responding, ready for user input
                     was_soft_interrupt = False
                     if msg.is_error:
@@ -3089,7 +3061,7 @@ class ClaudeCodeAgent(BaseAgent):
                             # Expected error after interrupt — clean shutdown.
                             # kill_reason is already set by interrupt_or_kill().
                             # No self.error = avoids the error toast on the frontend.
-                            self._logger.info(
+                            logger.info(
                                 "Session %s interrupted cleanly (subtype=%s)",
                                 self.session_id,
                                 msg.subtype,
@@ -3112,26 +3084,23 @@ class ClaudeCodeAgent(BaseAgent):
                             # so an interrupt-to-kill still wins over a soft one.
                             self._soft_interrupting = False
                             was_soft_interrupt = True
-                            if getattr(self, "ephemeral", False):
-                                self.ephemeral_soft_interrupted = True
-                            self._logger.info(
+                            logger.info(
                                 "Session %s soft-interrupted; back to USER_TURN (subtype=%s)",
                                 self.session_id,
                                 msg.subtype,
                             )
                             self._cancel_all_pending_futures()
                         else:
-                            if not getattr(self, "ephemeral", False):
-                                # Log full ResultMessage details for debugging
-                                self._logger.error(
-                                    "Claude Code error for session %s: result=%r, subtype=%s, "
-                                    "num_turns=%s, duration_ms=%s",
-                                    self.session_id,
-                                    msg.result,
-                                    msg.subtype,
-                                    msg.num_turns,
-                                    msg.duration_ms,
-                                )
+                            # Log full ResultMessage details for debugging
+                            logger.error(
+                                "Claude Code error for session %s: result=%r, subtype=%s, "
+                                "num_turns=%s, duration_ms=%s",
+                                self.session_id,
+                                msg.result,
+                                msg.subtype,
+                                msg.num_turns,
+                                msg.duration_ms,
+                            )
                             self._completion_note_stop_error(
                                 claude_stop_error(root_error, api_error_status=msg.api_error_status),
                                 resume_blocked=claude_resume_blocked(root_error),
@@ -3186,7 +3155,7 @@ class ClaudeCodeAgent(BaseAgent):
             # If the process was already killed intentionally (apply-settings, manual, shutdown),
             # the message loop error is expected (CLI exiting) — don't treat it as an error.
             if self.state == AgentState.DEAD and self.kill_reason and self.kill_reason != "error":
-                self._logger.debug(
+                logger.debug(
                     "Message loop ended after intentional kill for session %s (kill_reason=%s): %s",
                     self.session_id, self.kill_reason, e,
                 )
@@ -3226,7 +3195,7 @@ class ClaudeCodeAgent(BaseAgent):
         if dead or stop_requested or getattr(self, "kill_reason", None) != previous_kill_reason:
             # Another path owns the death (the message loop's own error, or a manual or settings stop,
             # possibly set during the wait): it keeps its error and kill_reason. No error log: this is no crash.
-            self._logger.debug(
+            logger.debug(
                 "Error for session %s owned by another stop path (kill_reason=%s): %s",
                 self.session_id, getattr(self, "kill_reason", None), error_message,
             )
@@ -3240,16 +3209,13 @@ class ClaudeCodeAgent(BaseAgent):
                 await self._shutdown_sdk_client()
             return
 
-        if getattr(self, "ephemeral", False):
-            self._logger.error("Ephemeral agent for session %s failed", self.session_id)
-        else:
-            self._logger.error(
-                "Process %s for session %s died: %s",
-                self.project_id,
-                self.session_id,
-                error_message,
-                exc_info=exc,
-            )
+        logger.error(
+            "Process %s for session %s died: %s",
+            self.project_id,
+            self.session_id,
+            error_message,
+            exc_info=exc,
+        )
 
         self._completion_note_stop_error(self._crash_stop_error(exit_status), replace=False)
 
@@ -3270,8 +3236,8 @@ class ClaudeCodeAgent(BaseAgent):
         await self._shutdown_sdk_client()
 
     def _sdk_debug_log_path(self) -> Path | None:
-        """The debug log ``sdk_logger.patch_client`` writes (never for an ephemeral agent)."""
-        return None if getattr(self, "ephemeral", False) else sdk_logger.debug_log_path(self.session_id)
+        """The debug log ``sdk_logger.patch_client`` writes."""
+        return sdk_logger.debug_log_path(self.session_id)
 
     async def _shutdown_sdk_client(self) -> None:
         """Release the SDK client and its CLI subprocess.
@@ -3312,12 +3278,12 @@ class ClaudeCodeAgent(BaseAgent):
             )
             return
         except TimeoutError:
-            self._logger.warning(
+            logger.warning(
                 "SDK disconnect() timed out for session %s — falling back to psutil kill",
                 self.session_id,
             )
         except Exception:
-            self._logger.exception(
+            logger.exception(
                 "SDK disconnect() failed for session %s — falling back to psutil kill",
                 self.session_id,
             )

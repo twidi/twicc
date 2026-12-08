@@ -65,10 +65,6 @@ def snapshot_of(process_run) -> ProcessSnapshot | None:
     )
 
 
-def _enabled(agent) -> bool:
-    return not getattr(agent, "ephemeral", False)
-
-
 def _provider_of(agent) -> str | None:
     """The agent's provider as the ``provider`` hint of the recording service (a free source)."""
     provider = getattr(agent, "provider", None)
@@ -86,8 +82,6 @@ def record_logical_turn_boundary(*, agent, snapshot: CompletionSnapshot, kind: s
     ``with_ending=False``: the turn closes without its ending decision (a dead agent before its Session
     row), so the boundary ignores the ending and writes no ``final_message`` obligation.
     """
-    if not _enabled(agent):
-        return None
     key = f"turn:{snapshot.turn_id}:{kind}"
     refs = agent._timeline_refs_for_turn(snapshot, start=kind == TimelineKind.TURN_STARTED)
     ending = getattr(agent, "_completion_endings", {}).get(snapshot.turn_id) if with_ending else None
@@ -226,8 +220,6 @@ def record_process_started(agent, *, resume: bool) -> None:
     An automatic start (cron restart, boot adoption, pending-settings restart) runs under the system
     marker, so it is recorded as ``system`` with NULL origin fields (design 2026-10-14, section 7).
     """
-    if not _enabled(agent):
-        return
     run = agent.process_run
     record_event_sync(
         TimelineKind.PROCESS_STARTED, session_id=agent.session_id, project_id=getattr(agent, "project_id", None),
@@ -277,7 +269,7 @@ def record_process_changes(agent, prev: ProcessSnapshot | None, *, new_state: st
     """Events of a non-fatal transition (also used for background-work-only changes)."""
     now = timezone.now()
     # Drained on every call that leaves no wait open, before the early returns: a record left
-    # behind (its wait was never persisted, or the agent is ephemeral) must never land on a later,
+    # behind (its wait was never persisted) must never land on a later,
     # unrelated ``ended`` row. While a wait stays open (a question answered while a tool approval
     # is pending), the records wait for the one ``ended`` row of the shared interval. A live
     # pending request also keeps them: a background-work persist passes the persisted ``awaiting``,
@@ -285,7 +277,7 @@ def record_process_changes(agent, prev: ProcessSnapshot | None, *, new_state: st
     # persist ran. On the state path, ``new_awaiting`` already equals ``bool(pending_requests)``.
     pending = _first_pending(agent)
     answers = None if new_awaiting or pending is not None else _drain_answers(agent, at=now)
-    if prev is None or not _enabled(agent):
+    if prev is None:
         return
     specs = process_transition_events(
         prev_state=prev.state, prev_awaiting=prev.awaiting, prev_work=prev.work,
@@ -326,7 +318,7 @@ def record_process_ended(agent, prev: ProcessSnapshot | None, *, message_refs: l
     ``provider``, ``cause``, ``twicc_pid`` and ``hybrid`` of the row are inherited
     from ``process.started`` by the recording service.
     """
-    if prev is None or prev.state == AgentState.DEAD.value or not _enabled(agent):
+    if prev is None or prev.state == AgentState.DEAD.value:
         return
     now = timezone.now()
     reason = getattr(agent, "kill_reason", None) or "error"

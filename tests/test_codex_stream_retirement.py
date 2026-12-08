@@ -15,15 +15,12 @@ from twicc.providers.helpers import AgentSettings
 from twicc.providers.sessions_watcher import get_session_items
 
 
-def _agent(*, ephemeral=False):
-    agent = CodexAgent("retirement-parent", "project", "/tmp", AgentSettings(), AsyncMock(), AsyncMock(), ephemeral=ephemeral, work_dirs=[])
+def _agent():
+    agent = CodexAgent("retirement-parent", "project", "/tmp", AgentSettings(), AsyncMock(), AsyncMock(), work_dirs=[])
     agent.session_id = "retirement-parent"
-    agent.ephemeral = ephemeral
     agent._items_by_id = {}
     agent._active_tools = {}
     agent._reasoning_summary_indices = {}
-    agent._ephemeral_has_final_answer = False
-    agent.ephemeral_final_text = ""
     agent._broadcast_stream_event = AsyncMock()
     return agent
 
@@ -72,14 +69,6 @@ def test_reasoning_parts_complete_as_one_block():
 def test_child_completion_does_not_paint_parent_streaming():
     agent = _agent()
     asyncio.run(agent._handle_stream_event(_completion("agentMessage", thread_id="retirement-child")))
-    agent._broadcast_stream_event.assert_not_called()
-
-
-def test_ephemeral_completion_remains_private():
-    agent = _agent(ephemeral=True)
-    asyncio.run(agent._handle_stream_event(_completion("agentMessage")))
-    assert agent.ephemeral_final_text == "Final answer"
-    assert agent._ephemeral_has_final_answer is True
     agent._broadcast_stream_event.assert_not_called()
 
 

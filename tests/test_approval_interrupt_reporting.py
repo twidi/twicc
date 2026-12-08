@@ -148,7 +148,6 @@ def test_start_failure_cleanup_reports_a_stop_before_interrupt_or_kill(tmp_path)
     agent, parent = make_agent("s", state=AgentState.STARTING)
     agent.start_failure = None
     agent.handoff_attempted = True
-    agent.ephemeral = False
     manager = StartManager(AsyncMock(return_value=agent))
     manager._register_and_start = AsyncMock(side_effect=RuntimeError("late"))
     with pytest.raises(RuntimeError):

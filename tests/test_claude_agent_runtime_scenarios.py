@@ -324,7 +324,7 @@ def test_claude_agent_sdk_scenario(tmp_path, provider_home, monkeypatch, caplog,
                     assert not await asyncio.to_thread(Session.objects.filter(id=session_id).exists)
                     await watch_transcript(watcher, provider_home.claude, session_id,
                                            until=loop.time() + 2, marker=b"CLAUDE_CONTROL_FINAL")
-                    # The retry (``_confirm_completion_later``, 1 s) confirms the same candidate.
+                    # The retry (``_completion_schedule_retry``, 1 s) confirms the same candidate.
                     deadline = loop.time() + 3
                     while agent.state == AgentState.ASSISTANT_TURN:
                         assert loop.time() < deadline, "the deferred ending was never confirmed"

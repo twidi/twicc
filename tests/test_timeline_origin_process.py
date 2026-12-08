@@ -79,7 +79,7 @@ def test_a_deliberate_reason_with_an_empty_carrier_captures_the_default():
 
 @pytest.mark.parametrize("reason", [
     "error", "shutdown", "apply-settings", "switch-hybrid", "cron_restart_timeout", "startup-failed",
-    "auth_required", "cli-exit", "ephemeral-done", None,
+    "auth_required", "cli-exit", None,
 ])
 def test_a_non_deliberate_reason_has_no_origin_even_under_a_carrier(reason):
     agent = new_agent()
@@ -159,7 +159,6 @@ class FakeAgent(StopOriginMixin):
         now = timezone.now()
         self.session_id = "s1"
         self.project_id = project.id
-        self.ephemeral = False
         self.pending_requests = ()
         self.error = None
         self.is_hybrid = False
@@ -357,7 +356,7 @@ def test_hook_fakes_without_a_stop_origin_still_work(project):
     now = timezone.now()
     run = ProcessRun.objects.create(provider="codex", session_id="s1", started_at=now, last_state_change_at=now)
     agent = SimpleNamespace(
-        session_id="s1", project_id=project.id, provider=Provider.CODEX, ephemeral=False, process_run=run,
+        session_id="s1", project_id=project.id, provider=Provider.CODEX, process_run=run,
         pending_requests=(), kill_reason="manual", error=None, is_hybrid=False, get_pid=lambda: 1,
         background_work_snapshot=lambda: None, start=AsyncMock(),
         _completion_pending_publications={},

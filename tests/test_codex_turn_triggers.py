@@ -45,7 +45,7 @@ def clean_expectations():
 
 @pytest.fixture
 def codex_bridge(transactional_db, monkeypatch):
-    """A real, non-ephemeral Codex agent whose openings commit through the base manager."""
+    """A real Codex agent whose openings commit through the base manager."""
     from twicc.providers import db_writer
 
     monkeypatch.setattr(db_writer, "_db_write_lock", asyncio.Lock())
@@ -54,7 +54,7 @@ def codex_bridge(transactional_db, monkeypatch):
     session = Session.objects.create(id="trigger-codex", project=project, provider="codex")
     now = timezone.now()
     agent = CodexAgent(session.id, project.id, "/tmp", AgentSettings(), AsyncMock(), AsyncMock(),
-                       work_dirs=[], ephemeral=False)
+                       work_dirs=[])
     agent.process_run = ProcessRun.objects.create(
         session_id=session.id, provider="codex", started_at=now,
         last_state_change_at=now, state=AgentState.USER_TURN.value,

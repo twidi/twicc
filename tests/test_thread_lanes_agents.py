@@ -477,7 +477,7 @@ async def test_lanes_off_start_runs_in_the_callers_task(monkeypatch):
 def _dead_claude_agent(session_id: str) -> SimpleNamespace:
     """A dead Claude agent eligible for the cron restart (its ``ProcessRun`` row was kept)."""
     return SimpleNamespace(
-        session_id=session_id, ephemeral=False, _title_process_token=None, process_run=object(),
+        session_id=session_id, _title_process_token=None, process_run=object(),
         kill_reason="error", get_info=lambda: SimpleNamespace(state=AgentState.DEAD, session_id=session_id),
     )
 

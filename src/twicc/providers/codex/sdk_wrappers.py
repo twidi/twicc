@@ -233,7 +233,6 @@ class TwiccAsyncThread(AsyncThread):
     Its turns return a :class:`TwiccAsyncTurnHandle` (a stream without a thread).
     """
 
-    initial_model: str | None = None
     start_response: Any = None
 
     async def turn(self, input: RunInput, **options: Any) -> TwiccAsyncTurnHandle:
@@ -980,7 +979,6 @@ class TwiccAsyncCodex(AsyncCodex):
         )
         started = await self._client.thread_start(params)
         thread = TwiccAsyncThread(self, started.thread.id)
-        thread.initial_model = getattr(started, "model", None)
         thread.start_response = started
         return thread
 

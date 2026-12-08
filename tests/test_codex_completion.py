@@ -16,9 +16,9 @@ from twicc.providers.codex.agent.agent import CodexAgent
 from twicc.providers.helpers import AgentSettings
 
 
-def make_agent(*, ephemeral=False):
+def make_agent():
     agent = CodexAgent("completion-codex", "project", "/tmp", AgentSettings(), AsyncMock(), AsyncMock(),
-                       work_dirs=[], ephemeral=ephemeral)
+                       work_dirs=[])
     agent._broadcast_stream_event = AsyncMock()
     agent._broadcast_process_label = AsyncMock()
     agent._broadcast_process_tools = AsyncMock()
@@ -119,18 +119,6 @@ def test_async_final_and_child_final_do_not_replace_root_answer():
         agent = make_agent()
         await run(agent, [final("root"), final("async", delivery="async"),
                           final("child", thread_id="child"), event("turn/completed")])
-        assert agent.completion_controller.snapshot().final_refs == (
-            NativeMessageRef("codex_item", "root", "physical-1"),)
-        cleanup(agent)
-    asyncio.run(scenario())
-
-
-def test_async_final_and_child_final_do_not_replace_ephemeral_root_answer():
-    async def scenario():
-        agent = make_agent(ephemeral=True)
-        await run(agent, [final("root"), final("async", delivery="async"),
-                          final("child", thread_id="child"), event("turn/completed")])
-        assert agent.ephemeral_final_text == "answer"
         assert agent.completion_controller.snapshot().final_refs == (
             NativeMessageRef("codex_item", "root", "physical-1"),)
         cleanup(agent)
@@ -999,7 +987,7 @@ def test_a_stop_requested_during_the_status_wait_keeps_its_kill_reason():
 @pytest.mark.usefixtures("short_status_wait")
 def test_a_handle_error_during_a_requested_stop_finishes_the_death_quietly(caplog):
     async def scenario():
-        agent = make_agent()  # the error log is visible
+        agent = make_agent()
         agent._completion_activity()
         deaths = counted_deaths(agent)
 

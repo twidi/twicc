@@ -2,7 +2,6 @@
 
 Call mutations only inside the existing writer admission/locking path. Atomic
 blocks protect multi-query operations; they do not replace writer admission.
-Ephemeral agents must never call these persistence functions.
 """
 
 from datetime import datetime

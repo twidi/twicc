@@ -581,7 +581,6 @@ class _FakeNewAgent:
     def __init__(self, **kwargs) -> None:
         self.kwargs = kwargs
         self.session_id = kwargs["session_id"]
-        self.ephemeral = kwargs.get("ephemeral", False)
         self._initial_content = None
         self.killed: list[str] = []
 

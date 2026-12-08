@@ -91,9 +91,8 @@ def test_newer_rollout_replaces_sdk_state(session):
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("child,ephemeral,empty", [(False, False, False), (True, False, False),
-                                                  (False, True, False), (False, False, True)])
-def test_sdk_event_persists_and_broadcasts_to_its_session(child, ephemeral, empty, monkeypatch):
+@pytest.mark.parametrize("child,empty", [(False, False), (True, False), (False, True)])
+def test_sdk_event_persists_and_broadcasts_to_its_session(child, empty, monkeypatch):
     async def run():
         from twicc.providers import db_writer
 
@@ -106,7 +105,6 @@ def test_sdk_event_persists_and_broadcasts_to_its_session(child, ephemeral, empt
                                               parent_session=root, type="subagent", file_path="child.jsonl") if child else root
         agent = CodexAgent.__new__(CodexAgent)
         agent.session_id = root.id
-        agent.ephemeral = ephemeral
         payload = TurnPlanUpdatedNotification(threadId=target.id, turnId="turn-live", explanation="Done",
                     plan=[] if empty else [{"step": "Implementation", "status": "inProgress"}])
         layer = get_channel_layer()
@@ -115,19 +113,16 @@ def test_sdk_event_persists_and_broadcasts_to_its_session(child, ephemeral, empt
         await agent._handle_stream_event(SimpleNamespace(method="turn/plan/updated", payload=payload))
         await target.arefresh_from_db()
         await root.arefresh_from_db()
-        if ephemeral:
-            assert target.tasks == {}
+        assert target.tasks["items"] == ([] if empty else [{"content": "Implementation", "status": "in_progress"}])
+        assert target.tasks["turn_id"] == "turn-live"
+        assert target.tasks["source"] == "turn/plan/updated"
+        assert target.tasks["explanation"] == "Done"
+        if child:
+            assert root.tasks == {}
         else:
-            assert target.tasks["items"] == ([] if empty else [{"content": "Implementation", "status": "in_progress"}])
-            assert target.tasks["turn_id"] == "turn-live"
-            assert target.tasks["source"] == "turn/plan/updated"
-            assert target.tasks["explanation"] == "Done"
-            if child:
-                assert root.tasks == {}
-            else:
-                message = await asyncio.wait_for(layer.receive(channel), timeout=2)
-                assert message["data"]["session"]["tasks"] == target.tasks
-        if not ephemeral and not empty:
+            message = await asyncio.wait_for(layer.receive(channel), timeout=2)
+            assert message["data"]["session"]["tasks"] == target.tasks
+        if not empty:
             for status in ("completed", "pending"):
                 update = TurnPlanUpdatedNotification(threadId=target.id, turnId="turn-next", explanation=None,
                                                      plan=[{"step": "Implementation", "status": status}])
@@ -176,7 +171,6 @@ def test_first_sdk_plan_waits_for_watcher_session_creation(monkeypatch):
         project = await Project.objects.acreate(id="late-plan-project")
         agent = CodexAgent.__new__(CodexAgent)
         agent.session_id = "late-plan"
-        agent.ephemeral = False
         payload = TurnPlanUpdatedNotification(threadId=agent.session_id, turnId="first-turn",
                                              plan=[{"step": "First plan", "status": "completed"}])
         await agent._handle_stream_event(SimpleNamespace(method="turn/plan/updated", payload=payload))

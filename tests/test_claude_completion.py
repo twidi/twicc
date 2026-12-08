@@ -18,9 +18,9 @@ from twicc.providers.claude_code.agent.agent import ClaudeCodeAgent
 from twicc.providers.helpers import AgentSettings
 
 
-def make_agent(*, ephemeral=False):
+def make_agent():
     agent = ClaudeCodeAgent("completion-claude", "project", "/tmp", AgentSettings(),
-                            AsyncMock(), AsyncMock(), AsyncMock(), ephemeral=ephemeral)
+                            AsyncMock(), AsyncMock(), AsyncMock())
     agent._broadcast_stream_event = AsyncMock()
     agent._broadcast_process_label = AsyncMock()
     agent._broadcast_process_tools = AsyncMock()

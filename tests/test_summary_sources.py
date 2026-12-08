@@ -215,7 +215,7 @@ def test_growing_source_uses_native_completion_and_active_floor(live_session, mo
         state='assistant_turn', _completion_source_floor=1,
         _completion_storage_incarnation=f.session.storage_incarnation,
         _completion_history_epoch=f.session.history_epoch,
-        ephemeral=False, _timeline_message_refs={}, _completion_openings={},
+        _timeline_message_refs={}, _completion_openings={},
     ))
     assert resolve(f.session).eligible  # An older unknown message remains usable.
     growing = resolve(f.session, 2)

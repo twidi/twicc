@@ -51,7 +51,6 @@ def _agent() -> ClaudeCodeAgent:
     """Build the small in-memory slice used by task tracking."""
     agent = ClaudeCodeAgent.__new__(ClaudeCodeAgent)
     agent.session_id = "session-1"
-    agent.ephemeral = False
     # Task events feed the turn trigger owner records (turn triggers spec, section 6).
     agent._turn_triggers = TurnTriggerTracker(track_lifecycle=True)
     agent._live_monitor_tasks = set()

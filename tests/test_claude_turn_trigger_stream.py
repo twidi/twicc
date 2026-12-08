@@ -411,7 +411,7 @@ def test_tracker_is_replaced_not_shared():
 
 
 # ----------------------------------------------------------------------
-# Rejected deliveries and ephemeral agents
+# Rejected deliveries
 # ----------------------------------------------------------------------
 
 
@@ -490,15 +490,3 @@ def test_landed_hybrid_first_paste_stays_pending(monkeypatch):
     hybrid._turn_trigger_note_delivery("h-first", "<twicc-cron-restart>restore")
     asyncio.run(hybrid._first_paste("<twicc-cron-restart>restore", None, None))
     assert [cause.key for cause in pending(hybrid)] == ["h-first"]
-
-
-@run_async
-async def test_ephemeral_agent_records_no_task_owner():
-    agent = make_agent()
-    agent.ephemeral = True
-    await feed(agent,
-               tool_use("toolu_b", "Bash", command="sleep 9", run_in_background=True),
-               system("task_started", task_id="b1", task_type="local_bash", tool_use_id="toolu_b",
-                      is_backgrounded=True),
-               system("task_notification", task_id="b1", status="completed", summary="done"))
-    assert agent._turn_triggers.is_empty

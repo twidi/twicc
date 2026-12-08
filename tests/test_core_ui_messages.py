@@ -170,7 +170,7 @@ def test_tagged_process_error_records_and_only_browser_timeline_exposes_metadata
     descriptor = ui_message('backend.questions.stale')
     error = 'Original English failure'
     agent = SimpleNamespace(
-        session_id=session.id, project_id=project.id, provider=Provider.CODEX, ephemeral=False,
+        session_id=session.id, project_id=project.id, provider=Provider.CODEX,
         process_run=None, kill_reason='error', error=error, error_ui_message=descriptor,
     )
     record_process_started(agent, resume=True)

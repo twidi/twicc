@@ -355,7 +355,6 @@ def build_dynamic_block(
     spawned_by_project_id: str | None = None,
     hidden: bool = False,
     annotations: dict | None = None,
-    ephemeral: bool = False,
     projectless_folder: str | None = None,
 ) -> str:
     """Compose the per-session context block from primitives.
@@ -379,23 +378,19 @@ def build_dynamic_block(
 
     lines.extend(["", "### Context", ""])
 
-    if session_id and not ephemeral:
+    if session_id:
         lines.append(f"- session_id: {session_id}")
 
     # Absolute, resolved root for session-scoped artifacts. Per-session
     # files live at ``<artifacts_base_dir>/<session_id>/<artifact_file_name>``;
     # the static addendum above references this base via ``{artifacts_base_dir}``.
-    if not ephemeral:
-        lines.append(f"- artifacts_base_dir: {get_artifacts_dir()}")
+    lines.append(f"- artifacts_base_dir: {get_artifacts_dir()}")
 
     # Absolute, resolved root for scratch files (throwaway work space, or a
     # shared folder for an orchestration tree). The per-session subdir is
     # pre-created at agent start; the static addendum above references this
     # base via ``{scratch_base_dir}``.
-    if not ephemeral:
-        lines.append(f"- scratch_base_dir: {get_scratch_dir()}")
-    else:
-        lines.append("- ephemeral: true")
+    lines.append(f"- scratch_base_dir: {get_scratch_dir()}")
 
     lines.append(f"- project: {_project_descriptor(project_id, directory=projectless_folder)}")
 
@@ -462,16 +457,13 @@ def compose_addendum(
     spawned_by_project_id: str | None = None,
     hidden: bool = False,
     annotations: dict | None = None,
-    ephemeral: bool = False,
-    ephemeral_temporary_folder: bool = False,
     projectless_folder: str | None = None,
 ) -> str:
     """Concatenate the static and dynamic blocks.
 
     Returns text ready to pass as ``append`` (Claude Code) or
     ``developer_instructions`` (Codex). See :func:`build_dynamic_block` for
-    the primitives. ``ephemeral_temporary_folder`` tells an ephemeral run that
-    it works in a temporary folder, deleted after the run.
+    the primitives.
     """
     dynamic = build_dynamic_block(
         provider=provider,
@@ -484,31 +476,8 @@ def compose_addendum(
         spawned_by_project_id=spawned_by_project_id,
         hidden=hidden,
         annotations=annotations,
-        ephemeral=ephemeral,
         projectless_folder=projectless_folder,
     )
-    if ephemeral:
-        if ephemeral_temporary_folder:
-            directory_text = (
-                "This run works in a temporary folder. TwiCC deletes the folder and its files when the run ends, "
-                "unless another session uses it. Put the full result in your final answer.\n"
-            )
-        else:
-            directory_text = (
-                "This run works in a directory that belongs to other sessions or to the project. "
-                "Files you write there stay after the run. Deliver the result in your final answer "
-                "or through requested changes in that directory.\n"
-            )
-        return (
-            "This run is ephemeral. TwiCC and the provider do not write a local session transcript.\n"
-            "There is no TwiCC session id, artifact directory, scratch directory, or TwiCC tool access.\n"
-            "The TwiCC CLI refuses commands from this run.\n"
-            + directory_text
-            + "Inherited MCP servers are disabled. Codex plugins are disabled for this run.\n\n"
-            + ("For Codex subagents, set fork_turns to 'none'; ephemeral threads cannot fork stored history.\n"
-               if provider == Provider.CODEX.value else "")
-            + dynamic + "\n"
-        )
     parts: list[str] = [STATIC_ADDENDUM]
     helpers = get_provider_helpers(Provider(provider))
     provider_static = helpers.SYSTEM_PROMPT_STATIC_ADDENDUM

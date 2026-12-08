@@ -128,14 +128,11 @@ class TestSnapshotShape:
         busy = base._replace(background_work_in_progress=build_background_work(shells=1))
         assert serialize_agent_info(busy)["background_work_in_progress"]["shells"] == 1
 
-    def test_a_dead_or_ephemeral_agent_reports_nothing(self):
+    def test_a_dead_agent_reports_nothing(self):
         agent = _claude_agent()
         agent._live_shell_tasks["b1"] = _shell()
         assert agent.background_work_snapshot()["shells"] == 1
         agent.state = AgentState.DEAD
-        assert agent.background_work_snapshot() is None
-        agent.state = AgentState.USER_TURN
-        agent.ephemeral = True
         assert agent.background_work_snapshot() is None
 
 

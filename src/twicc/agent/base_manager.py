@@ -131,7 +131,6 @@ class BaseAgentManager:
         # session_id -> id of the shell ending whose decision waits for the Session row.
         self._unadmitted_endings: dict[str, str] = {}
         self._final_title_checks: dict[str, TitleCheckRun] = {}
-        self._ephemeral_cleanup_tasks: set[asyncio.Task] = set()
         self._lock = asyncio.Lock()
         self._idle_rehome_stops: dict[str, asyncio.Event] = {}
         self._broadcast_callback: BroadcastCallback | None = None
@@ -190,7 +189,7 @@ class BaseAgentManager:
     def timeline_verified_message_refs(self, session_id: str) -> tuple[VerifiedMessageRef, ...] | None:
         """Copy verified interval identities before a live slice enters its worker."""
         agent = self._agents.get(session_id)
-        if agent is None or agent.ephemeral:
+        if agent is None:
             return None
         return tuple(
             VerifiedMessageRef(ref, agent.provider.value, opening[1], opening[2], opening[3])
@@ -202,7 +201,7 @@ class BaseAgentManager:
     def timeline_input_origins(self, session_id: str) -> list:
         """Copy exact sending origins on the live ingestion worker after source reading."""
         agent = self._agents.get(session_id)
-        if agent is None or agent.ephemeral:
+        if agent is None:
             return []
         return [*agent._timeline_origins_for_refs(list(agent._timeline_input_refs.values())),
                 *agent._timeline_context_inputs()]
@@ -556,10 +555,6 @@ class BaseAgentManager:
                     self._agents.clear()
                     logger.info("All agents shut down")
 
-            # Kill tasks acquire the manager lock: drain only after releasing it.
-            tasks = list(self._ephemeral_cleanup_tasks)
-            if tasks:
-                await asyncio.gather(*tasks, return_exceptions=True)
             ephemeral_runs.clear(self.provider.value)
 
             # Clear the stop event last so a future `_ensure_timeout_monitor_running`
@@ -622,7 +617,7 @@ class BaseAgentManager:
 
     async def _start_agent(
         self, session_id: str, project_id: str, cwd: str, text: str, resume: bool,
-        *, settings: AgentSettings, ephemeral: bool = False, ephemeral_admission=None,
+        *, settings: AgentSettings, ephemeral_admission=None,
         report_start_failure: bool = True, use_cron_cwd: bool = False,
         **start_kwargs: Any,
     ) -> str:
@@ -637,23 +632,20 @@ class BaseAgentManager:
                 if not use_cron_cwd:
                     cwd = directory or ""
         if not resume and ephemeral_admission is None:
-            ephemeral_admission = ephemeral_runs.reserve(session_id, self.provider.value, project_id, ephemeral=ephemeral)
-        ids = [session_id]
+            ephemeral_admission = ephemeral_runs.reserve(session_id, self.provider.value, project_id)
         succeeded = False
         try:
             if is_projectless(project_id) and (folder := session_folder_of(cwd)) is not None:
                 await self._prepare_session_folder(folder)
-            await self._check_launch_directory(session_id, cwd, ephemeral=ephemeral)
+            await self._check_launch_directory(session_id, cwd)
             canonical_id = await self._start_agent_with_admission(
                 session_id, project_id, cwd, text, resume, settings=settings,
-                ephemeral=ephemeral, ephemeral_admission=ephemeral_admission,
-                ephemeral_ids=ids, report_start_failure=report_start_failure, **start_kwargs,
+                ephemeral_admission=ephemeral_admission,
+                report_start_failure=report_start_failure, **start_kwargs,
             )
             succeeded = True
             return canonical_id
         finally:
-            if ephemeral:
-                ephemeral_runs.drain_buffers(*ids)
             await ephemeral_runs.finish(ephemeral_admission, failed=not succeeded)
 
     async def _prepare_session_folder(self, folder: str) -> None:
@@ -694,23 +686,21 @@ class BaseAgentManager:
             return
         await self._prepare_session_folder(folder)
 
-    async def _check_launch_directory(self, session_id: str, directory: str, *, ephemeral: bool) -> None:
+    async def _check_launch_directory(self, session_id: str, directory: str) -> None:
         """Refuse a launch whose directory is unusable, before any provider work."""
-        failure = await asyncio.to_thread(
-            launch_directory_failure, directory, provider=self.provider, ephemeral=ephemeral,
-        )
+        failure = await asyncio.to_thread(launch_directory_failure, directory, provider=self.provider)
         if failure is not None:
             logger.error("Agent launch refused for session %s: launch directory %s is unavailable", session_id, directory)
             raise failure
 
     def _classified_start_failure(
-        self, exc: Exception, *, session_id: str, directory: str, ephemeral: bool, report: bool,
+        self, exc: Exception, *, session_id: str, directory: str, report: bool,
     ) -> SendDeliveryError | None:
         """Log and classify a launch failure, or return ``None`` to let ``exc`` propagate unchanged."""
         if not report or isinstance(exc, SendDeliveryError):
             return None
-        log_start_failure(exc, session_id=session_id, ephemeral=ephemeral)
-        return classify_start_failure(exc, directory=directory, provider=self.provider, ephemeral=ephemeral)
+        log_start_failure(exc, session_id=session_id)
+        return classify_start_failure(exc, directory=directory, provider=self.provider)
 
     async def _start_agent_with_admission(
         self,
@@ -721,9 +711,7 @@ class BaseAgentManager:
         resume: bool,
         *,
         settings: AgentSettings,
-        ephemeral: bool = False,
         ephemeral_admission=None,
-        ephemeral_ids: list[str],
         prepared_attachments: PreparedAttachments | None = None,
         report_start_failure: bool = True,
         **start_kwargs: Any,
@@ -765,7 +753,7 @@ class BaseAgentManager:
                 "Creating agent for %s %s, project %s",
                 label, session_id, project_id,
             )
-            factory_kwargs: dict[str, Any] = {"ephemeral": True} if ephemeral else {}
+            factory_kwargs: dict[str, Any] = {}
             if prepared_attachments is not None:
                 factory_kwargs["prepared_attachments"] = prepared_attachments
                 factory_kwargs["initial_text"] = text
@@ -776,7 +764,7 @@ class BaseAgentManager:
                 )
             except Exception as exc:
                 failure = self._classified_start_failure(
-                    exc, session_id=session_id, directory=cwd, ephemeral=ephemeral, report=report_start_failure,
+                    exc, session_id=session_id, directory=cwd, report=report_start_failure,
                 )
                 if failure is not None:
                     raise failure from exc
@@ -794,13 +782,7 @@ class BaseAgentManager:
             try:
                 agent.report_start_failure = report_start_failure
                 if ephemeral_admission is not None:
-                    ephemeral_ids.append(agent.session_id)
                     ephemeral_runs.bind(ephemeral_admission, agent.session_id)
-                if ephemeral:
-                    agent.ephemeral_draft_id = session_id
-                    from twicc.pending_titles import pop_pending_title
-                    pop_pending_title(session_id)
-                    pop_pending_title(agent.session_id)
                 # Brand-new sessions: tell the frontend which canonical id is bound
                 # to its local draft, so it can reconcile (redirect or discard).
                 # On resume the frontend already knows the canonical id — skip it.
@@ -850,8 +832,7 @@ class BaseAgentManager:
                 failure = None
                 if isinstance(exc, Exception) and not getattr(agent, "handoff_attempted", False):
                     failure = self._classified_start_failure(
-                        exc, session_id=agent.session_id, directory=cwd, ephemeral=ephemeral,
-                        report=report_start_failure,
+                        exc, session_id=agent.session_id, directory=cwd, report=report_start_failure,
                     )
                 completion_token = start_kwargs.get("completion_token")
                 if failure is not None and completion_token:
@@ -860,14 +841,11 @@ class BaseAgentManager:
                 try:
                     await agent.note_interrupt_requested(stop=True)
                     await agent.interrupt_or_kill(reason=kill_reason)
-                except Exception as cleanup_error:
-                    if ephemeral:
-                        logger.error("Ephemeral startup cleanup failed (%s)", type(cleanup_error).__name__)
-                    else:
-                        logger.exception(
-                            "Cleanup interrupt_or_kill failed for session %s after start-up error",
-                            agent.session_id,
-                        )
+                except Exception:
+                    logger.exception(
+                        "Cleanup interrupt_or_kill failed for session %s after start-up error",
+                        agent.session_id,
+                    )
                 finally:
                     # The agent never runs: its lane closes once the cleanup's tasks end.
                     # ``getattr``, as for ``handoff_attempted``: agent test doubles have no lane.
@@ -960,8 +938,7 @@ class BaseAgentManager:
             agent.process_run = await asyncio.to_thread(persist)
             await asyncio.to_thread(record_process_started, agent, resume=resume)
 
-        admission = contextlib.nullcontext() if getattr(agent, "ephemeral", False) else storage_admission()
-        async with admission:
+        async with storage_admission():
             previous_agent = self._agents.get(session_id)
             if previous_agent is not None and previous_agent is not agent:
                 previous_agent._completion_terminate("ended")
@@ -971,15 +948,13 @@ class BaseAgentManager:
             agent._background_work_callback = self._persist_background_work
             ephemeral_runs.mark_registered(session_id)
             try:
-                if not getattr(agent, "ephemeral", False):
-                    await run_under_db_write_lock(_persist_run_and_start_timestamps, content_activity=True)
+                await run_under_db_write_lock(_persist_run_and_start_timestamps, content_activity=True)
             except BaseException:
                 if self._agents.get(session_id) is agent:
                     self._agents.pop(session_id, None)
                     ephemeral_runs.agent_ended(session_id)
                 raise
-        if not getattr(agent, "ephemeral", False):
-            await self._broadcast_session_updated(session_id)
+        await self._broadcast_session_updated(session_id)
 
         # Initial STARTING broadcast (state was set to STARTING in __init__).
         await self._on_state_change(agent)
@@ -1143,8 +1118,6 @@ class BaseAgentManager:
         if snapshot.turn_id in agent._completion_pending_publications:
             # Claimed closures can only use the transactional publication path.
             return False
-        if agent.ephemeral:
-            return True
         input_context = self.timeline_input_origins(agent.session_id)
 
         async def admitted():
@@ -1163,8 +1136,6 @@ class BaseAgentManager:
         input_context: list | None = None,
     ) -> bool:
         """Commit the journal and optional ProcessRun transition in one transaction."""
-        if agent.ephemeral:
-            return True
         if state is None:
             if snapshot.turn_id in agent._completion_pending_publications:
                 return False
@@ -1403,9 +1374,6 @@ class BaseAgentManager:
         """Freeze eligibility before admission; shells keep the general turn open."""
         if self._agents.get(agent.session_id) is not agent or agent._stop_requested:
             return
-        if agent.ephemeral:
-            await self._commit_completion(agent, lambda: agent.completion_controller.claim_due(candidate, asyncio.get_running_loop().time()))
-            return
         context = agent._completion_capture_ending(candidate, self.timeline_input_origins(agent.session_id))
         if context is None:
             return
@@ -1585,9 +1553,6 @@ class BaseAgentManager:
         return bound
 
     async def _cancel_ending(self, agent: BaseAgent, context: EndingContext, reason: str) -> None:
-        if agent.ephemeral:
-            return
-
         def cancel():
             from twicc.core.services.timeline_decisions import cancel_decision
 
@@ -1759,7 +1724,7 @@ class BaseAgentManager:
                 return await self._persist_completion_admitted(agent, snapshot, state=state)
 
             try:
-                committed = await admitted() if agent.ephemeral else await self._completion_write(agent, admitted)
+                committed = await self._completion_write(agent, admitted)
             except asyncio.CancelledError:
                 # The writer has drained, but its result can be hidden by outer
                 # cancellation. Retain the claim and reconcile it idempotently.
@@ -1832,8 +1797,7 @@ class BaseAgentManager:
         state_changed(agent.session_id)
         info = agent.get_info()
         final_title_run = None
-        if (info.state == AgentState.DEAD and not getattr(agent, "ephemeral", False)
-                and agent.kill_reason in {"manual", "force", "archived"}):
+        if info.state == AgentState.DEAD and agent.kill_reason in {"manual", "force", "archived"}:
             from twicc.title_ownership import authorize_final_title_check
 
             # Reserve before the first await. A newer registration revokes it.
@@ -1846,7 +1810,7 @@ class BaseAgentManager:
                 agent._completion_enabled and info.state == AgentState.USER_TURN
                 and agent._completion_committed_snapshot == agent.completion_controller.snapshot()
             )
-            if not getattr(agent, "ephemeral", False) and not already_committed:
+            if not already_committed:
                 await self._persist_process_run_transition(agent, info.state)
             if not self._completion_lifecycle_is_current(agent, guard):
                 return
@@ -1868,8 +1832,7 @@ class BaseAgentManager:
             # already lost regardless of the verify).
             self._cancel_pending_title_retry(agent.session_id)
             self._cancel_pending_title_verify(agent.session_id)
-            if not getattr(agent, "ephemeral", False):
-                await self._update_session_stopped_at(agent)
+            await self._update_session_stopped_at(agent)
             if not self._completion_lifecycle_is_current(agent, guard):
                 return
             self._cleanup_dead(agent)
@@ -1887,71 +1850,7 @@ class BaseAgentManager:
             # with no human present. No-op when the loops aren't paused.
             from twicc.usage_task import note_activity
             note_activity()
-            if not getattr(agent, "ephemeral", False):
-                await self._flush_pending_title(agent)
-        if (getattr(agent, "ephemeral", False)
-                and self._completion_lifecycle_is_current(agent, guard)):
-            await self._complete_ephemeral(agent, info.state)
-
-    @staticmethod
-    def _ephemeral_end_status(agent: BaseAgent, state: AgentState) -> tuple[str, str, str | None]:
-        """Return ``(status, text, error)`` of an ephemeral run that ends in ``state``.
-
-        ``USER_TURN``: ``stopped`` after a soft interrupt, else ``done``. ``DEAD``:
-        ``stopped`` for a deliberate stop, else ``error``. The error message is
-        set only for ``error``.
-        """
-        from .states import DELIBERATE_STOP_REASONS
-
-        if state == AgentState.USER_TURN:
-            status = "stopped" if agent.ephemeral_soft_interrupted else "done"
-        else:
-            status = "stopped" if agent.kill_reason in DELIBERATE_STOP_REASONS else "error"
-        error = (agent.error or agent.kill_reason) if status == "error" else None
-        return status, agent.ephemeral_final_text or "", error
-
-    async def _complete_ephemeral(self, agent: BaseAgent, state: AgentState) -> None:
-        if agent.ephemeral_result_emitted or state not in (AgentState.USER_TURN, AgentState.DEAD):
-            return
-        if state == AgentState.DEAD and agent.kill_reason == "shutdown":
-            return
-        from datetime import datetime, UTC
-        from channels.layers import get_channel_layer
-
-        agent.ephemeral_result_emitted = True
-        status, text, error = self._ephemeral_end_status(agent, state)
-        duration_ms = agent.ephemeral_usage.get("duration_ms")
-        if duration_ms is None:
-            duration_ms = round((time.monotonic() - agent.ephemeral_started_monotonic) * 1000)
-        frame = {
-            "type": "ephemeral_result", "session_id": agent.session_id,
-            "project_id": agent.project_id, "provider": agent.provider.value,
-            "status": status, "text": text,
-            "error": error,
-            "cost_usd": agent.ephemeral_usage.get("cost_usd"),
-            "duration_ms": duration_ms,
-            "finished_at": datetime.now(UTC).isoformat(),
-        }
-        if status == "error" and getattr(agent, "error_ui_message", None) is not None:
-            frame["error_ui_message"] = agent.error_ui_message
-        try:
-            layer = get_channel_layer()
-            if layer is not None:
-                await layer.group_send("updates", {"type": "broadcast", "data": frame})
-        finally:
-            if state == AgentState.USER_TURN:
-                self._spawn_ephemeral_done_kill(agent)
-
-    def _spawn_ephemeral_done_kill(self, agent: BaseAgent) -> None:
-        """Stop an ephemeral run whose single turn ended: it accepts no other message."""
-        task = agent._spawn(self.kill_agent(agent.session_id, reason="ephemeral-done"))
-        self._ephemeral_cleanup_tasks.add(task)
-        task.add_done_callback(self._ephemeral_cleanup_done)
-
-    def _ephemeral_cleanup_done(self, task: asyncio.Task) -> None:
-        self._ephemeral_cleanup_tasks.discard(task)
-        if not task.cancelled() and task.exception() is not None:
-            logger.error("Ephemeral agent cleanup failed (%s)", type(task.exception()).__name__)
+            await self._flush_pending_title(agent)
 
     async def _flush_pending_title(self, agent: BaseAgent) -> None:
         """Persist any pending session title once the agent reaches ASSISTANT_TURN.
@@ -2228,7 +2127,7 @@ class BaseAgentManager:
         try:
             await self._broadcast_callback(info)
         except Exception as e:
-            logger.error("Error broadcasting state change: %s", type(e).__name__ if info.extra and info.extra.get("ephemeral") else e)
+            logger.error("Error broadcasting state change: %s", e)
 
     async def _persist_background_work(
         self, agent: BaseAgent, snapshot: dict | None,
@@ -2242,10 +2141,10 @@ class BaseAgentManager:
         ``last_state_change_at`` for a state that did not change. The value
         written is the agent's snapshot read once the lock is held, not
         ``snapshot``: writes queue behind the lock, and a queued older value
-        must not land after a newer one. No-op without a row (ephemeral run,
-        or a DEAD row already deleted).
+        must not land after a newer one. No-op without a row (a DEAD row
+        already deleted).
         """
-        if agent.process_run is None or getattr(agent, "ephemeral", False):
+        if agent.process_run is None:
             return
 
         from twicc.agent.timeline_hooks import record_process_changes, snapshot_of
@@ -2780,7 +2679,6 @@ class BaseAgentManager:
         *,
         resume: bool,
         settings: AgentSettings,
-        ephemeral: bool = False,
         **kwargs: Any,
     ) -> BaseAgent:
         """Factory hook: build a provider-specific agent instance.

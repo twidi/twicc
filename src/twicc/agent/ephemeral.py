@@ -20,7 +20,7 @@ class Admission(NamedTuple):
     provider: str
     project_id: str
     owner: object
-    ephemeral: bool = True
+    ephemeral: bool = False
     # An ephemeral run created by an agent (CLI or MCP): the interface never shows it.
     agent_created: bool = False
 
@@ -57,7 +57,7 @@ def check_readonly(session_id: str, admission: Admission | None = None, *, creat
 
 
 def reserve(
-    session_id: str, provider: str, project_id: str, *, ephemeral: bool = True, agent_created: bool = False,
+    session_id: str, provider: str, project_id: str, *, ephemeral: bool = False, agent_created: bool = False,
 ) -> Admission:
     check_readonly(session_id, creation=True)
     admission = Admission(session_id, provider, project_id, object(), ephemeral, agent_created)

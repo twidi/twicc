@@ -34,7 +34,7 @@ def capture_title_run(session_id: str, provider: Provider | None = None) -> Titl
     for candidate in (provider,) if provider is not None else Provider:
         manager = registry.get(candidate)
         agent = getattr(manager, "_agents", {}).get(session_id)
-        if agent is not None and agent.state != AgentState.DEAD and not getattr(agent, "ephemeral", False):
+        if agent is not None and agent.state != AgentState.DEAD:
             return TitleCheckRun(session_id, candidate, manager, agent)
     return None
 

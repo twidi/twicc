@@ -26,15 +26,6 @@ REASON_PERMISSION_DENIED = "permission_denied"
 REASON_START_FAILED = "start_failed"
 
 
-def _ephemeral_failure(reason: str) -> AgentStartError:
-    """Build the generic failure of an ephemeral run, which must reveal nothing."""
-    return AgentStartError(
-        "The ephemeral run could not start.",
-        reason=reason,
-        ui_message=ui_message("backend.agent.ephemeralStartFailed"),
-    )
-
-
 def _provider_label(provider: Provider) -> str:
     # Imported here: twicc.agent must not import the provider packages at module load.
     from twicc.providers.helpers import get_provider_helpers
@@ -68,14 +59,10 @@ def _own_ui_message(exc: BaseException) -> dict | None:
     return descriptor
 
 
-def launch_directory_failure(
-    directory: str, *, provider: Provider, ephemeral: bool = False,
-) -> AgentStartError | None:
+def launch_directory_failure(directory: str, *, provider: Provider) -> AgentStartError | None:
     """Return the failure for an unusable launch directory, or ``None`` if it exists."""
     if os.path.isdir(directory):
         return None
-    if ephemeral:
-        return _ephemeral_failure(REASON_WORKING_DIRECTORY_MISSING)
     label = _provider_label(provider)
     return AgentStartError(
         f"{label} did not start: the working directory {directory} does not exist.",
@@ -87,9 +74,7 @@ def launch_directory_failure(
     )
 
 
-def classify_start_failure(
-    exc: BaseException, *, directory: str, provider: Provider, ephemeral: bool = False,
-) -> SendDeliveryError:
+def classify_start_failure(exc: BaseException, *, directory: str, provider: Provider) -> SendDeliveryError:
     """Turn a launch exception into the error reported to the user.
 
     A :class:`SendDeliveryError` already carries its own report, so it is
@@ -99,7 +84,7 @@ def classify_start_failure(
     if isinstance(exc, SendDeliveryError):
         return exc
 
-    directory_failure = launch_directory_failure(directory, provider=provider, ephemeral=ephemeral)
+    directory_failure = launch_directory_failure(directory, provider=provider)
     if directory_failure is not None:
         return directory_failure
 
@@ -118,9 +103,6 @@ def classify_start_failure(
         reason = REASON_PERMISSION_DENIED
     else:
         reason = REASON_START_FAILED
-
-    if ephemeral:
-        return _ephemeral_failure(reason)
 
     label = _provider_label(provider)
     key = f"backend.agent.startFailed.{reason}"
@@ -146,9 +128,6 @@ def classify_start_failure(
     )
 
 
-def log_start_failure(exc: BaseException, *, session_id: str, ephemeral: bool) -> None:
-    """Log a start failure. An ephemeral failure logs only the exception type."""
-    if ephemeral:
-        logger.error("Ephemeral agent failed to start (%s)", type(exc).__name__)
-    else:
-        logger.error("Agent failed to start for session %s", session_id, exc_info=exc)
+def log_start_failure(exc: BaseException, *, session_id: str) -> None:
+    """Log a start failure."""
+    logger.error("Agent failed to start for session %s", session_id, exc_info=exc)

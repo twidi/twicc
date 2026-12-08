@@ -236,7 +236,7 @@ def test_codex_first_ending_admission_uses_native_id(bridge, monkeypatch):
     monkeypatch.setattr(manager, '_register_and_start', register)
     async def scenario():
         await manager._start_agent_with_admission('draft-id', 'completion-p', '/tmp', 'hello', False,
-            settings=AgentSettings(), ephemeral_ids=[])
+            settings=AgentSettings())
     asyncio.run(scenario())
     assert list(TimelineDecision.objects.values_list('session_id', flat=True)) == ['canonical-id']
     assert LogicalTurnInput.objects.get(pk=token).turn.session_id == 'canonical-id'

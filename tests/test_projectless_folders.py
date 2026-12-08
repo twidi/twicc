@@ -477,6 +477,6 @@ def test_claude_run_keeps_auto_memory(monkeypatch, tmp_path, case):
 
     cwd = make_folder() if case == "projectless_folder" else str(tmp_path)
 
-    env = start_claude_agent(monkeypatch, cwd, ephemeral=False).options.env
+    env = start_claude_agent(monkeypatch, cwd).options.env
 
     assert "CLAUDE_CODE_DISABLE_AUTO_MEMORY" not in env

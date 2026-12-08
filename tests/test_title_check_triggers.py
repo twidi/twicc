@@ -166,12 +166,12 @@ def test_live_request_requires_indexed_top_level_ready_session(tmp_path, monkeyp
     assert requests == []
 
 
-def manager_agent(provider, session, *, ephemeral=False):
+def manager_agent(provider, session):
     module = importlib.import_module(f"twicc.providers.{provider.value}.agent.manager")
     name = "ClaudeCodeAgentManager" if provider == Provider.CLAUDE_CODE else "CodexAgentManager"
     manager = getattr(module, name)()
     agent_class = type("TriggerAgent", (BaseAgent,), {"provider": provider})
-    agent = agent_class(session.id, session.project_id, "/tmp/title-project", AgentSettings(), ephemeral=ephemeral)
+    agent = agent_class(session.id, session.project_id, "/tmp/title-project", AgentSettings())
     agent._old_runs_purged = True
     agent._first_user_turn_reached = True
     manager._agents[session.id] = agent
@@ -238,18 +238,6 @@ def test_dead_requests_only_deliberate_stop_after_real_manager_cleanup(monkeypat
     assert session.last_stopped_at is not None
     assert not ProcessRun.objects.filter(session_id=session.id).exists()
     assert recorded == ([(session.id, True)] if reason in {"manual", "force", "archived"} else [])
-
-
-@pytest.mark.parametrize("provider", list(Provider))
-@pytest.mark.parametrize("reason", ["manual", "force"])
-def test_ephemeral_dead_never_requests_title(requests, provider, reason):
-    session = SimpleNamespace(id="ephemeral", project_id="ephemeral-project")
-    manager, agent = manager_agent(provider, session, ephemeral=True)
-    agent._set_state(AgentState.DEAD)
-    agent.kill_reason = reason
-    run_with_direct_writes(lambda: manager._on_state_change(agent))
-    assert requests == []
-    assert not Session.objects.filter(id=session.id).exists()
 
 
 @pytest.mark.parametrize("provider", list(Provider))

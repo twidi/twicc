@@ -32,10 +32,7 @@ there wins over the inherited environment). The provider home keys
 is read ONLY from the environment because it locates the file. The secret keys
 (:data:`ENV_SECRET_KEYS`) are read ONLY from that file too, and never reach
 ``os.environ``: :func:`get_env_secret` serves them from memory. Design:
-docs/plans/2026-09-02-provider-home-dirs-design.md. The ephemeral run marker
-(:data:`EPHEMERAL_RUN_ENV`) is environment-only too: the
-file must neither set it (every CLI command would be refused) nor clear it (the
-CLI of an ephemeral run would escape its refusal).
+docs/plans/2026-09-02-provider-home-dirs-design.md.
 """
 
 import hashlib
@@ -48,20 +45,9 @@ from twicc.core.enums import Provider
 # Environment variable name to override the data directory
 TWICC_DATA_DIR_ENV = "TWICC_DATA_DIR"
 
-# The marker of an ephemeral run (design 2026-12-06 §4.4, §6). TwiCC sets it on the
-# agent process of every ephemeral run (Claude Code ``env`` option, Codex app-server
-# ``env`` and shell environment policy), so every process the run starts inherits
-# it, at any depth. ``twicc.cli.main`` refuses every command from a process that
-# carries it (``ephemeral_caller_unsupported``). A run that clears the variable
-# itself escapes the refusal: an accepted limitation. Defined here because every
-# ``twicc`` process already loads this module.
-EPHEMERAL_RUN_ENV = "TWICC_EPHEMERAL_RUN"
-EPHEMERAL_RUN_VALUE = "1"
-
 # Keys read ONLY from the inherited environment: a ``.env`` line for them is
-# skipped with a warning. ``TWICC_DATA_DIR`` locates the file itself;
-# ``TWICC_EPHEMERAL_RUN`` marks the processes of an ephemeral run.
-ENV_ONLY_KEYS: tuple[str, ...] = (TWICC_DATA_DIR_ENV, EPHEMERAL_RUN_ENV)
+# skipped with a warning. ``TWICC_DATA_DIR`` locates the file itself.
+ENV_ONLY_KEYS: tuple[str, ...] = (TWICC_DATA_DIR_ENV,)
 
 # Default data directory (same pattern as the providers' ``~/.claude/`` / ``~/.codex/``)
 DEFAULT_DATA_DIR = Path.home() / ".twicc"
@@ -138,8 +124,7 @@ def ensure_env_loaded() -> None:
     except the environment-only keys (:data:`ENV_ONLY_KEYS`), skipped with a
     warning: ``TWICC_DATA_DIR`` locates the file (honouring it from the file would
     move every later :func:`get_data_dir` away from the directory the
-    configuration came from), and ``TWICC_EPHEMERAL_RUN`` marks an ephemeral run
-    (the file must neither set nor clear it).
+    configuration came from).
 
     The provider home keys (:data:`PROVIDER_HOME_KEYS`) are ``.env``-exclusive:
     an inherited value for a key the file does not define — or defines without

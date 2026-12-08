@@ -4292,8 +4292,6 @@
     "backend.codex.compactionFailed": "La compactación falló: {diagnostic}",
     "backend.codex.deliveryUncertain": "La entrega del mensaje sigue sin resolverse; no reintentes",
     "backend.codex.deliveryUnresolved": "La entrega sigue sin resolverse",
-    "backend.codex.ephemeralCommandUnsupported": "Los comandos no están disponibles en ejecuciones efímeras",
-    "backend.codex.ephemeralSubagentsUnavailable": "No se pudieron observar los subagentes efímeros",
     "backend.codex.exitCode": "Código de salida {code}",
     "backend.codex.goalContinuationEnded": "No se puede dirigir: la continuación del objetivo ha terminado",
     "backend.codex.goalContinuationFailed": "La continuación del objetivo falló: {diagnostic}",

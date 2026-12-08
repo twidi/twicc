@@ -120,7 +120,7 @@ def _session_rows():
 def session(env):
     # The same two rows for every test: created once per run (see ``tests/row_snapshots.py``).
     session = own_copies(built_once("title_automation.session", _session_rows))
-    env.agents[session.id] = SimpleNamespace(state=AgentState.USER_TURN, ephemeral=False)
+    env.agents[session.id] = SimpleNamespace(state=AgentState.USER_TURN)
     return session
 
 
@@ -151,7 +151,7 @@ def test_external_session_never_generates_or_changes_cadence(env, session, provi
 @pytest.mark.parametrize("change", ["stop", "dead", "resume"])
 def test_generation_result_from_previous_agent_is_discarded(env, session, provider, change):
     Session.objects.filter(pk=session.pk).update(provider=provider)
-    env.agents[session.id] = SimpleNamespace(state=AgentState.USER_TURN, ephemeral=False)
+    env.agents[session.id] = SimpleNamespace(state=AgentState.USER_TURN)
 
     async def replace_agent():
         if change == "dead":
@@ -159,7 +159,7 @@ def test_generation_result_from_previous_agent_is_discarded(env, session, provid
             return
         env.agents.pop(session.id)
         if change == "resume":
-            env.agents[session.id] = SimpleNamespace(state=AgentState.USER_TURN, ephemeral=False)
+            env.agents[session.id] = SimpleNamespace(state=AgentState.USER_TURN)
 
     env.generation_hook = replace_agent
     run(env, session)

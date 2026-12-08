@@ -552,15 +552,15 @@ def test_restart_without_a_waiting_caller_notifies_then_raises(sessions):
     )
 
 
-@pytest.mark.parametrize("ephemeral, expected", [(False, True), (True, False)])
-def test_create_report_flag_follows_ephemeral(sessions, ephemeral, expected):
+def test_a_creation_reports_its_start_failure(sessions):
     from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
     from twicc.providers.helpers import AgentSettings
 
     manager = ClaudeCodeAgentManager()
     manager._start_agent = AsyncMock(return_value="draft")
-    asyncio.run(manager.create_session("draft", PROJECT_ID, "/tmp", "hi", AgentSettings(), ephemeral=ephemeral))
-    assert manager._start_agent.await_args.kwargs["report_start_failure"] is expected
+    asyncio.run(manager.create_session("draft", PROJECT_ID, "/tmp", "hi", AgentSettings()))
+    # The default of ``_start_agent``: a creation always has a caller that waits for its launch.
+    assert manager._start_agent.await_args.kwargs.get("report_start_failure", True) is True
 
 
 def test_the_hybrid_terminal_is_refused(sessions, settings, monkeypatch):

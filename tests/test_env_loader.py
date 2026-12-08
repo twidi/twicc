@@ -144,28 +144,6 @@ def test_twicc_data_dir_in_file_is_skipped(env_loader, tmp_path):
     assert paths.get_data_dir() == tmp_path.resolve()
 
 
-@pytest.mark.parametrize(
-    ("inherited", "line"),
-    [(None, "TWICC_EPHEMERAL_RUN=1"), ("1", "TWICC_EPHEMERAL_RUN="), ("1", "TWICC_EPHEMERAL_RUN=0")],
-    ids=["file-sets", "file-clears", "file-changes"],
-)
-def test_ephemeral_run_marker_in_file_is_skipped(env_loader, inherited, line):
-    """The ``.env`` neither marks every process nor clears the marker of an ephemeral run."""
-    if inherited is None:
-        os.environ.pop(paths.EPHEMERAL_RUN_ENV, None)
-    else:
-        os.environ[paths.EPHEMERAL_RUN_ENV] = inherited
-    env_loader.write_text(f"{line}\nTWICC_PORT=3500\n")
-    paths.ensure_env_loaded()
-    # Local values: a failed assertion on ``os.environ`` itself would print the whole environment.
-    marker, port = os.environ.get(paths.EPHEMERAL_RUN_ENV), os.environ.get("TWICC_PORT")
-    assert marker == inherited
-    assert port == "3500"
-    assert paths.get_env_load_warnings() == [
-        f"Ignoring TWICC_EPHEMERAL_RUN in {env_loader}: environment-only",
-    ]
-
-
 def test_warnings_are_a_copy(env_loader):
     os.environ["CODEX_HOME"] = "/inherited"
     paths.ensure_env_loaded()

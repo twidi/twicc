@@ -381,7 +381,7 @@ def test_registration_failure_unwinds_only_proven_prelaunch_attachment(context, 
             else:
                 assert manager._resolve_title_process(row.id) is None
                 assert worker.coordinator.process_token(row.id) is None
-                successor = SimpleNamespace(session_id=row.id, ephemeral=False)
+                successor = SimpleNamespace(session_id=row.id)
                 await manager._register_and_start(successor, 'prompt', resume=True)
                 assert calls == [agent, successor]
                 assert manager._resolve_title_process(row.id).agent is successor
