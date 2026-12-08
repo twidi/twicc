@@ -19,14 +19,6 @@ import { SHORTCUT } from '../utils/shortcutRegistry'
 import { isShortcutEnabled } from '../utils/shortcutGate'
 import '@xterm/xterm/css/xterm.css'
 
-// Hybrid CLI terminals (contextKey "h:<session_id>") never go below this
-// column count: the font shrinks instead (see fitTerminal), down to the
-// floor below which fewer columns are accepted rather than unreadable text.
-// Kept fairly low so the embedded terminal stays usable when the client
-// window is narrow (the tmux session is still born at 80x24 — only an opened,
-// narrow on-screen pane drives it below that).
-const HYBRID_MIN_COLS = 40
-const HYBRID_MIN_FONT_SIZE = 10
 // Trailing debounce for container-resize refits. During a live drag the
 // ResizeObserver fires every frame, and every column change reflows the whole
 // xterm scrollback AND makes tmux re-wrap its history server-side — fitting
@@ -325,12 +317,8 @@ export function useTerminal(contextKey, terminalIndex = 0, { sessionId = null, p
      * Check whether tmux should actually be used for this terminal.
      * Tmux is skipped for draft and archived sessions.
      * For project/workspace/global terminals, tmux is always available (if enabled).
-     * Hybrid terminals ('h:' context) are tmux BY DEFINITION (they attach to
-     * the hybrid agent's own tmux session), overriding both the user's tmux
-     * setting and the draft/archived guard.
      */
     function shouldUseTmux() {
-        if (contextKey?.startsWith('h:')) return true
         if (!settingsStore.isTerminalUseTmux) return false
         if (sessionId) {
             const session = dataStore.getSession(sessionId)
@@ -349,14 +337,7 @@ export function useTerminal(contextKey, terminalIndex = 0, { sessionId = null, p
         const wsProtocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
         let path
         const params = new URLSearchParams()
-        if (contextKey?.startsWith('h:')) {
-            // Hybrid terminal: global URL pattern + name, attach-only on the
-            // backend (never creates a tmux session). sessionId may be set
-            // for store lookups but must NOT route to the session-terminal
-            // URL (that one owns the 's:' shell-terminal namespace).
-            path = `${terminalIndex}`
-            params.set('name', contextKey)
-        } else if (sessionId) {
+        if (sessionId) {
             // Session terminal: /ws/terminal/<projectId>/<sessionId>/<index>/
             const pid = projectId || dataStore.getSession(sessionId)?.project_id || '_'
             path = `${pid}/${sessionId}/${terminalIndex}`
@@ -1118,25 +1099,15 @@ export function useTerminal(contextKey, terminalIndex = 0, { sessionId = null, p
         if (!terminal || lines === 0) return
 
         if (paneAlternate.value) {
-            // Alternate screen inside tmux — two sub-cases.
+            // Alternate screen inside tmux (vim, less, htop…): arrow keys, one
+            // per line. SS3 sequences when application cursor mode is active
+            // (DECCKM).
             detectAlternateScrollResult(lines, 'tmux+alternate')
-            if (contextKey?.startsWith('h:')) {
-                // Hybrid Claude CLI in its fullscreen renderer (alternate screen):
-                // the conversation scrolls on PgUp/PgDn — the arrow keys drive the
-                // composer, not the scrollback, so they'd be swallowed. Send one
-                // half-page key per call (direction from the sign); this renderer
-                // has no finer keyboard scroll in normal mode. The physical
-                // PgUp/PgDn the user types still passes straight through to the CLI.
-                wsSend({ type: 'input', data: lines > 0 ? '\x1b[6~' : '\x1b[5~' })
-            } else {
-                // Any other alt-screen app (vim, less, htop…): arrow keys, one per
-                // line. SS3 sequences when application cursor mode is active (DECCKM).
-                const appCursor = terminal?.modes?.applicationCursorKeysMode ?? false
-                const key = lines > 0
-                    ? (appCursor ? '\x1bOB' : '\x1b[B')
-                    : (appCursor ? '\x1bOA' : '\x1b[A')
-                wsSend({ type: 'input', data: key.repeat(Math.abs(lines)) })
-            }
+            const appCursor = terminal?.modes?.applicationCursorKeysMode ?? false
+            const key = lines > 0
+                ? (appCursor ? '\x1bOB' : '\x1b[B')
+                : (appCursor ? '\x1bOA' : '\x1b[A')
+            wsSend({ type: 'input', data: key.repeat(Math.abs(lines)) })
         } else if (shouldUseTmux()) {
             // Shell prompt inside tmux: use backend tmux command to scroll
             // exactly N lines in copy-mode, bypassing tmux's mouse handling
@@ -1512,29 +1483,17 @@ export function useTerminal(contextKey, terminalIndex = 0, { sessionId = null, p
         }
     }
 
-    // Hybrid CLI terminals enforce a minimum column count (HYBRID_MIN_COLS):
-    // the Claude TUI degrades below it, the embedded pane drives the tmux
-    // window size for every attached client (a narrow attach would shrink
-    // other clients too), and the backend's composer-ready detection gets a
-    // wider safety margin. The floor is set low enough to keep a narrow client
-    // window usable — when the container is too narrow for the user's font
-    // size, shrink the font (down to HYBRID_MIN_FONT_SIZE) instead of dropping
-    // below it.
-    const enforcedMinCols = contextKey?.startsWith('h:') ? HYBRID_MIN_COLS : null
-
     /**
      * Fit the terminal to its container.
      *
-     * Always restarts from the user's configured font size, so widening the
-     * container restores it; for hybrid terminals, then shrinks the font
-     * until the minimum column count fits or the font floor is reached.
-     * Intermediate fits send nothing over the WS — callers emit a single
-     * resize message with the final dimensions.
+     * Always uses the user's configured font size. Intermediate fits send
+     * nothing over the WS — callers emit a single resize message with the
+     * final dimensions.
      */
     function fitTerminal() {
         if (!fitAddon || !terminal) return
-        // Hidden or detached container — minimized hybrid block (display:none)
-        // or KeepAlive-cached view (subtree out of the document): bail out
+        // Hidden or detached container — a display:none ancestor or a
+        // KeepAlive-cached view (subtree out of the document): bail out
         // before touching ANYTHING, font size included. The FitAddon cannot
         // measure it (display:none even resolves the container's percentage
         // height to a bogus pixel value, yielding a ~10-column terminal), and
@@ -1557,31 +1516,11 @@ export function useTerminal(contextKey, terminalIndex = 0, { sessionId = null, p
         // char metrics change, the DOM renderer rebuilds itself and re-probes
         // glyph widths through forced layouts), so never touch the font
         // speculatively. Measure at the CURRENT font (proposeDimensions()
-        // only reads), derive the single target size arithmetically (columns
-        // scale ~1/fontSize), and apply at most one font change — none at
-        // all when the target is unchanged, which is the common case for
-        // resizes that keep the panel width. The previous implementation
-        // reset to the user font then probed downward with a fit() at every
-        // step: two to three full rebuild+reflow cycles per call.
+        // only reads) and change the font only when it differs from the
+        // user's configured size.
         let dims = fitAddon.proposeDimensions()
         if (!dims || isNaN(dims.cols) || isNaN(dims.rows)) return
-        if (enforcedMinCols) {
-            const current = terminal.options.fontSize
-            // Largest font size <= the user's that still fits the minimum
-            // column count, derived from the current measurement.
-            let target = Math.floor(current * dims.cols / enforcedMinCols)
-            target = Math.max(HYBRID_MIN_FONT_SIZE, Math.min(userSize, target))
-            if (target !== current) {
-                terminal.options.fontSize = target
-                dims = fitAddon.proposeDimensions()
-            }
-            // The 1/fontSize estimate can be one step optimistic (cell
-            // metrics round per font size); correct downward if needed.
-            while (dims && dims.cols < enforcedMinCols && terminal.options.fontSize > HYBRID_MIN_FONT_SIZE) {
-                terminal.options.fontSize -= 1
-                dims = fitAddon.proposeDimensions()
-            }
-        } else if (terminal.options.fontSize !== userSize) {
+        if (terminal.options.fontSize !== userSize) {
             terminal.options.fontSize = userSize
             dims = fitAddon.proposeDimensions()
         }

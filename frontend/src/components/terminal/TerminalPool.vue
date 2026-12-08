@@ -4,9 +4,6 @@
 // panel currently displays it (by element ref, so a panel docked anywhere — or
 // itself teleported into a dock — still works). Unclaimed instances stay alive
 // in the off-screen holder. See stores/terminalPool.js. Mounted once in App.vue.
-//
-// Hybrid CLI terminals ('h:' context) are NOT pooled — they live inline in
-// HybridTerminalBlock and never participate in attach/move.
 import { computed } from 'vue'
 import { useTerminalPoolStore } from '../../stores/terminalPool'
 import TerminalInstance from './TerminalInstance.vue'

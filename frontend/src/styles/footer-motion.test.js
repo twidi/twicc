@@ -125,13 +125,12 @@ function elements(nodes, out = []) {
 
 const GOAL = '../components/message/GoalBlock.vue'
 const PENDING = '../components/message/PendingRequestForm.vue'
-const TERMINAL = '../components/message/HybridTerminalBlock.vue'
 const COMPOSER = '../components/message/MessageInput.vue'
 const LIST = '../components/session/detail/SessionItemsList.vue'
 const LEAVING_FORM = '.pending-request-form:not([data-footer-leaving] *)'
 
 test('1. .footer-block { display: flow-root } pinned whole in each block\'s scoped style (§4.2)', () => {
-    for (const file of [GOAL, PENDING, TERMINAL]) {
+    for (const file of [GOAL, PENDING]) {
         const style = scopedStyleOf(read(file))
         assertPinned(rule(parseAll(style), ['.footer-block'], topLevel), 'display: flow-root;', `${file} .footer-block`)
         const id = 'data-v-7d7d7d7d'
@@ -145,7 +144,6 @@ test('2. one root div.footer-block holding the divider; the root comments moved 
     const expectations = [
         [GOAL, { 'v-if': 'goal', ref: 'wrapperRef', class: 'footer-block' }, 'goal-block'],
         [PENDING, { ref: 'wrapperRef', class: 'footer-block' }, 'pending-request-form'],
-        [TERMINAL, { ref: 'wrapperRef', class: 'footer-block' }, 'hybrid-terminal-block'],
     ]
     for (const [file, rootAttrs, blockClass] of expectations) {
         const roots = templateRoots(read(file))
@@ -166,8 +164,6 @@ test('2. one root div.footer-block holding the divider; the root comments moved 
         const [root] = templateRoots(read(file))
         assert.ok(root.children.some((n) => n.type === 3 && n.content.includes(text)), `${file}: the comment is inside the wrapper`)
     }
-    const terminalDivider = templateRoots(read(TERMINAL))[0].children.find((n) => n.tag === 'wa-divider')
-    assert.equal(attrsOf(terminalDivider)['v-if'], 'isVisible', 'the terminal divider keeps its v-if')
 })
 
 test('3. each block calls useFooterBlockMotion with its shape (§4.2 table)', () => {
@@ -176,8 +172,6 @@ test('3. each block calls useFooterBlockMotion with its shape (§4.2 table)', ()
             'useFooterBlockMotion({ wrapperRef, blockRef, shape: footerShape, maximized: isMaximized, })'],
         [PENDING, "const footerShape = computed(() => isMinimized.value ? 'minimized' : 'normal')",
             'useFooterBlockMotion({ wrapperRef, blockRef: rootRef, shape: footerShape, maximized: isMaximized, })'],
-        [TERMINAL, "const footerShape = computed(() => isClosed.value ? (calloutShown.value ? 'callout' : 'closed') : 'open')",
-            'useFooterBlockMotion({ wrapperRef, blockRef, shape: footerShape, maximized: isMaximized, })'],
         [COMPOSER, "const footerShape = computed(() => collapsed.value ? 'collapsed' : 'open')",
             'const { animating } = useFooterBlockMotion({ wrapperRef: rootRef, shape: footerShape, beforeMeasure: beforeFooterMeasure, onSettled: recomputeIsTall, })'],
     ]
@@ -188,9 +182,7 @@ test('3. each block calls useFooterBlockMotion with its shape (§4.2 table)', ()
         assert.ok(script.includes("import { useFooterBlockMotion } from '../../composables/useFooterMotion.js'"), `${file}: import`)
         assert.ok(script.indexOf(shape) < script.indexOf('useFooterBlockMotion({'), `${file}: the shape is declared before the call`)
     }
-    for (const file of [GOAL, TERMINAL]) {
-        assert.ok(collapse(scriptOf(read(file))).includes('const wrapperRef = ref(null) const blockRef = ref(null)'), `${file}: refs`)
-    }
+    assert.ok(collapse(scriptOf(read(GOAL))).includes('const wrapperRef = ref(null) const blockRef = ref(null)'), `${GOAL}: refs`)
     assert.ok(collapse(scriptOf(read(PENDING))).includes('const wrapperRef = ref(null)'))
 })
 
@@ -227,23 +219,25 @@ test('5. SessionItemsList: Transition wrappers, explicit notice v-if, banners (�
     const transitions = all.filter((n) => n.tag === 'Transition' && attrsOf(n)['@enter'] === 'footerEnter')
     assert.deepEqual(
         transitions.map((n) => n.children.filter((c) => c.type === 1).map((c) => c.tag)),
-        [['PendingRequestForm'], ['GoalBlock'], ['PendingRequestForm'], ['HybridTerminalBlock']],
-        'the four instances, each alone in its Transition',
+        [['PendingRequestForm'], ['GoalBlock'], ['PendingRequestForm']],
+        'the three instances, each alone in its Transition',
     )
     for (const t of transitions) {
         assert.deepEqual(attrsOf(t), { ':css': 'false', '@enter': 'footerEnter', '@leave': 'footerLeave' })
         const [child] = t.children.filter((c) => c.type === 1)
         assert.ok('v-if' in attrsOf(child) && 'ref' in attrsOf(child), `${child.tag}: v-if and ref stay on the component`)
     }
-    const terminal = attrsOf(all.find((n) => n.tag === 'HybridTerminalBlock'))
-    assert.equal(terminal['v-if'], 'isHybridSession && !parentSessionId && settingsStore.isClaudeHybridEnabled')
+    assert.ok(!all.some((n) => n.tag === 'HybridTerminalBlock'), 'no hybrid terminal block')
     const notice = all.find((n) => attrsOf(n).class === 'hybrid-disabled-notice')
     assert.deepEqual(
         Object.keys(attrsOf(notice)),
         ['v-if', 'v-footer-enter', 'class'],
         'the notice: its own v-if, the enter directive',
     )
-    assert.equal(attrsOf(notice)['v-if'], 'isHybridSession && !parentSessionId && !settingsStore.isClaudeHybridEnabled')
+    // Legacy of the removed hybrid CLI mode (D1): the notice shows on every former hybrid
+    // session, with no feature flag left to read.
+    assert.equal(attrsOf(notice)['v-if'], 'isHybridSession && !parentSessionId')
+    assert.doesNotMatch(read(LIST), /isClaudeHybridEnabled/, 'no reader of the removed feature flag')
     for (const cls of ['stale-banner', 'provider-disabled-banner']) {
         const banner = attrsOf(all.find((n) => attrsOf(n).class === cls))
         assert.ok('v-else-if' in banner, `${cls} keeps its v-else-if`)
@@ -267,12 +261,29 @@ test('6. SessionItemsList: the switch gate, the controller, the mount-source cap
         + 'isAtBottom: () => !!scrollerRef.value?.isAtBottom(), })',
     ), 'the controller options')
     assert.ok(script.includes(
-        'watch( [ hasAnswerablePendingRequest, () => !!currentGoal.value, '
-        + '() => isHybridSession.value && !props.parentSessionId && settingsStore.isClaudeHybridEnabled, '
-        + '() => isHybridSession.value && !props.parentSessionId && !settingsStore.isClaudeHybridEnabled, ], '
+        'watch( [ hasPendingRequest, () => !!currentGoal.value, '
+        + '() => isHybridSession.value && !props.parentSessionId, ], '
         + "() => capturePin(), { flush: 'pre' }, )",
-    ), 'the pre watcher on the four mount sources')
+    ), 'the pre watcher on the three mount sources')
     assert.match(script, /function getScrollerElement\(\) \{ return scrollerRef\.value\?\.\$el \?\? null \}/)
+})
+
+test('6b. SessionItemsList: the footer accordion has no terminal panel (hybrid CLI mode removed)', () => {
+    const sfc = read(LIST)
+    const script = scriptOf(sfc)
+    for (const name of ['hybridTerminalRef', 'hybridTerminalVisible', 'hybridTerminalAttention', 'onHybridTerminalState',
+        'gotoTerminal', 'toggleTerminal', 'toggleHybrid']) {
+        assert.doesNotMatch(script, new RegExp(`\\b${name}\\b`), `no ${name}`)
+    }
+    for (const event of ['twicc:goto-terminal', 'twicc:toggle-terminal', 'twicc:toggle-hybrid']) {
+        assert.ok(!script.includes(event), `no ${event} listener`)
+    }
+    assert.ok(!sfc.includes("'terminal'"), "no 'terminal' accordion panel id")
+    assert.ok(!sfc.includes('hybrid_terminal'), 'no hybrid_terminal request filter')
+    assert.ok(!sfc.includes('hybrid-terminal-block'), 'no hybrid terminal block selector')
+    for (const attr of [':terminal-visible', ':terminal-attention', '@open-terminal']) {
+        assert.ok(!sfc.includes(attr), `the composer gets no ${attr}`)
+    }
 })
 
 test('7. SessionItemsList: the restoring rule, pinned whole, right after the maximized static rule (§4.4)', () => {
@@ -280,7 +291,6 @@ test('7. SessionItemsList: the restoring rule, pinned whole, right after the max
     const all = parseAll(style)
     const maximized = rule(all, [
         '.session-footer:has(.pending-request-form.maximized)',
-        '.session-footer:has(.hybrid-terminal-block.maximized)',
         '.session-footer:has(.goal-block.maximized)',
     ], topLevel)
     const restoring = rule(all, ['.session-footer:has([data-footer-restoring])'], topLevel)

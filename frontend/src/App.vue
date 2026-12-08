@@ -461,9 +461,8 @@ function handleGlobalKeydown(e) {
         }
     }
     // Alt+Shift+PageDown / PageUp: move between the chat footer panels (the
-    // message-input / pending-request / embedded-terminal accordion). PageDown
-    // always goes to the message input; PageUp to the open pending request (else,
-    // from the message input on a hybrid session, the CLI terminal).
+    // message-input / pending-request / goal accordion). PageDown always goes to
+    // the message input; PageUp to the open pending request, when there is one.
     //
     // Chat tab ONLY (SESSION_CHAT_ROUTES): unlike Alt+Shift+M, these are
     // contextual — where they land depends on what's currently open — so they
@@ -480,14 +479,12 @@ function handleGlobalKeydown(e) {
             if (e.code === 'PageDown') {
                 gotoChatFooterPanel(route, router, 'twicc:goto-message-input')
             } else {
-                // PageUp → the open pending request when one is shown, else (from
-                // the message input, hybrid session) the CLI terminal. The active
+                // PageUp → the open pending request when one is shown. The active
                 // SessionItemsList makes the final call; we only gate the dispatch
-                // so a non-hybrid session with no pending does nothing.
+                // so a session with no pending request does nothing.
                 const head = dataStore.getPendingRequests(route.params.sessionId)?.[0]
-                const hasPending = !!head && head.request_type !== 'hybrid_terminal'
-                const sess = dataStore.getSession(route.params.sessionId)
-                if (hasPending || (sess?.hybrid === true && settingsStore.isClaudeHybridEnabled)) {
+                const hasPending = !!head
+                if (hasPending) {
                     gotoChatFooterPanel(route, router, 'twicc:goto-pending-request')
                 }
             }

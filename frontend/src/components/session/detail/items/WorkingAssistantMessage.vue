@@ -65,9 +65,9 @@ const providerLabel = computed(() => {
     return getProviderLabel(session?.provider)
 })
 
-// Pending requests (tool approval / AskUserQuestion / hybrid terminal) keep the
-// backend in ASSISTANT_TURN, so without this the placeholder would keep claiming
-// the agent is "thinking" while it is in fact blocked waiting for the user. Read
+// Pending requests (tool approval / AskUserQuestion) keep the backend in
+// ASSISTANT_TURN, so without this the placeholder would keep claiming the agent
+// is "thinking" while it is in fact blocked waiting for the user. Read
 // straight from the store: this component stays mounted for the whole turn, and
 // setProcessState reassigns processStates[sessionId] when a request appears or
 // clears, so the computed re-evaluates on its own (no visual-item recompute).
@@ -82,7 +82,6 @@ const isAwaiting = computed(() => pendingRequests.value.length > 0)
 const PENDING_MESSAGE_KEYS = {
     tool_approval: 'session.working.waitingApproval',
     ask_user_question: 'session.working.waitingAnswer',
-    hybrid_terminal: 'session.working.waitingTerminal',
 }
 const pendingPhrase = computed(() => {
     if (!isAwaiting.value) return null

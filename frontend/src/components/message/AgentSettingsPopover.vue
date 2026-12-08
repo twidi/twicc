@@ -186,9 +186,6 @@ const baseContext = computed(() => ({
     isStarting: isStarting.value,
     isContextMaxForced: isContextMaxForced.value,
     effectiveModel: effectiveModel.value,
-    // Hybrid CLI sessions get their own live/idle/startup classification
-    // (e.g. permission_mode becomes startup) — surfaced via field help text.
-    isHybrid: props.session?.hybrid === true,
     // Trust clamp (trust design §13.3/§13.4): ``untrusted`` disables
     // permission modes outside the untrusted-allowed set (base
     // ``isChoiceDisabled``); the forced pair makes the select show the value
@@ -608,12 +605,6 @@ onBeforeUnmount(() => {
                         <wa-icon name="triangle-exclamation" slot="icon"></wa-icon>
                         {{ idleSettingsWarning }}
                     </wa-callout>
-                    <!-- Hybrid CLI advisory: TwiCC never reads back TUI-side changes,
-                         so settings must be driven from here. -->
-                    <wa-callout v-if="session?.hybrid" variant="neutral" class="hybrid-settings-note">
-                        <wa-icon name="terminal" slot="icon"></wa-icon>
-                        {{ $t('session.agentSettings.popover.hybridHint') }}
-                    </wa-callout>
                 </div>
 
                 <!-- Settings dropdowns -->
@@ -769,8 +760,7 @@ onBeforeUnmount(() => {
 .settings-info-callout,
 .startup-warning-callout,
 .idle-warning-callout,
-.model-fallback-callout,
-.hybrid-settings-note {
+.model-fallback-callout {
     font-size: var(--wa-font-size-s);
     width: 100%;
 }

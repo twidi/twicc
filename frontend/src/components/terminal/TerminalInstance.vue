@@ -1,5 +1,5 @@
 <script setup>
-import { inject, nextTick, onUnmounted, ref, watch } from 'vue'
+import { nextTick, onUnmounted, ref, watch } from 'vue'
 import { useTerminal } from '../../composables/useTerminal'
 import { useTerminalPoolStore } from '../../stores/terminalPool'
 
@@ -28,12 +28,10 @@ const props = defineProps({
     },
     // Pool key (`${contextKey}#${index}`) under which this instance registers its
     // API in the terminal pool store, so the displaying panel's toolbar can reach
-    // it across the <Teleport> boundary (provide/inject can't). When null, the
-    // instance is rendered inline (e.g. the hybrid CLI block) and falls back to
-    // the legacy provide/inject API registry of its parent.
+    // it across the <Teleport> boundary (provide/inject can't).
     poolKey: {
         type: String,
-        default: null,
+        required: true,
     },
     active: {
         type: Boolean,
@@ -99,12 +97,9 @@ function focusContent() {
 }
 
 // Register terminal API so the displaying panel's toolbar + ExtraKeysBar can
-// route to it. Pooled instances (poolKey set) are teleported out of the panel's
-// component tree, so they publish to the app-level pool store; inline instances
-// (no poolKey, e.g. the hybrid block) use the legacy provide/inject of a parent.
+// route to it. Instances are teleported out of the panel's component tree, so
+// they publish to the app-level pool store.
 const poolStore = useTerminalPoolStore()
-const registerTerminal = inject('registerTerminal', null)
-const unregisterTerminal = inject('unregisterTerminal', null)
 
 const terminalApi = {
     // ExtraKeysBar handlers
@@ -136,14 +131,9 @@ const terminalApi = {
     focus,
     focusContent,
 }
-if (props.poolKey) {
-    poolStore.registerApi(props.poolKey, terminalApi)
-} else {
-    registerTerminal?.(props.terminalIndex, terminalApi)
-}
+poolStore.registerApi(props.poolKey, terminalApi)
 onUnmounted(() => {
-    if (props.poolKey) poolStore.unregisterApi(props.poolKey)
-    else unregisterTerminal?.(props.terminalIndex)
+    poolStore.unregisterApi(props.poolKey)
 })
 
 // Notify parent when the terminal's PTY exits (Ctrl+D, `exit`, shell crash, etc.)

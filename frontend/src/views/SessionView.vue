@@ -2010,12 +2010,8 @@ function registerSessionCommands() {
             labelKey: 'commands.context.focusPendingRequest',
             icon: 'reply',
             category: 'session',
-            // Only when an answerable pending request form is shown (a request
-            // degraded to badge-only — hybrid_terminal — has no form to focus).
-            when: () => {
-                const reqs = store.getPendingRequests(sessionId.value)
-                return reqs.length > 0 && reqs[0].request_type !== 'hybrid_terminal'
-            },
+            // Only when a pending request form is shown.
+            when: () => store.getPendingRequests(sessionId.value).length > 0,
             // Opens the pending request in the accordion (reducing the others) and
             // focuses its primary control. Mirrors Alt+Shift+PageUp.
             action: () => gotoChatFooterPanel(route, router, 'twicc:goto-pending-request'),

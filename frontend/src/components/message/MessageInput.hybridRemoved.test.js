@@ -43,3 +43,9 @@ test('defineExpose exposes no hybridToggle', () => {
     assert.doesNotMatch(expose[1], /\bhybridToggle\b/)
     assert.doesNotMatch(script, /\bfunction hybridToggle\b/)
 })
+
+test('the composer takes no hybrid terminal props and emits no open-terminal', () => {
+    assert.doesNotMatch(script, /\bterminalAttention\b/)
+    assert.doesNotMatch(script, /\bterminalVisible\b/)
+    assert.doesNotMatch(source, /open-terminal/)
+})

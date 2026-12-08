@@ -40,7 +40,6 @@ import { useCodeCommentsStore } from '../../../stores/codeComments'
 import MessageInput from '../../message/MessageInput.vue'
 import ComposerDropOverlay from '../../message/ComposerDropOverlay.vue'
 import PendingRequestForm from '../../message/PendingRequestForm.vue'
-import HybridTerminalBlock from '../../message/HybridTerminalBlock.vue'
 import GoalBlock from '../../message/GoalBlock.vue'
 import ProcessIndicator from '../../ui/ProcessIndicator.vue'
 import TextSelectionComment from './TextSelectionComment.vue'
@@ -192,17 +191,7 @@ const MIN_ITEM_SIZE = 50
 
 const messageInputRef = ref(null)
 const pendingFormRef = ref(null)
-const hybridTerminalRef = ref(null)
 const goalBlockRef = ref(null)
-// Visibility + attention reported by the hybrid terminal block: drive the
-// composer's top separator (visible = open OR the warning callout is up) and
-// the composer hybrid-icon tint (attention = the callout is up).
-const hybridTerminalVisible = ref(false)
-const hybridTerminalAttention = ref(false)
-function onHybridTerminalState(state) {
-    hybridTerminalVisible.value = state.visible
-    hybridTerminalAttention.value = state.attention
-}
 
 // Session data
 const session = computed(() => store.getSession(props.sessionId))
@@ -259,8 +248,8 @@ onBeforeUnmount(() => {
     }
 })
 
-// Hybrid CLI mode: the embedded terminal block replaces the pending-request
-// widget and the composer is never sending-locked (steering is allowed).
+// Legacy of the removed hybrid CLI mode (D1): a former hybrid session cannot run,
+// and the footer shows a notice that explains why.
 const isHybridSession = computed(() => session.value?.hybrid === true)
 
 // Whether the session is stale (JSONL files deleted, history preserved as read-only)
@@ -377,19 +366,12 @@ const pendingRequest = computed(() => pendingRequests.value[0] || null)
 
 // Whether any pending request is active. On a main session the request and the
 // composer share the footer, each independently collapsible; on a subagent the
-// request stands alone (no composer).
+// request stands alone (no composer). Every pending request is answerable from
+// its form.
 const hasPendingRequest = computed(() => pendingRequests.value.length > 0)
 
-// Whether the head pending request can be answered from the GUI. Hybrid
-// sessions register real answerable requests (the hook polls a status file
-// for the answer); a request degraded to `hybrid_terminal` lost its GUI
-// channel (CLI-side hook timeout) and is only answerable inside the TUI —
-// the terminal block's badge is its surface.
-const hasAnswerablePendingRequest = computed(() =>
-    hasPendingRequest.value && pendingRequest.value.request_type !== 'hybrid_terminal'
-)
 const composerSendingLock = computed(() => resolveSessionComposerLock({
-    hasAnswerablePendingRequest: hasAnswerablePendingRequest.value,
+    hasAnswerablePendingRequest: hasPendingRequest.value,
     isComputePending: isComputePending.value,
 }))
 
@@ -399,20 +381,19 @@ const composerSendingLock = computed(() => resolveSessionComposerLock({
 const currentGoal = computed(() => store.getSessionCurrentGoal(props.sessionId))
 
 // ── Footer accordion ─────────────────────────────────────────────────────────
-// At most one of the four footer panels is open: the message input, the hybrid
-// terminal, the pending-request form, or the goal panel. ``openBlock`` is the
-// single source of truth — opening one reduces the others. Collapsing the
-// composer or the pending-request form reaches the all-minimized 'none' state
-// (their minimize button opens nothing else); closing the terminal or the goal
-// panel returns to the composer (they displaced it). Each panel is driven
-// through emit-free imperative setters (expand/collapse, open/close,
-// restore/minimize), so applying the state never loops back into a request.
-const openBlock = ref('message-input') // 'message-input' | 'terminal' | 'pending' | 'goal' | 'none'
+// At most one of the three footer panels is open: the message input, the
+// pending-request form, or the goal panel. ``openBlock`` is the single source of
+// truth — opening one reduces the others. Collapsing the composer or the
+// pending-request form reaches the all-minimized 'none' state (their minimize
+// button opens nothing else); closing the goal panel returns to the composer
+// (it displaced it). Each panel is driven through emit-free imperative setters
+// (expand/collapse, open/close, restore/minimize), so applying the state never
+// loops back into a request.
+const openBlock = ref('message-input') // 'message-input' | 'pending' | 'goal' | 'none'
 
 function applyOpenBlock() {
     const id = openBlock.value
     if (messageInputRef.value) id === 'message-input' ? messageInputRef.value.expand() : messageInputRef.value.collapse()
-    if (hybridTerminalRef.value) id === 'terminal' ? hybridTerminalRef.value.open() : hybridTerminalRef.value.close()
     if (pendingFormRef.value) id === 'pending' ? pendingFormRef.value.restoreIfMinimized() : pendingFormRef.value.minimize()
     if (goalBlockRef.value) id === 'goal' ? goalBlockRef.value.open() : goalBlockRef.value.collapse()
 }
@@ -426,13 +407,11 @@ watch(currentGoal, (goal) => {
 })
 
 // Move keyboard focus into a block's natural target: the composer textarea, the
-// embedded terminal, the pending form's primary control, or the goal panel's
-// scrollable body. Each child's
-// requestFocus is order-independent (focuses now if shown, else once the
+// pending form's primary control, or the goal panel's scrollable body. Each
+// child's requestFocus is order-independent (focuses now if shown, else once the
 // accordion opens it), so this can fire right after flipping ``openBlock``.
 function focusBlock(id) {
     if (id === 'message-input') messageInputRef.value?.requestFocus?.()
-    else if (id === 'terminal') hybridTerminalRef.value?.requestFocus?.()
     else if (id === 'pending') pendingFormRef.value?.requestFocus?.()
     else if (id === 'goal') goalBlockRef.value?.requestFocus?.()
 }
@@ -444,7 +423,7 @@ function setOpenBlock(id, { focus = false } = {}) {
     if (focus) focusBlock(id)
 }
 
-// Returning home to the composer — closing the terminal, or the last pending
+// Returning home to the composer — closing the goal panel, or the last pending
 // request resolving. ``focus`` is controlled by the caller.
 function goToComposer(focus = false) {
     setOpenBlock('message-input', { focus })
@@ -510,16 +489,15 @@ const { capturePin, footerEnter, footerLeave, vFooterEnter } = provideFooterMoti
 // bottom before the DOM changes (the enter / leave motion pins it).
 watch(
     [
-        hasAnswerablePendingRequest,
+        hasPendingRequest,
         () => !!currentGoal.value,
-        () => isHybridSession.value && !props.parentSessionId && settingsStore.isClaudeHybridEnabled,
-        () => isHybridSession.value && !props.parentSessionId && !settingsStore.isClaudeHybridEnabled,
+        () => isHybridSession.value && !props.parentSessionId,
     ],
     () => capturePin(),
     { flush: 'pre' },
 )
 
-// External footer-panel navigation (global Alt+Shift+{PageDown/PageUp/T}
+// External footer-panel navigation (global Alt+Shift+{PageDown/PageUp}
 // shortcuts and the matching command-palette actions, routed through
 // ``gotoChatFooterPanel``). Window events so they reach whichever main session
 // is active — guarded to it (not a backgrounded KeepAlive instance, not a
@@ -537,44 +515,12 @@ function gotoMessageInput() {
     if (!sessionActive.value || props.parentSessionId) return
     setOpenBlock('message-input', { focus: !focusIsInside('.message-input') })
 }
+// Opens the pending request when one is shown; with none, does nothing.
 function gotoPendingRequest() {
     if (!sessionActive.value || props.parentSessionId) return
-    if (hasAnswerablePendingRequest.value) {
+    if (hasPendingRequest.value) {
         setOpenBlock('pending', { focus: !focusIsInside('.pending-request-form') })
-        return
     }
-    // No pending request: Page Up from the message input on a hybrid session
-    // opens the CLI terminal instead (its "up" neighbour). The command-palette
-    // "Focus Pending Request" never reaches here — its when-guard requires a
-    // pending request.
-    if (openBlock.value === 'message-input' && isHybridSession.value) {
-        setOpenBlock('terminal', { focus: !focusIsInside('.hybrid-terminal-block') })
-    }
-}
-function gotoTerminal() {
-    if (!sessionActive.value || props.parentSessionId) return
-    if (!isHybridSession.value) return
-    setOpenBlock('terminal', { focus: !focusIsInside('.hybrid-terminal-block') })
-}
-// Alt+Shift+T is double-acting: open the terminal when it isn't the open panel,
-// or swap back to the message input when it already is. (The command-palette
-// "Open Claude CLI Terminal" stays open-only, via gotoTerminal above.)
-function toggleTerminal() {
-    if (!sessionActive.value || props.parentSessionId) return
-    if (!isHybridSession.value) return
-    if (openBlock.value === 'terminal') {
-        setOpenBlock('message-input', { focus: !focusIsInside('.message-input') })
-    } else {
-        setOpenBlock('terminal', { focus: !focusIsInside('.hybrid-terminal-block') })
-    }
-}
-// Alt+Shift+H / "Toggle Hybrid Mode": trigger the composer's hybrid button as if
-// clicked (enable / disable a draft, stage / un-stage an SDK session, or open the
-// confirm dialog). The composer's own method gates feasibility (Claude only, not
-// a committed-permanent session).
-function toggleHybrid() {
-    if (!sessionActive.value || props.parentSessionId) return
-    messageInputRef.value?.hybridToggle?.()
 }
 
 /**
@@ -2163,9 +2109,6 @@ onMounted(() => {
     window.addEventListener('keydown', handleSessionSearchKeydown)
     window.addEventListener('twicc:goto-message-input', gotoMessageInput)
     window.addEventListener('twicc:goto-pending-request', gotoPendingRequest)
-    window.addEventListener('twicc:goto-terminal', gotoTerminal)
-    window.addEventListener('twicc:toggle-terminal', toggleTerminal)
-    window.addEventListener('twicc:toggle-hybrid', toggleHybrid)
 })
 onBeforeUnmount(() => {
     computePendingHint.dispose()
@@ -2173,9 +2116,6 @@ onBeforeUnmount(() => {
     window.removeEventListener('keydown', handleSessionSearchKeydown)
     window.removeEventListener('twicc:goto-message-input', gotoMessageInput)
     window.removeEventListener('twicc:goto-pending-request', gotoPendingRequest)
-    window.removeEventListener('twicc:goto-terminal', gotoTerminal)
-    window.removeEventListener('twicc:toggle-terminal', toggleTerminal)
-    window.removeEventListener('twicc:toggle-hybrid', toggleHybrid)
 })
 
 // Watch for pending search from the global SearchOverlay.
@@ -2444,7 +2384,7 @@ const rootRef = ref(null)
 /**
  * Insert a Markdown session link into the composer, padded with spaces where it
  * would touch other text. Never displaces another footer panel: a minimized
- * composer opens; with the terminal, a pending request or the goal panel open,
+ * composer opens; with a pending request or the goal panel open,
  * the link is appended to the draft. The composer takes the focus after a mouse
  * gesture only, so a touch drop does not pop the virtual keyboard.
  * @returns {Promise<boolean>} whether the link was inserted
@@ -2823,13 +2763,13 @@ defineExpose({
             <!-- Footer motion (step 7d): each block mounts and unmounts through a JS-only
                  Transition (height + fade); the banners grow in (v-footer-enter). -->
             <!-- Unavailable history: nothing may write to this session, so the banner replaces
-                 the message input and the hybrid terminal. One exception: a process that already
-                 runs and waits on an answerable request keeps its form above the banner, so the
-                 user can answer it (or stop the process) instead of leaving it blocked. -->
+                 the message input. One exception: a process that already runs and waits on an
+                 answerable request keeps its form above the banner, so the user can answer it
+                 (or stop the process) instead of leaving it blocked. -->
             <template v-if="unavailableReason">
                 <Transition :css="false" @enter="footerEnter" @leave="footerLeave">
                     <PendingRequestForm
-                        v-if="hasAnswerablePendingRequest"
+                        v-if="hasPendingRequest"
                         ref="pendingFormRef"
                         :session-id="sessionId"
                         :pending-request="pendingRequest"
@@ -2916,7 +2856,7 @@ defineExpose({
                         ref="goalBlockRef"
                         :session-id="sessionId"
                         :project-id="projectId"
-                        :sending-locked="hasAnswerablePendingRequest"
+                        :sending-locked="hasPendingRequest"
                         @request-open="setOpenBlock('goal', { focus: true })"
                         @request-collapse="goToComposer(true)"
                     />
@@ -2926,13 +2866,10 @@ defineExpose({
                      session it stacks above the composer; the two coordinate so at most one
                      is expanded — opening the request reduces the composer (`@expand`),
                      while reducing either leaves the other as-is. On a subagent it stands
-                     alone (no composer). On hybrid sessions the same widget renders for
-                     answerable requests (dual surface: the TUI dialog stays answerable
-                     too, first responder wins); only a request degraded to badge-only
-                     (`hybrid_terminal`, GUI channel expired) hides it. -->
+                     alone (no composer). -->
                 <Transition :css="false" @enter="footerEnter" @leave="footerLeave">
                     <PendingRequestForm
-                        v-if="hasAnswerablePendingRequest"
+                        v-if="hasPendingRequest"
                         ref="pendingFormRef"
                         :session-id="sessionId"
                         :pending-request="pendingRequest"
@@ -2941,29 +2878,10 @@ defineExpose({
                         @request-collapse="collapsePendingRequest"
                     />
                 </Transition>
-                <!-- Hybrid CLI sessions: the embedded terminal, with a badge in the
-                     block header pointing at pending prompts (the TUI surface).
-                     Gated by the hybrid feature flag — see the notice below for the
-                     flag-off case (an existing hybrid session on a server where the
-                     feature is disabled). -->
-                <Transition :css="false" @enter="footerEnter" @leave="footerLeave">
-                    <HybridTerminalBlock
-                        v-if="isHybridSession && !parentSessionId && settingsStore.isClaudeHybridEnabled"
-                        ref="hybridTerminalRef"
-                        :session-id="sessionId"
-                        @request-open="setOpenBlock('terminal', { focus: true })"
-                        @request-collapse="goToComposer(true)"
-                        @show-pending-form="setOpenBlock('pending', { focus: true })"
-                        @state-change="onHybridTerminalState"
-                    />
-                </Transition>
-                <!-- Hybrid mode disabled on this server: the session is hybrid but
-                     the feature is gated off, so the CLI terminal can't run. Show a
-                     notice in its place rather than a dead terminal. Its own v-if
-                     (the terminal's v-else before): a v-else cannot follow a
-                     Transition. -->
+                <!-- Legacy of the removed hybrid CLI mode (D1): a former hybrid session
+                     cannot run, so a notice explains why. -->
                 <div
-                    v-if="isHybridSession && !parentSessionId && !settingsStore.isClaudeHybridEnabled"
+                    v-if="isHybridSession && !parentSessionId"
                     v-footer-enter
                     class="hybrid-disabled-notice"
                 >
@@ -2975,9 +2893,7 @@ defineExpose({
                 <!-- Message input (main sessions only). Always rendered so prepared text is
                      preserved. Sending is locked while session computation is pending or an
                      answerable request is open; the textarea remains usable. Opening it reduces
-                     the request (`@expand`); both can be reduced at once. On hybrid sessions only
-                     the degraded badge-only state (no form, answer happens inside the TUI) keeps
-                     sending possible: it would steer or queue in the TUI. -->
+                     the request (`@expand`); both can be reduced at once. -->
                 <MessageInput
                     v-if="!parentSessionId"
                     ref="messageInputRef"
@@ -2986,14 +2902,11 @@ defineExpose({
                     :sending-locked="composerSendingLock.locked"
                     :sending-locked-reason="composerSendingLock.reason"
                     :sending-locked-presentation="composerSendingLock.presentation"
-                    :hide-async-questions="hasAnswerablePendingRequest"
-                    :has-panel-above="hasAnswerablePendingRequest || hybridTerminalVisible || !!currentGoal"
-                    :terminal-visible="hybridTerminalVisible"
-                    :terminal-attention="hybridTerminalAttention"
+                    :hide-async-questions="hasPendingRequest"
+                    :has-panel-above="hasPendingRequest || !!currentGoal"
                     @needs-title="emit('needs-title')"
                     @request-expand="openBlock = 'message-input'"
                     @request-collapse="openBlock = 'none'"
-                    @open-terminal="setOpenBlock('terminal', { focus: true })"
                 />
             </template>
         </div>
@@ -3197,7 +3110,6 @@ defineExpose({
     }
 }
 .session-footer:has(.pending-request-form.maximized),
-.session-footer:has(.hybrid-terminal-block.maximized),
 .session-footer:has(.goal-block.maximized) {
     position: static;
 }

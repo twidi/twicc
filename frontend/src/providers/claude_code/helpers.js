@@ -196,8 +196,7 @@ export class ClaudeCodeHelpers extends BaseProviderHelpers {
 
     canInterruptTurn() {
         // The SDK runtime supports a soft interrupt (ESC-equivalent control
-        // request). Hybrid (tmux-driven) sessions are excluded at the call
-        // site — they have no SDK client to interrupt in place.
+        // request).
         return true
     }
 
@@ -623,13 +622,6 @@ export class ClaudeCodeHelpers extends BaseProviderHelpers {
                 return i18n.global.t('agentSettings.claude.thinkingRequired')
             }
             return null
-        }
-        if (field === 'permission_mode' && context?.isHybrid) {
-            // Hybrid classification differs from the SDK's: permission_mode
-            // is STARTUP there (no reliable external setter in the TUI).
-            // Chain super so the trust-clamp note still wins when forced.
-            return super.getFieldHelpText(field, context)
-                ?? i18n.global.t('agentSettings.claude.hybridPermission')
         }
         return super.getFieldHelpText(field, context)
     }
