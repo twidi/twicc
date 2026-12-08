@@ -6,12 +6,13 @@
 //
 // Rather than one flat list (where an unlabelled link gives no clue what it
 // points at), links are grouped by the object they share — one session or one
-// artifact — each group headed by its kind + title, then that object's links
-// via the same ShareListPanel used by the per-target dialog (reused once per
-// shared object instead of once for all). Under the title, the object's project
-// (ProjectBadge: a worktree shows its main repository and its folder). A cut
-// title scrolls under the finger on a touch screen (ScrollableText); the whole
-// title is its tooltip, as in the session header.
+// artifact. Each group is a card: the same ShareListPanel as the per-target
+// dialog (reused once per shared object instead of once for all), headed by the
+// object's kind icon (the kind is its tooltip), its title and its project
+// (ProjectBadge: a worktree shows its main repository and its folder; it goes
+// under the title when the width runs out). A cut title scrolls under the
+// finger on a touch screen (ScrollableText); the whole title is its tooltip,
+// as in the session header.
 //
 // `groupLimit` keeps the first groups (the newest), then the `more` slot (the
 // home module's link to the full dialog). Null: every group.
@@ -80,16 +81,18 @@ function groupTitle(g) {
 <template>
     <div class="share-links-content">
         <p v-if="!groups.length" class="sm-empty muted">{{ $t('sharing.links.empty') }}</p>
-        <div v-for="g in shownGroups" :key="g.key" class="sm-group">
-            <div class="sm-group__header">
-                <wa-icon :name="g.icon" class="sm-group__icon"></wa-icon>
-                <span class="sm-group__kind">{{ g.kindLabel }}</span>
-                <ScrollableText :id="`${uid}-${g.kind}-${g.objectId}`" class="sm-group__title" :text="groupTitle(g)" />
-                <span class="sm-group__count">{{ $t('sharing.links.count', { count: g.shares.length }, g.shares.length) }}</span>
-                <ProjectBadge v-if="g.projectId" :project-id="g.projectId" class="sm-group__project" />
-            </div>
-            <AppTooltip deferred :for="`${uid}-${g.kind}-${g.objectId}`">{{ groupTitle(g) }}</AppTooltip>
-            <ShareListPanel :shares="g.shares" @edit="editing = $event" />
+        <div v-if="shownGroups.length" class="sm-groups">
+            <ShareListPanel v-for="g in shownGroups" :key="g.key" class="sm-group" :shares="g.shares" @edit="editing = $event">
+                <template #header>
+                    <div class="sm-group__header">
+                        <wa-icon :id="`${uid}-${g.kind}-${g.objectId}-kind`" :name="g.icon" class="sm-group__icon"></wa-icon>
+                        <AppTooltip deferred :for="`${uid}-${g.kind}-${g.objectId}-kind`">{{ g.kindLabel }}</AppTooltip>
+                        <ScrollableText :id="`${uid}-${g.kind}-${g.objectId}`" class="sm-group__title" :text="groupTitle(g)" />
+                        <AppTooltip deferred :for="`${uid}-${g.kind}-${g.objectId}`">{{ groupTitle(g) }}</AppTooltip>
+                        <ProjectBadge v-if="g.projectId" :project-id="g.projectId" class="sm-group__project" />
+                    </div>
+                </template>
+            </ShareListPanel>
         </div>
         <slot v-if="groupsCut" name="more" />
         <ShareDialog v-if="editing" :open="!!editing" :kind="editing.kind"
@@ -103,39 +106,36 @@ function groupTitle(g) {
 <style scoped>
 .share-links-content { display: contents; }
 .sm-empty { color: var(--wa-color-text-quiet); }
-.sm-group { margin-bottom: 1.25rem; }
-.sm-group:last-of-type { margin-bottom: 0; }
-/* Line 1: icon, kind, title, count. Line 2: the project, under the kind. */
+.sm-groups { display: flex; flex-direction: column; gap: var(--wa-space-xs); }
+/* One card per shared object. */
+.sm-group {
+    background: var(--wa-color-surface-lowered);
+    border: 1px solid var(--wa-color-surface-border);
+    border-radius: var(--wa-border-radius-m);
+    padding: var(--wa-space-3xs) var(--wa-space-xs);
+}
+/* Icon, title, project: the project goes under the title when the width runs out. */
 .sm-group__header {
-    display: grid;
-    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    flex: 1;
+    min-width: 0;
+    display: flex;
     align-items: center;
-    column-gap: 0.5rem;
-    row-gap: 0.2rem;
-    padding-bottom: 0.35rem;
-    border-bottom: 2px solid var(--wa-color-surface-border);
+    flex-wrap: wrap;
+    gap: var(--wa-space-3xs) var(--wa-space-xs);
+    padding: var(--wa-space-2xs) 0;
 }
 .sm-group__icon { color: var(--wa-color-text-quiet); flex-shrink: 0; }
-.sm-group__kind {
-    font-size: 0.68rem;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    font-weight: 700;
-    color: var(--wa-color-text-quiet);
-    flex-shrink: 0;
-}
 .sm-group__title {
-    font-weight: 600;
+    flex: 1 1 10rem;
     min-width: 0;
+    font-size: var(--wa-font-size-s);
+    font-weight: var(--wa-font-weight-semibold);
+    color: var(--wa-color-brand-on-quiet);
 }
 .sm-group__project {
-    grid-column: 2 / -1;
     min-width: 0;
-    font-size: 0.8rem;
+    max-width: 100%;
+    font-size: var(--wa-font-size-xs);
     color: var(--wa-color-text-quiet);
 }
-.sm-group__count { font-size: 0.8rem; color: var(--wa-color-text-quiet); white-space: nowrap; flex-shrink: 0; }
-/* Indent each object's links under its group header (this list only — the
-   per-target dialog reuses ShareListPanel flush). */
-.sm-group :deep(.share-list) { margin-left: 1rem; }
 </style>
