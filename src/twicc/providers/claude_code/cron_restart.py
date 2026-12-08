@@ -301,7 +301,7 @@ def _prepare_restarts() -> list[str]:
     helper deemed worth keeping (= rows that still have :class:`SessionCron`
     rows attached) survive on the CC slice.
 
-    Three concerns remain, all resolved by deleting the now-pointless
+    Four concerns remain, all resolved by deleting the now-pointless
     :class:`ProcessRun` (cascading its crons) instead of restarting:
 
     - Sessions whose JSONL was deleted on disk between TwiCC instances. The
@@ -312,6 +312,10 @@ def _prepare_restarts() -> list[str]:
       itself (``core.services.session_update.apply_session_archived_change``),
       so a surviving row means the archive predates that behaviour — never
       resurrect a session the user put away.
+    - Legacy rows of the removed hybrid CLI mode (``Session.hybrid=True``,
+      spec D1). They never run again, so their crons never can either.
+      ``_restart_session_crons`` would refuse them with a WARNING and keep
+      the row: without this, that would repeat at every boot.
     - Sessions left with nothing to restore. The boot cleanup only checks that
       cron rows *exist*; a session whose every cron is a one-shot that already
       fired has nothing to bring back, and without this its row would survive
@@ -332,15 +336,15 @@ def _prepare_restarts() -> list[str]:
     ):
         session_id = process_run.session_id
 
-        # Validate the session exists (clean up if the JSONL was deleted) and
-        # is not archived.
-        archived = (
+        # Validate the session exists (clean up if the JSONL was deleted), is
+        # not archived and is not a legacy hybrid row.
+        flags = (
             Session.objects
             .filter(id=session_id)
-            .values_list("archived", flat=True)
+            .values_list("archived", "hybrid")
             .first()
         )
-        if archived is None:
+        if flags is None:
             process_run.delete()
             logger.warning(
                 "Session %s: not found in DB, deleted process run %s",
@@ -348,10 +352,20 @@ def _prepare_restarts() -> list[str]:
             )
             continue
 
+        archived, hybrid = flags
+
         if archived:
             process_run.delete()
             logger.info(
                 "Session %s: archived, deleted process run %s (crons dropped)",
+                session_id, process_run.pk,
+            )
+            continue
+
+        if hybrid:
+            process_run.delete()
+            logger.info(
+                "Session %s: ran in the removed hybrid CLI mode, deleted process run %s (crons dropped)",
                 session_id, process_run.pk,
             )
             continue
@@ -392,6 +406,7 @@ async def _restart_session_crons(
     manager = get_claude_code_agent_manager()
 
     # Legacy of the removed hybrid CLI mode (spec D1): such a row is read-only.
+    # The boot collection already drops these runs; this guards the runtime path.
     if await manager._session_is_hybrid(session_id):
         logger.warning(
             "Cron restart refused for session %s: it ran in the removed hybrid CLI mode", session_id,

@@ -6,23 +6,26 @@ Covers the two rules that decide whether a dead session comes back:
   :class:`ProcessRun` row is what both restart paths (runtime and boot) select
   on, so a deliberate stop must drop it.
 - :func:`_prepare_restarts` — the boot-time selection, which must ignore (and
-  clean up) archived sessions.
+  clean up) archived sessions and legacy rows of the removed hybrid CLI mode.
 
 Plus the archive-side cleanup for a session that was ALREADY dead when the
 user archived it.
 """
 
 import asyncio
+import logging
 from types import SimpleNamespace
 
 import pytest
 from django.utils import timezone as djtz
 
+from tests.timeline_helpers import log_records_of
 from twicc.agent import DELIBERATE_STOP_REASONS
 from twicc.agent.states import AgentState
 from twicc.core.enums import Provider
 from twicc.core.models import ProcessRun, Session, SessionCron, SessionType
 from twicc.core.services.session_update import _drop_dead_process_runs
+from twicc.providers.claude_code import cron_restart
 from twicc.providers.claude_code.cron_restart import _prepare_restarts
 from twicc.providers.claude_code.helpers import ClaudeCodeHelpers
 
@@ -128,6 +131,32 @@ def test_prepare_restarts_drops_an_archived_session(process_run, session):
     assert _prepare_restarts() == []
     assert not ProcessRun.objects.filter(pk=process_run.pk).exists()
     assert not SessionCron.objects.filter(session_id=SESSION_ID).exists()
+
+
+def test_prepare_restarts_drops_a_legacy_hybrid_session(process_run, session):
+    """A legacy hybrid row never runs again (spec D1): drop its run at boot, not refuse it at every boot.
+
+    Its recurring cron is always restorable, so without this the run survives
+    and the refusal logs a WARNING at every boot, forever.
+    """
+    Session.objects.filter(id=SESSION_ID).update(hybrid=True)
+    logger = cron_restart.logger
+    was_level = logger.level
+    logger.setLevel(logging.DEBUG)
+    try:
+        with log_records_of(logger) as records:
+            assert _prepare_restarts() == []
+            assert not ProcessRun.objects.filter(pk=process_run.pk).exists()
+            assert not SessionCron.objects.filter(session_id=SESSION_ID).exists()
+            assert not [r for r in records if r.levelno >= logging.WARNING]
+            infos = [r.getMessage() for r in records if r.levelno == logging.INFO]
+            assert len(infos) == 1 and "removed hybrid CLI mode" in infos[0]
+
+            records.clear()
+            assert _prepare_restarts() == []
+            assert records == []
+    finally:
+        logger.setLevel(was_level)
 
 
 def test_prepare_restarts_drops_a_session_missing_from_db(process_run):

@@ -82,6 +82,8 @@ A `Session.hybrid=True` row keeps what it gets today on a server with the flag O
 - Every path that would start an agent on it refuses: send, resume, cron restart, auto-resume,
   move-recovery replay. The refusal message changes wording (D9): it no longer says "disabled on this
   server", it says the mode was removed.
+- The boot cron collection deletes its dead process run with crons (INFO line), as for an archived row:
+  its crons can never run again, so a refusal at every boot would only log a WARNING forever.
 - It cannot move to another project (`session_hybrid` stays).
 - The footer shows one warning notice (today's `hybrid-disabled-notice` slot) with the new wording; the
   composer stays rendered, as today. A send fails with the refusal, as today.
