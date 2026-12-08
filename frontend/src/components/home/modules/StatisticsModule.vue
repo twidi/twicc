@@ -20,15 +20,23 @@ import HomeModuleHeader from '../HomeModuleHeader.vue'
 <style scoped>
 /* The statistics cards (overview tiles, insights) adapt with `@container project-detail`
    queries: the project page declares that container on its panel. The module declares it
-   too, so the cards follow the module's width (its span). */
+   too, so the cards follow the module's width (its span).
+   On a wide screen the cards keep the same maximum width as on the project page. The
+   whole module (header and period selector included) takes that maximum, centered, so
+   the header lines up with the cards. */
 .statistics-module {
     container: project-detail / inline-size;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 85rem;
+    margin-inline: auto;
 }
 
-/* The module already sits inside the home's padding and spacing: no side padding nor outer
-   margin of its own. */
+/* The module already sits inside the home's padding and spacing, and carries the maximum
+   width itself: no side padding, outer margin or width limit of its own. */
 .statistics-module :deep(.activity-stats) {
     padding-inline: 0;
-    margin-block: 0;
+    margin: 0;
+    max-width: none;
 }
 </style>
