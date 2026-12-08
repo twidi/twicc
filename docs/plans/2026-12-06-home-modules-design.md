@@ -227,6 +227,10 @@ home cannot collide with a home a user already created.
   - `routes`: the rows drop their routing lines ("In reply to…", "Sent from
     session…", "in <project>"). A row keeps the peer, the status, the title and
     the message's start.
+- The rows' title line carries the message's local project (`ProjectBadge`, at
+  its right) in the dialog and here: the routing lines are hidden here, the
+  project still shows before the message. A cut title scrolls under the
+  finger on a touch screen (`ScrollableText`), its tooltip with a mouse.
 - The rows' peer, title and message are at the session rows' size (size s),
   through PeerInboxRow's `--pir-text-size` variable; the dialog keeps its size.
 - The rows' tags (status) are reduced: size xs, 1.6em high (a WA tag takes

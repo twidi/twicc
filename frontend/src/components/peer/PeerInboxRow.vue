@@ -10,7 +10,7 @@ const { t } = useI18n()
  * own line, opened by a label:
  *
  *   ↓ twicc-dell3                             [attachments] [status] [time]
- *     The message title
+ *     The message title                                       [●twicc-poc]
  *     | the message, quoted, two lines at most
  *   Delivered to session  “Peer inbox polish”  in ●twicc-poc
  *
@@ -23,6 +23,12 @@ const { t } = useI18n()
  * then what it says (the preview). The title line is skipped on rows stored
  * before the title became required.
  *
+ * The title line also carries, at its right, the message's local project
+ * (the one of its routing, when it has one), so the project shows before the
+ * message even where the routing lines are hidden (the home's module). The
+ * routing lines keep it too. A cut title scrolls under the finger on a touch
+ * screen (ScrollableText); with a mouse, the whole title is its tooltip.
+ *
  * An outbound row is the same shape, its routing line reading "Sent from
  * session …": the local end is the sending session there. Only local context
  * appears — the peer's own session never crosses the wire. The label column
@@ -33,7 +39,7 @@ const { t } = useI18n()
  * clamped to two lines cannot host headings, lists or code blocks. The full
  * markdown rendering lives in PeerMessageReviewDialog.
  */
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 import { usePeersStore } from '../../stores/peers'
 import { useSettingsStore } from '../../stores/settings'
 import { SESSION_TIME_FORMAT } from '../../constants'
@@ -41,6 +47,8 @@ import { formatDate } from '../../utils/date'
 import { answeredByLabel } from '../../utils/peerReplyTarget'
 import { peerMessageRouting, peerRoutingSessionTitle } from '../../utils/peerMessageRouting'
 import ProjectBadge from '../project/ProjectBadge.vue'
+import ScrollableText from '../ui/ScrollableText.vue'
+import AppTooltip from '../ui/AppTooltip.vue'
 
 const props = defineProps({
     message: { type: Object, required: true },
@@ -57,6 +65,10 @@ const peersStore = usePeersStore()
 const settingsStore = useSettingsStore()
 
 const isInbound = computed(() => props.message.direction === 'in')
+// The title's tooltip anchor (ScrollableText).
+const titleId = useId()
+// The message's local project, shown on the title line (see the header comment).
+const headProjectId = computed(() => peerMessageRouting(props.message)?.projectId || null)
 const isPending = computed(() => props.message.status === 'pending')
 
 const peerLabel = computed(() => peersStore.peerLabel(props.message.peer_id))
@@ -224,7 +236,13 @@ const timestampSeconds = computed(() =>
         </span>
 
         <!-- The sender-written subject — second in importance after the peer. -->
-        <span v-if="message.title" class="pir__title">{{ message.title }}</span>
+        <span v-if="message.title || headProjectId" class="pir__title-line">
+            <template v-if="message.title">
+                <ScrollableText :id="titleId" class="pir__title" :text="message.title" />
+                <AppTooltip deferred :for="titleId">{{ message.title }}</AppTooltip>
+            </template>
+            <ProjectBadge v-if="headProjectId" :project-id="headProjectId" class="pir__project" />
+        </span>
 
         <!-- The message itself, alone on its line: it is the content, not metadata. -->
         <span class="pir__message quote-card">{{ message.text_preview }}</span>
@@ -310,18 +328,31 @@ const timestampSeconds = computed(() =>
     gap: var(--wa-space-2xs);
 }
 
-/* The subject, indented with the quoted message it titles. Semibold is enough
-   emphasis under the peer name (bold), which stays the loudest element. A
-   title is one flattened line by construction; a long one ellipsizes. */
-.pir__title {
-    font-size: var(--pir-text-size, inherit);
+/* The subject, indented with the quoted message it titles, then the project
+   at the right. Semibold is enough emphasis under the peer name (bold), which
+   stays the loudest element. A title is one flattened line by construction; a
+   long one is cut (ScrollableText), the project keeps its place. */
+.pir__title-line {
+    display: flex;
+    align-items: center;
+    gap: var(--wa-space-xs);
     margin-left: 2rem;
-    font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
     min-width: 0;
     max-width: 100%;
+}
+.pir__title {
+    flex: 1 1 auto;
+    font-size: var(--pir-text-size, inherit);
+    font-weight: 600;
+    min-width: 0;
+}
+.pir__project {
+    flex-shrink: 0;
+    margin-left: auto;
+    max-width: 50%;
+    --project-badge-name-max-width: 16ch;
+    font-size: var(--wa-font-size-xs);
+    color: var(--wa-color-text-normal);
 }
 
 /* The message is a quotation of someone else's words, so it is a quote card
