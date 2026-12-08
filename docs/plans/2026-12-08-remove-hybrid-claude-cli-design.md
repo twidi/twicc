@@ -85,8 +85,11 @@ A `Session.hybrid=True` row keeps what it gets today on a server with the flag O
 - The boot cron collection deletes its dead process run with crons (INFO line), as for an archived row:
   its crons can never run again, so a refusal at every boot would only log a WARNING forever.
 - It cannot move to another project (`session_hybrid` stays).
-- The footer shows one warning notice (today's `hybrid-disabled-notice` slot) with the new wording; the
-  composer stays rendered, as today. A send fails with the refusal, as today.
+- The footer shows a read-only banner with the new wording. It replaces the composer, like the banner of
+  a stale session. (Amended after the browser smoke test: the earlier rule kept the composer, as with
+  the flag OFF. A send was then refused after the click, and its optimistic state un-archived an
+  archived row. The mode can no longer come back, so the composer has no use.) A send through the CLI
+  or MCP still fails with the refusal.
 - The column `Session.hybrid` stays. **No migration.** No new code writes `True` to it.
 
 **Deliberate change:** the agent-settings popover drops the `hybridHint` callout and the hybrid
@@ -403,6 +406,8 @@ D1 keeps the column).
   source (the `capturePin` watch keeps 3 sources), the CSS rule
   `.session-footer:has(.hybrid-terminal-block.maximized)` (`:3200`). The D1 notice stays, gated on
   `isHybridSession && !parentSessionId` only, with its CSS `.hybrid-disabled-notice` (`:3214`).
+  (Amended: D1 now replaces the notice and the composer with a read-only banner, and the `capturePin`
+  watch keeps 2 sources.)
 - `App.vue`: `HybridAnnouncementDialog`, the `Alt+Shift+T` and `Alt+Shift+H` handlers, the hybrid
   fallback of `Alt+Shift+PageUp` and its `hybrid_terminal` filter (`:489`; after:
   `hasPending = !!head`).

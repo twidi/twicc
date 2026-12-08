@@ -485,13 +485,12 @@ const { capturePin, footerEnter, footerLeave, vFooterEnter } = provideFooterMoti
     getScrollEl: getScrollerElement,
     isAtBottom: () => !!scrollerRef.value?.isAtBottom(),
 })
-// A block mounts or unmounts (or the legacy hybrid notice appears): read the chat's gap to the
-// bottom before the DOM changes (the enter / leave motion pins it).
+// A block mounts or unmounts: read the chat's gap to the bottom before the DOM changes (the
+// enter / leave motion pins it).
 watch(
     [
         hasPendingRequest,
         () => !!currentGoal.value,
-        () => isHybridSession.value && !props.parentSessionId,
     ],
     () => capturePin(),
     { flush: 'pre' },
@@ -2798,6 +2797,17 @@ defineExpose({
                     </div>
                 </wa-callout>
             </div>
+            <!-- Legacy of the removed hybrid CLI mode (D1): a former hybrid session can never run
+                 again, so it is read-only (replaces message input for main sessions) -->
+            <div v-else-if="isHybridSession && !parentSessionId" v-footer-enter class="stale-banner legacy-hybrid-banner">
+                <wa-callout variant="warning">
+                    <wa-icon slot="icon" name="lock"></wa-icon>
+                    <div class="stale-banner-content">
+                        <strong>{{ $t('session.history.readOnly') }}</strong>
+                        <span>{{ $t('session.history.hybridDisabled') }}</span>
+                    </div>
+                </wa-callout>
+            </div>
             <!-- Projectless root banner (replaces message input for main sessions of the root project) -->
             <div v-else-if="isProjectlessRootProject && !parentSessionId" v-footer-enter class="stale-banner">
                 <wa-callout variant="warning">
@@ -2878,18 +2888,6 @@ defineExpose({
                         @request-collapse="collapsePendingRequest"
                     />
                 </Transition>
-                <!-- Legacy of the removed hybrid CLI mode (D1): a former hybrid session
-                     cannot run, so a notice explains why. -->
-                <div
-                    v-if="isHybridSession && !parentSessionId"
-                    v-footer-enter
-                    class="hybrid-disabled-notice"
-                >
-                    <wa-callout variant="warning" size="small">
-                        <wa-icon slot="icon" name="triangle-exclamation" variant="classic"></wa-icon>
-                        {{ $t('session.history.hybridDisabled') }}
-                    </wa-callout>
-                </div>
                 <!-- Message input (main sessions only). Always rendered so prepared text is
                      preserved. Sending is locked while session computation is pending or an
                      answerable request is open; the textarea remains usable. Opening it reduces
@@ -3120,11 +3118,6 @@ defineExpose({
 }
 
 .stale-banner {
-    padding: var(--wa-space-s);
-}
-
-/* Legacy of the removed hybrid CLI mode (D1): the notice of a former hybrid session. */
-.hybrid-disabled-notice {
     padding: var(--wa-space-s);
 }
 
