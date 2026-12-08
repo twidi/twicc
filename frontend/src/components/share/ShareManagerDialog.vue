@@ -6,11 +6,18 @@ const { t } = useI18n()
 // object they share — one session or one artifact — each group headed by its
 // kind + title, then that object's links via the same ShareListPanel used by the
 // per-target dialog (reused once per shared object instead of once for all).
-import { ref, computed } from 'vue'
+// Under the title, the object's project (ProjectBadge: a worktree shows its main
+// repository and its folder). A cut title scrolls under the finger on a touch
+// screen (ScrollableText); the whole title is its tooltip, as in the session
+// header.
+import { ref, computed, useId } from 'vue'
 import { useSharesStore } from '../../stores/shares'
 import { ARTIFACT_ICON } from '../../utils/artifactBookmark'
 import ShareListPanel from './ShareListPanel.vue'
 import ShareDialog from './ShareDialog.vue'
+import ProjectBadge from '../project/ProjectBadge.vue'
+import ScrollableText from '../ui/ScrollableText.vue'
+import AppTooltip from '../ui/AppTooltip.vue'
 import { useDeferredBody } from '../../composables/useDeferredBody'
 
 const props = defineProps({ open: Boolean })
@@ -18,6 +25,8 @@ const emit = defineEmits(['close'])
 const store = useSharesStore()
 const editing = ref(null)
 const dialogRef = ref(null)
+// Per-instance prefix of the title anchors: Settings › Sharing mounts its own dialog too.
+const uid = useId()
 // The link groups are built at the first idle period or when `open` goes true, whichever
 // comes first (useDeferredBody), then stay mounted.
 const { bodyMounted } = useDeferredBody(() => props.open)
@@ -37,9 +46,12 @@ const groups = computed(() => {
             g = {
                 key,
                 kind: s.kind,
+                objectId: objId,
                 icon: isArtifact ? ARTIFACT_ICON : 'comment',
                 kindLabel: isArtifact ? t('sharing.links.artifactKind') : t('sharing.links.sessionKind'),
                 title: (isArtifact ? s.target_name : s.target_title) || '',
+                // The session's or the bookmark's raw project (null: the target is gone).
+                projectId: s.project_id || null,
                 shares: [],
             }
             map.set(key, g)
@@ -48,6 +60,10 @@ const groups = computed(() => {
     }
     return [...map.values()]
 })
+
+function groupTitle(g) {
+    return g.title || (g.kind === 'artifact' ? t('sharing.links.unnamedArtifact') : t('sharing.links.untitledSession'))
+}
 
 function onHide(e) { if (e.target === dialogRef.value) emit('close') }
 </script>
@@ -61,9 +77,11 @@ function onHide(e) { if (e.target === dialogRef.value) emit('close') }
                 <div class="sm-group__header">
                     <wa-icon :name="g.icon" class="sm-group__icon"></wa-icon>
                     <span class="sm-group__kind">{{ g.kindLabel }}</span>
-                    <span class="sm-group__title">{{ g.title || (g.kind === 'artifact' ? $t('sharing.links.unnamedArtifact') : $t('sharing.links.untitledSession')) }}</span>
+                    <ScrollableText :id="`${uid}-${g.kind}-${g.objectId}`" class="sm-group__title" :text="groupTitle(g)" />
                     <span class="sm-group__count">{{ $t('sharing.links.count', { count: g.shares.length }, g.shares.length) }}</span>
+                    <ProjectBadge v-if="g.projectId" :project-id="g.projectId" class="sm-group__project" />
                 </div>
+                <AppTooltip deferred :for="`${uid}-${g.kind}-${g.objectId}`">{{ groupTitle(g) }}</AppTooltip>
                 <ShareListPanel :shares="g.shares" @edit="editing = $event" />
             </div>
             <ShareDialog v-if="editing" :open="!!editing" :kind="editing.kind"
@@ -80,10 +98,13 @@ function onHide(e) { if (e.target === dialogRef.value) emit('close') }
 .sm-empty { color: var(--wa-color-text-quiet); }
 .sm-group { margin-bottom: 1.25rem; }
 .sm-group:last-of-type { margin-bottom: 0; }
+/* Line 1: icon, kind, title, count. Line 2: the project, under the kind. */
 .sm-group__header {
-    display: flex;
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
     align-items: center;
-    gap: 0.5rem;
+    column-gap: 0.5rem;
+    row-gap: 0.2rem;
     padding-bottom: 0.35rem;
     border-bottom: 2px solid var(--wa-color-surface-border);
 }
@@ -98,11 +119,13 @@ function onHide(e) { if (e.target === dialogRef.value) emit('close') }
 }
 .sm-group__title {
     font-weight: 600;
-    flex: 1;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+}
+.sm-group__project {
+    grid-column: 2 / -1;
+    min-width: 0;
+    font-size: 0.8rem;
+    color: var(--wa-color-text-quiet);
 }
 .sm-group__count { font-size: 0.8rem; color: var(--wa-color-text-quiet); white-space: nowrap; flex-shrink: 0; }
 /* Indent each object's links under its group header (this dialog only — the

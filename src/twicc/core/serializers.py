@@ -535,6 +535,9 @@ def serialize_share(share):
         data["bookmark_id"] = share.artifact_bookmark_id
         bm = share.artifact_bookmark if share.artifact_bookmark_id else None
         data["target_name"] = bm.name if bm else None
+        # The bookmark's own (raw) project: a worktree stays a worktree, as for
+        # a session share above. Lets the owner UI badge the project.
+        data["project_id"] = bm.project_id if bm else None
         data["allowed_hosts"] = bm.allowed_hosts if bm else {}
         if bm is not None:
             from twicc.core.services.share_mutation import source_updated_at

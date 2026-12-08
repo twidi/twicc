@@ -242,6 +242,15 @@ def test_serialize_share_session(session):
     assert data["target_title"] == "My session"
     assert data["label"] == "private label"
     assert data["has_password"] is False
+    assert data["project_id"] == "-tmp-share"
+
+
+def test_serialize_share_artifact_carries_its_bookmark_project(bookmark):
+    share = Share.objects.create(kind="artifact", token=mint_token(), artifact_bookmark=bookmark)
+    data = _serialized(share)
+    assert data["bookmark_id"] == bookmark.id
+    assert data["target_name"] == "Demo"
+    assert data["project_id"] == "-tmp-share"
 
 
 def test_public_meta_hides_title_when_show_title_false(session):
