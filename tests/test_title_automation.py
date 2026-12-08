@@ -91,7 +91,6 @@ def env(monkeypatch):
     manager = SimpleNamespace(_agents=state.agents, _final_title_checks={})
     state.manager = manager
     registry = SimpleNamespace(get=lambda provider: manager)
-    monkeypatch.setattr(module, "get_agent_manager_registry", lambda: registry)
     monkeypatch.setattr("twicc.agent.registry.get_agent_manager_registry", lambda: registry)
     monkeypatch.setattr(module, "read_synced_settings", lambda: settings)
     monkeypatch.setattr(module.timezone, "now", lambda: state.clock)
@@ -269,20 +268,7 @@ def test_cadence_reads_only_what_a_check_needs(env, session, count, new, at, clo
         assert env.effects == []
 
 
-@pytest.mark.parametrize("agent_state", list(AgentState))
-@pytest.mark.parametrize("first", [True, False])
-def test_live_hybrid_only_allows_first_check(env, session, agent_state, first):
-    Session.objects.filter(pk=session.pk).update(hybrid=True, title_check_count=None if first else 1)
-    env.agents[session.id] = SimpleNamespace(is_hybrid=True, state=agent_state)
-    run(env, session)
-    allowed = first and agent_state != AgentState.DEAD
-    assert bool(env.calls) is allowed
-    if not allowed:
-        assert_untouched(env, session, count=None if first else 1)
-        env.read.assert_not_called()
-
-
-@pytest.mark.parametrize("case", ["legacy-null", "spawned", "archived-closing", "no-agent", "non-hybrid-agent"])
+@pytest.mark.parametrize("case", ["legacy-null", "spawned", "archived-closing", "no-agent"])
 def test_eligible_special_cases(env, session, case):
     if case == "legacy-null":
         Session.objects.filter(pk=session.pk).update(title=None, title_origin="", title_check_count=None)
@@ -292,9 +278,8 @@ def test_eligible_special_cases(env, session, case):
     elif case == "archived-closing":
         Session.objects.filter(pk=session.pk).update(archived=True, title_checked_at=NOW)
     else:
+        # A legacy row of the removed hybrid CLI mode (spec D1) is checked like any idle row.
         Session.objects.filter(pk=session.pk).update(hybrid=True)
-        if case == "non-hybrid-agent":
-            env.agents[session.id] = SimpleNamespace(is_hybrid=False, state=AgentState.USER_TURN)
     run(env, session, closing=case == "archived-closing")
     assert session.title == "Session titles and provider sync"
     assert session.title_origin == "auto"
@@ -435,7 +420,7 @@ def test_new_messages_are_counted_from_the_end_back_to_the_last_check(session, m
 
 
 @pytest.mark.parametrize("outcome", ["success", "failure"])
-@pytest.mark.parametrize("race", ["title", "origin", "aba", "pending", "archive", "hidden", "stale", "subagent", "hybrid", "delete"])
+@pytest.mark.parametrize("race", ["title", "origin", "aba", "pending", "archive", "hidden", "stale", "subagent", "delete"])
 def test_concurrent_changes_discard_all_writes(env, session, monkeypatch, outcome, race):
     if outcome == "failure":
         env.output = None
@@ -457,9 +442,6 @@ def test_concurrent_changes_discard_all_writes(env, session, monkeypatch, outcom
                 await row.adelete()
             elif race == "pending":
                 pending_titles.set_pending_title(session.id, "Pending")
-            elif race == "hybrid":
-                await row.aupdate(hybrid=True)
-                env.agents[session.id] = SimpleNamespace(is_hybrid=True, state=AgentState.STARTING)
             elif race == "aba":
                 await row.aupdate(title="User B", title_origin="user")
                 await row.aupdate(title="Current")

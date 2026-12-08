@@ -12,20 +12,22 @@ from twicc.providers.claude_code.title_sync import SourceCursor, TitleSyncCoordi
 
 
 class Harness:
-    def __init__(self, *, ready=True, hybrid=False):
+    def __init__(self, *, ready=True):
         self.coordinator = TitleSyncCoordinator()
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
         self.sent = []
         self.concurrent = 0
         self.maximum = 0
-        self.process = ActiveTitleProcess("process", SimpleNamespace(_client=self), ready, hybrid)
+        self.process = ActiveTitleProcess(
+            process_token="process", agent=SimpleNamespace(_client=self), ready=ready,
+        )
         self.boundary = SourceCursor("session", "storage", 0, 1)
         self.failures = 0
         self.ingests = 0
         self.finished = []
         with self.coordinator.staged_state() as stage:
-            self.coordinator.attach_process("session", "process", hybrid=hybrid)
+            self.coordinator.attach_process("session", "process")
             stage.commit()
         self.worker = TitlePublicationWorker(self.coordinator, PublicationHooks(
             resolve_process=lambda sid: self.process,
@@ -384,9 +386,8 @@ async def test_flush_timeout_includes_ingress_barrier_and_preserves_publication(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('route,reason', [('sdk', 'rejected'), ('sdk', 'timeout'),
-                                         ('hybrid', 'unavailable'), ('hybrid', 'timeout')])
-async def test_expected_failure_logs_have_context_without_sensitive_text(caplog, monkeypatch, route, reason):
+@pytest.mark.parametrize('reason', ['rejected', 'timeout'])
+async def test_expected_failure_logs_have_context_without_sensitive_text(caplog, monkeypatch, reason):
     from twicc.providers.claude_code.title_control import TitleControlError
     from twicc.providers.claude_code import title_publication
     # ASGI initialization reapplies settings_test's disable_existing_loggers.
@@ -394,28 +395,19 @@ async def test_expected_failure_logs_have_context_without_sensitive_text(caplog,
     monkeypatch.setattr(title_publication.logger, 'disabled', False)
     monkeypatch.setattr(title_publication.logger, 'propagate', False)
     monkeypatch.setattr(title_publication.logger, 'handlers', [caplog.handler])
-    h = Harness(hybrid=route == 'hybrid')
+    h = Harness()
     decision = h.decision('sensitive title credential')
     async def fail(*args, **kwargs):
-        if 'before_paste' in kwargs:
-            if reason == 'timeout':
-                assert await kwargs['before_paste']()
-        if route == 'sdk' and reason == 'timeout':
+        if reason == 'timeout':
             raise TimeoutError('sensitive title credential')
         raise TitleControlError(reason, 'sensitive title credential')
-    if route == 'hybrid':
-        h.process.agent.rename = fail
-    else:
-        h._send_control_request = fail
+    h._send_control_request = fail
     h.worker.request_publication(decision)
     assert await h.worker.flush_publications('session', timeout=1)
-    assert f'session=session route={route} token={decision.token}' in caplog.text
+    assert f'session=session route=sdk token={decision.token}' in caplog.text
     assert f'reason={reason}' in caplog.text
     assert 'attempt=1' in caplog.text
     assert 'state=' in caplog.text
-    if route == 'sdk':
-        assert 'reason=budget_exhausted attempt=3 state=pending' in caplog.text
-    elif reason == 'timeout':
-        assert 'state=uncertain_delivery' in caplog.text
+    assert 'reason=budget_exhausted attempt=3 state=pending' in caplog.text
     assert 'sensitive title credential' not in caplog.text
     await h.worker.close_publications()

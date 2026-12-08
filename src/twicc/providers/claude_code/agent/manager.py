@@ -203,7 +203,9 @@ class ClaudeCodeAgentManager(BaseAgentManager):
         agent = getattr(self, '_title_processes', {}).get(session_id)
         if agent is None:
             return None
-        return ActiveTitleProcess(agent._title_process_token, agent, agent._title_ready, False)
+        return ActiveTitleProcess(
+            process_token=agent._title_process_token, agent=agent, ready=agent._title_ready,
+        )
 
     async def _title_lane(self, operation):
         from twicc.providers.claude_code.title_publication import title_state_transaction
@@ -302,7 +304,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                 ).exists():
                     return False
                 attach_claude_process_locked(
-                    agent.session_id, agent._title_process_token, hybrid=False,
+                    agent.session_id, agent._title_process_token,
                     baseline=baseline, initial_transcript_absent=boundary is None,
                 )
                 return True
@@ -345,7 +347,7 @@ class ClaudeCodeAgentManager(BaseAgentManager):
                     worker.request_publication(decision)
         worker.notify_process_ready(agent.session_id, agent._title_process_token)
         # ACK waits only for transport, never for a future transcript record.
-        await worker.flush_publications(agent.session_id, timeout=worker.SDK_TOTAL_BUDGET if not current.hybrid else 0)
+        await worker.flush_publications(agent.session_id, timeout=worker.SDK_TOTAL_BUDGET)
 
     async def _register_and_start(self, agent, text, resume, **start_kwargs):
         from uuid import uuid4

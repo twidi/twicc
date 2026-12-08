@@ -112,7 +112,7 @@ def test_every_writer_fences_complete_uningested_old_commands(row, monkeypatch, 
 
     async def scenario():
         manager = ClaudeCodeAgentManager()
-        await manager._title_lane(lambda: title_publication.attach_claude_process_locked(row.id, 'p', hybrid=False))
+        await manager._title_lane(lambda: title_publication.attach_claude_process_locked(row.id, 'p'))
         if writer == 'rest':
             response = await views.session_detail(RequestFactory().patch('/', data={'title': 'Chosen'},
                     content_type='application/json'), row.project_id, row.id)

@@ -55,11 +55,9 @@ class _Dispatch(NamedTuple):
 
 class _Session(NamedTuple):
     process_token: str | None = None
-    hybrid: bool = False
     decision: TitleDecision | None = None
     phase: str = "queued"
     dispatch: _Dispatch | None = None
-    hazard: bool = False
     inflight: TitleDecision | None = None
     source: tuple[str, str, int] | None = None
     retired_sources: frozenset[tuple[str, str, int]] = frozenset()
@@ -116,12 +114,7 @@ class TitleSyncStage:
 
 
 class TitleSyncCoordinator:
-    """Process-local state. Mutators require ``staged_state()``.
-
-    A hybrid dispatch creates an independent delivery hazard. Neither an ACK
-    nor transcript convergence resolves that hazard. Only process retirement
-    resolves it with the present evidence contract.
-    """
+    """Process-local state. Mutators require ``staged_state()``."""
 
     EVIDENCE_LIMIT = 128
 
@@ -176,7 +169,7 @@ class TitleSyncCoordinator:
             state = self._read(session_id)
             return len(state.evidence) + len(state.commands)
 
-    def attach_process(self, session_id: str, process_token: str, *, hybrid: bool) -> None:
+    def attach_process(self, session_id: str, process_token: str) -> None:
         with self._lock:
             states = self._states_for_write()
             state = states.get(session_id, _Session())
@@ -184,8 +177,8 @@ class TitleSyncCoordinator:
                 return
             # Old completion tokens never become valid for the replacement.
             states[session_id] = state._replace(
-                process_token=process_token, hybrid=hybrid, dispatch=None,
-                hazard=False, inflight=None, evidence=(), commands=(), replay=None,
+                process_token=process_token, dispatch=None,
+                inflight=None, evidence=(), commands=(), replay=None,
                 phase="failed" if state.dispatch else state.phase,
             )
 
@@ -245,7 +238,7 @@ class TitleSyncCoordinator:
             states = self._states_for_write()
             state = states.get(session_id, _Session())
             decision = TitleDecision(session_id, str(uuid4()), title, state.process_token)
-            # Preserve an outstanding dispatch/hazard independently of its successor.
+            # Preserve an outstanding dispatch independently of its successor.
             states[session_id] = state._replace(
                 decision=decision, phase="queued",
                 protection=_cursor(state.source, max(state.floor, state.upper)) if state.source else None,
@@ -259,11 +252,11 @@ class TitleSyncCoordinator:
             states = self._states_for_write()
             state = states.get(decision.session_id, _Session())
             if (state.decision != decision or state.process_token != decision.process_token
-                    or state.process_token is None or state.hazard or state.inflight is not None
+                    or state.process_token is None or state.inflight is not None
                     or state.dispatch is not None or state.replay is not None):
                 return False
             if boundary is None:
-                if state.source is not None or state.hybrid:
+                if state.source is not None:
                     return False
             else:
                 if boundary.source_session_id != decision.session_id:
@@ -282,7 +275,7 @@ class TitleSyncCoordinator:
             )
             states[decision.session_id] = state._replace(
                 dispatch=_Dispatch(decision, boundary, baseline_equal=equal), protection=boundary,
-                hazard=state.hybrid, inflight=decision, phase="dispatched", evidence=(),
+                inflight=decision, phase="dispatched", evidence=(),
             )
             return True
 
@@ -290,8 +283,8 @@ class TitleSyncCoordinator:
         """Release an exact dispatch only when its caller proves no I/O attempt.
 
         This is not a failed ACK. The publication worker must call it only
-        before permitting a hybrid paste or attempting an SDK control request.
-        Once delivery is possible, use acknowledge instead and retain hazards.
+        before it attempts an SDK control request. Once delivery is possible,
+        use acknowledge instead.
         """
         with self._lock:
             states = self._states_for_write()
@@ -303,7 +296,7 @@ class TitleSyncCoordinator:
             ):
                 return ObservationResult()
             states[decision.session_id] = state._replace(
-                dispatch=None, inflight=None, hazard=False, evidence=(),
+                dispatch=None, inflight=None, evidence=(),
                 phase="queued" if state.decision else "superseded",
             )
             return ObservationResult(replay=(state.replay,) if state.replay else ())
@@ -433,7 +426,7 @@ class TitleSyncCoordinator:
                 )
                 if eligible:
                     state = state._replace(evidence=state.evidence + (record,))
-                    if dispatch.acknowledged and not state.hybrid:
+                    if dispatch.acknowledged:
                         return self._resolve_sdk(state)
         if len(state.evidence) + len(state.commands) > self.EVIDENCE_LIMIT:
             unresolved = state.evidence + state.commands
@@ -502,9 +495,7 @@ class TitleSyncCoordinator:
                 )
                 return ObservationResult(replay=(state.replay,) if state.replay else ())
             state = state._replace(dispatch=dispatch._replace(acknowledged=True), phase="acknowledged")
-            result = ObservationResult()
-            if not state.hybrid:
-                state, result = self._resolve_sdk(state, noop_boundary=boundary)
+            state, result = self._resolve_sdk(state, noop_boundary=boundary)
             states[decision.session_id] = state
             return result._replace(replay=(state.replay,) if state.replay else ())
 
@@ -515,7 +506,7 @@ class TitleSyncCoordinator:
             if state.process_token != process_token:
                 return None
             states[session_id] = state._replace(
-                process_token=None, dispatch=None, inflight=None, hazard=False, evidence=(), commands=(),
+                process_token=None, dispatch=None, inflight=None, evidence=(), commands=(),
             )
             return state.decision
 
@@ -535,7 +526,7 @@ class TitleSyncCoordinator:
                 return False
             states[decision.session_id] = state._replace(
                 decision=None, protection=None, dispatch=None, inflight=None,
-                hazard=False, phase="confirmed" if boundary is not None else "failed",
+                phase="confirmed" if boundary is not None else "failed",
                 floor=max(state.floor, boundary.line_num) if boundary is not None else state.floor,
             )
             return True

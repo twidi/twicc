@@ -303,10 +303,10 @@ def ordered_coordinator(monkeypatch):
     return coordinator
 
 
-def attach_ordered(source, coordinator, *, hybrid=False):
+def attach_ordered(source, coordinator):
     from twicc.providers.claude_code.title_publication import attach_claude_process_locked, title_state_transaction
     with title_state_transaction():
-        attach_claude_process_locked(source.id, 'process', hybrid=hybrid)
+        attach_claude_process_locked(source.id, 'process')
     source.refresh_from_db()
 
 
@@ -347,7 +347,7 @@ def test_predecision_observation_cannot_restore_title(source, tmp_path, ordered_
 def test_manual_old_title_after_own_echo_is_preserved(source, tmp_path, ordered_coordinator, monkeypatch, mode):
     from twicc.providers.claude_code.title_publication import title_state_transaction
     from twicc.providers.claude_code.title_sync import SourceCursor
-    attach_ordered(source, ordered_coordinator, hybrid=True)
+    attach_ordered(source, ordered_coordinator)
     Session.objects.filter(pk=source.id).update(title='B', title_origin='user')
     correction = Mock()
     monkeypatch.setattr(titles, 'rename_session_in_jsonl', correction)

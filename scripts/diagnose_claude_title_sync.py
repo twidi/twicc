@@ -2,7 +2,7 @@
 """Real bundled-CLI upgrade gate for the private persistent title protocol.
 
 Offline mode makes no model calls. Live mode needs explicit --yes consent.
-Generated homes, transcripts, and tmux sessions are deleted on exit.
+Generated homes and transcripts are deleted on exit.
 """
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from dataclasses import replace
 import importlib.metadata
 import os
 from pathlib import Path
-import shlex
 import subprocess
 import tempfile
 import uuid
@@ -169,110 +168,7 @@ async def sdk_probe(root, env, report):
     passed('resume', 'Resumed CLI re-appends the final title under the same session identity.')
 
 
-def verify_hybrid_evidence(rows, session_id):
-    """Check real rows separately from the strict coordinator fixture."""
-    from django.conf import settings
-    if not settings.configured:
-        settings.configure(INSTALLED_APPS=['twicc.core'],
-                           DATABASES={'default': {'ENGINE': 'django.db.backends.sqlite3', 'NAME': ':memory:'}})
-        import django
-        django.setup()
-    from twicc.providers.claude_code.compute import extract_title_observations
-    from twicc.providers.claude_code.title_sync import SourceCursor, TitleSyncCoordinator
-    coordinator = TitleSyncCoordinator()
-    observations = []
-    parents = {row.get('uuid'): row for row in rows if row.get('uuid')}
-    for number, row in enumerate(rows, 1):
-        observations.extend(extract_title_observations(row,
-            SourceCursor(session_id, 'diagnostic', 0, number), parent=parents.get(row.get('parentUuid'))))
-    command = next((item for item in observations if item.kind == 'rename_command'
-                    and item.title == 'HYBRID-TITLE'), None)
-    assert command, 'Missing live /rename command echo'
-    outcome = next((item for item in observations if item.kind == 'command_success'
-                    and item.parent_message_id == command.message_id), None)
-    assert outcome and outcome.title == 'HYBRID-TITLE', 'Missing live command result ancestry'
-    title = next((item for item in observations if item.kind == 'title'
-                  and item.title == 'HYBRID-TITLE'), None)
-    assert title, 'Missing live title record'
-    assert command.cursor.line_num < outcome.cursor.line_num, 'Command result precedes command echo'
-    # This fixture uses the actual ordered CLI evidence. It proves convergence,
-    # while preserving the independent uncertainty about the paste sender.
-    with coordinator.staged_state() as stage:
-        coordinator.attach_process(session_id, 'diagnostic-process', hybrid=True)
-        decision = coordinator.accept_decision(session_id, 'HYBRID-TITLE')
-        assert coordinator.start_dispatch(decision, SourceCursor(session_id, 'diagnostic', 0, 0))
-        result = coordinator.observe(tuple(observations))
-        assert any(item.title == 'HYBRID-TITLE' for item in result.apply)
-        assert not result.confirmed, 'Convergence falsely confirms own delivery'
-        coordinator.acknowledge(decision, success=True, boundary=observations[-1].cursor)
-        successor = coordinator.accept_decision(session_id, 'SUCCESSOR')
-        assert not coordinator.start_dispatch(successor, observations[-1].cursor), 'Uncertain paste permits successor'
-        stage.commit()
-    return {'command_line': command.cursor.line_num, 'result_line': outcome.cursor.line_num,
-            'title_line': title.cursor.line_num, 'successor_blocked': True,
-            'own_delivery_confirmed': False}
-
-
-def cleanup_hybrid_server(tmux, report):
-    """Clean only the diagnostic's private socket and report bounded failures."""
-    try:
-        result = tmux('kill-server', check=False)
-        absent = ('no server running on ' in result.stderr
-                  or (result.stderr.startswith('error connecting to ')
-                      and '(No such file or directory)' in result.stderr))
-        success = result.returncode == 0 or absent
-        detail = 'Diagnostic tmux server stopped or already absent.' if success else 'Diagnostic tmux cleanup rejected.'
-    except (OSError, subprocess.TimeoutExpired) as error:
-        success = False
-        detail = 'Diagnostic tmux cleanup failed: ' + type(error).__name__
-    report['checks'].append({'name': 'hybrid_cleanup', 'status': 'PASS' if success else 'FAIL', 'detail': detail})
-
-
-async def hybrid_probe(root, env, report):
-    """Run the actual interactive CLI, never infer own-paste attribution."""
-    session = 'title-probe-' + uuid.uuid4().hex
-    socket = str(root / 'tmux.sock')
-    session_id = str(uuid.uuid4())
-    args = [bundled_cli(), '--session-id', session_id, '--model', 'haiku', '--tools', '',
-            '--setting-sources', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
-            '--permission-mode', 'dontAsk', '--no-chrome']
-    def tmux(*arguments, check=True):
-        return subprocess.run(['tmux', '-S', socket, *arguments], env=env, cwd=root / 'cwd',
-                              capture_output=True, text=True, check=check, timeout=10)
-    try:
-        tmux('new-session', '-d', '-s', session, '-x', '160', '-y', '50', shlex.join(args))
-        for _ in range(20):
-            screen = tmux('capture-pane', '-p', '-t', session).stdout
-            # Complete only the isolated CLI's onboarding, without user config copies.
-            if 'Choose the text style' in screen or 'Choose the theme' in screen:
-                tmux('send-keys', '-t', session, 'Enter')
-            elif 'trust this folder' in screen.lower() or 'trust this directory' in screen.lower():
-                tmux('send-keys', '-t', session, 'Down', 'Enter')
-            elif '❯' in screen and 'Welcome' not in screen and 'Accessing workspace:' not in screen:
-                break
-            await asyncio.sleep(1)
-        tmux('send-keys', '-t', session, '-l', '/rename HYBRID-TITLE')
-        tmux('send-keys', '-t', session, 'Enter')
-        for _ in range(15):
-            paths = list((root / 'config' / 'projects').glob(f'**/{session_id}.jsonl'))
-            if paths and title_rows(paths[0], session_id):
-                break
-            await asyncio.sleep(1)
-        screen = tmux('capture-pane', '-p', '-t', session).stdout
-        if not paths or not title_rows(paths[0], session_id):
-            report['checks'].append({'name': 'hybrid_command_evidence', 'status': 'INCONCLUSIVE',
-                'detail': 'Isolated TUI does not produce rename evidence; onboarding or command readiness blocks the probe.',
-                'blocker': ('login onboarding' if 'login' in screen.lower() or 'log in' in screen.lower() else 'theme onboarding' if 'theme' in screen.lower() else 'trust onboarding' if 'trust' in screen.lower() else 'unknown TUI state')})
-            return
-        rows = [orjson.loads(line) for line in paths[0].read_bytes().splitlines() if line]
-        evidence = verify_hybrid_evidence(rows, session_id)
-        report['checks'].append({'name': 'hybrid_command_evidence', 'status': 'PASS',
-            'detail': 'Real CLI echo, result ancestry, title order, and strict hazard verified.', 'evidence': evidence})
-    finally:
-        cleanup_hybrid_server(tmux, report)
-
-
-async def live_report(report, *, hybrid=False):
+async def live_report(report):
     from twicc.providers.claude_code.auth import get_credentials
     credentials = get_credentials()
     if not credentials:
@@ -293,14 +189,6 @@ async def live_report(report, *, hybrid=False):
                 completed = {check['name'] for check in report['checks']}
                 report['checks'].extend({'name': name, 'status': 'INCONCLUSIVE',
                     'detail': 'Not completed after SDK probe failure.'} for name in expected if name not in completed)
-            if hybrid:
-                try:
-                    await hybrid_probe(root, env, report)
-                except Exception as error:
-                    report['checks'].append({'name': 'hybrid_command_evidence', 'status': 'INCONCLUSIVE', 'detail': type(error).__name__})
-            else:
-                report['checks'].append({'name': 'hybrid_command_evidence', 'status': 'NOT_RUN',
-                    'detail': 'Hybrid is disabled. Use --live --yes --hybrid before future activation.'})
         finally:
             os.environ.clear()
             os.environ.update(original)
@@ -311,23 +199,19 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--live', action='store_true')
     parser.add_argument('--yes', action='store_true')
-    parser.add_argument('--hybrid', action='store_true', help='Also require the real TUI probe before future hybrid activation.')
     parser.add_argument('--json', action='store_true', help='Emit structured JSON (also the default format).')
     args = parser.parse_args(argv)
-    if args.hybrid and not args.live:
-        parser.error('--hybrid requires --live --yes')
     if args.live and not args.yes:
         parser.error('--live requires --yes (billable isolated model calls)')
     try:
         report = offline_report()
         if args.live:
-            asyncio.run(live_report(report, hybrid=args.hybrid))
+            asyncio.run(live_report(report))
     except Exception as error:
         print(render_report({'status': 'SETUP_FAILURE', 'detail': type(error).__name__}))
         return 2
     print(render_report(report))
-    return report_exit([check['status'] for check in report['checks']
-                        if not (check['name'] == 'hybrid_command_evidence' and check['status'] == 'NOT_RUN')])
+    return report_exit([check['status'] for check in report['checks']])
 
 
 if __name__ == '__main__':

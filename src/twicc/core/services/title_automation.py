@@ -7,8 +7,6 @@ from datetime import datetime
 from asgiref.sync import sync_to_async
 from django.utils import timezone
 
-from twicc.agent.registry import get_agent_manager_registry
-from twicc.agent.states import AgentState
 from twicc.core.enums import Provider
 from twicc.core.models import Session, SessionType
 from twicc.core.services.session_timeline import record_title_change
@@ -36,8 +34,8 @@ logger = logging.getLogger(__name__)
 
 
 def _is_eligible(session: Session, *, closing: bool) -> bool:
-    """Check mutable eligibility, including pending choices and hybrid liveness."""
-    if (
+    """Check mutable eligibility, including pending choices."""
+    return not (
         session.type == SessionType.SUBAGENT
         or (session.archived and not closing)
         or session.hidden
@@ -46,14 +44,7 @@ def _is_eligible(session: Session, *, closing: bool) -> bool:
         or session_unavailable_reason(session) is not None
         or (session.title_origin != "auto" and session.title is not None)
         or get_pending_title(session.id)
-    ):
-        return False
-    if session.hybrid and session.title_check_count is not None:
-        manager = get_agent_manager_registry().get(Provider(session.provider))
-        agent = manager._agents.get(session.id)
-        if agent is not None and getattr(agent, "is_hybrid", False) and agent.state != AgentState.DEAD:
-            return False
-    return True
+    )
 
 
 async def _matching_session(snapshot: Session, *, closing: bool) -> Session | None:

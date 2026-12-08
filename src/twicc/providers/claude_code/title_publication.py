@@ -33,7 +33,6 @@ class ActiveTitleProcess(NamedTuple):
     process_token: str
     agent: Any
     ready: bool
-    hybrid: bool
 
 
 class PublicationHooks(NamedTuple):
@@ -56,7 +55,7 @@ class TitlePublicationWorker:
     """One I/O worker per session; all authoritative state stays in the coordinator.
 
     ``flush_publications`` means scheduled work has drained, not that the CLI
-    confirmed a title. The coordinator alone records confirmation and hazards.
+    confirmed a title. The coordinator alone records confirmation.
     Readiness wakes parked work. Budget exhaustion retains the coordinator's
     pending decision without scheduling a hot retry loop.
     """
@@ -205,34 +204,6 @@ class TitlePublicationWorker:
 
     async def _publish(self, decision, process):
         sid = decision.session_id
-        if process.hybrid:
-            started = False
-            paste_permitted = False
-
-            async def before_paste():
-                nonlocal started, paste_permitted
-                if self._quiescing or not self._current(decision, process):
-                    return False
-                started = await self.hooks.prepare_dispatch(decision, process)
-                paste_permitted = started and not self._quiescing and self._current(decision, process)
-                return paste_permitted
-
-            success = False
-            try:
-                await process.agent.rename(decision.title, token=decision.token, before_paste=before_paste)
-                success = True
-            except (TimeoutError, TitleControlError) as error:
-                self._log_failure(decision, 'hybrid', error.reason if isinstance(error, TitleControlError) else 'timeout',
-                                  1, 'uncertain_delivery' if paste_permitted else 'pending')
-            finally:
-                if started and not self._closed:
-                    if not paste_permitted:
-                        await self.hooks.cancel_dispatch_before_delivery(decision)
-                    else:
-                        boundary = await self.hooks.ingest_available(sid)
-                        await self.hooks.acknowledge(decision, success, boundary)
-            return
-
         budget = self._sdk_budgets.get(sid)
         if budget is None or budget.token != decision.token:
             budget = _SdkBudget(decision.token, self._loop.time() + self.SDK_TOTAL_BUDGET)
@@ -506,14 +477,14 @@ def read_claude_title_baseline(session_id: str) -> tuple[SourceCursor, TitleObse
 
 
 def attach_claude_process_locked(
-    session_id: str, process_token: str, *, hybrid: bool, baseline: TitleObservation | None = None,
+    session_id: str, process_token: str, *, baseline: TitleObservation | None = None,
     initial_transcript_absent: bool = False,
 ) -> None:
     """Attach only after draining the existing complete transcript, before acceptance."""
     from twicc.core.models import Session
 
     if initial_transcript_absent:
-        get_title_coordinator().attach_process(session_id, process_token, hybrid=hybrid)
+        get_title_coordinator().attach_process(session_id, process_token)
         return
     session = Session.objects.get(pk=session_id)
     if session.storage_incarnation is None:
@@ -525,7 +496,7 @@ def attach_claude_process_locked(
         coordinator.protect_acceptance_boundary(SourceCursor(
             session.id, session.storage_incarnation, session.history_epoch, session.last_line,
         ), baseline=baseline)
-    coordinator.attach_process(session_id, process_token, hybrid=hybrid)
+    coordinator.attach_process(session_id, process_token)
 
 
 def _restore_observations(records):
@@ -735,27 +706,25 @@ def _wake_title_process_after_commit(session_id, process_token):
 
 
 def _notify_title_evidence_after_commit(records):
-    """Deliver validated evidence on the configured manager loop after commit."""
+    """Wake the processes that own validated evidence, on the manager loop after commit."""
     from django.db import transaction
     if not records or _worker is None or _worker._closed:
         return
     worker = _worker
-    groups = {}
+    owners = set()
     for record in records:
         process = worker.hooks.resolve_process(record.target_session_id)
         if process is not None:
-            groups.setdefault((record.target_session_id, process.process_token), []).append(record)
+            owners.add((record.target_session_id, process.process_token))
     def deliver():
         def on_loop():
             if worker._closed:
                 return
-            for (sid, token), evidence in groups.items():
+            for sid, token in owners:
                 process = worker.hooks.resolve_process(sid)
                 if process is not None and process.process_token == token:
                     wake = getattr(worker, '_wakes', {}).get(sid)
                     if wake is not None:
                         wake.set()
-                    if process.hybrid:
-                        process.agent.on_title_evidence(tuple(evidence))
         worker._loop.call_soon_threadsafe(on_loop)
     transaction.on_commit(deliver)

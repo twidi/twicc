@@ -29,8 +29,8 @@ def sync():
     return TitleSyncCoordinator()
 
 
-def setup(sync, *, hybrid=False, boundary=c(10), value="B"):
-    sync.attach_process("s", "p", hybrid=hybrid)
+def setup(sync, *, boundary=c(10), value="B"):
+    sync.attach_process("s", "p")
     decision = sync.accept_decision("s", value)
     assert sync.start_dispatch(decision, boundary)
     return decision
@@ -50,7 +50,7 @@ def test_stage_isolation_and_required_mutation_context(sync):
 
 def test_exact_boundary_and_replaced_decision(sync):
     with sync.staged_state() as stage:
-        sync.attach_process("s", "p", hybrid=False)
+        sync.attach_process("s", "p")
         first = sync.accept_decision("s", "B")
         assert sync.observe((title(11, "A"),)).apply == ()
         assert sync.start_dispatch(first, c(20))
@@ -83,7 +83,7 @@ def test_sdk_echo_and_ack_replay_manual_after_floor(sync, ack_first):
 
 def test_sdk_noop_requires_observed_equal_boundary(sync):
     with sync.staged_state() as stage:
-        sync.attach_process("s", "p", hybrid=False)
+        sync.attach_process("s", "p")
         sync.observe((title(5, "B"),))
         decision = sync.accept_decision("s", "B")
         assert sync.start_dispatch(decision, c(10))
@@ -107,30 +107,12 @@ def test_sdk_initial_dispatch_without_cursor(sync):
 def test_unbound_dispatch_rejects_existing_source_and_old_process(sync):
     with sync.staged_state() as stage:
         decision = setup(sync, boundary=None)
-        sync.attach_process("s", "new", hybrid=False)
+        sync.attach_process("s", "new")
         assert not sync.bind_initial_source(decision, c(1))
         assert sync.acknowledge(decision, success=True, boundary=None).confirmed == ()
         new = sync.accept_decision("s", "C")
         sync.observe((title(1, "A"),))
         assert not sync.start_dispatch(new, None)
-        stage.commit()
-
-
-def test_hybrid_outcomes_do_not_clear_delivery_hazard(sync):
-    with sync.staged_state() as stage:
-        first = setup(sync, hybrid=True)
-        sync.acknowledge(first, success=True, boundary=c(10))
-        second = sync.accept_decision("s", "C")
-        result = sync.observe((command(11, "A", "manual"), outcome(12, parent="manual")))
-        assert result.apply[-1].title == "A"
-        assert result.confirmed == ()
-        assert sync.current_decision("s") is None
-        third = sync.accept_decision("s", "D")
-        assert not sync.start_dispatch(third, c(12))
-        assert sync.retire_process("s", "wrong") is None
-        assert sync.retire_process("s", "p") == third
-        assert sync.current_decision("s") == third
-        assert second.token != first.token
         stage.commit()
 
 
@@ -164,9 +146,9 @@ def test_observation_rollback_replays_once(sync):
         stage.commit()
 
 
-def test_ack_rollback_preserves_hazard(sync):
+def test_ack_rollback_preserves_the_inflight_dispatch(sync):
     with sync.staged_state() as stage:
-        first = setup(sync, hybrid=True)
+        first = setup(sync)
         stage.commit()
     with sync.staged_state():
         sync.acknowledge(first, success=False, boundary=c(10))
@@ -183,7 +165,7 @@ def test_savepoint_rollback_restores_overlay(sync):
         checkpoint = stage.checkpoint()
         sync.acknowledge(decision, success=True, boundary=c(10))
         sync.observe((title(11, "B"), title(12, "manual")))
-        sync.attach_process("s", "new", hybrid=True)
+        sync.attach_process("s", "new")
         stage.restore(checkpoint)
         assert sync.current_decision("s") == decision
         assert sync.acknowledge(decision, success=True, boundary=c(10)).confirmed == ()
@@ -220,7 +202,7 @@ def test_distinct_command_overflow_is_bounded(sync):
 
 def test_explicit_outcome_above_overflow_still_applies(sync):
     with sync.staged_state() as stage:
-        setup(sync, hybrid=True)
+        setup(sync)
         sync.observe(tuple(command(n, str(n)) for n in range(11, 150)))
         result = sync.observe((outcome(150, "manual"),))
         assert result.apply == (outcome(150, "manual"),)
@@ -249,7 +231,7 @@ def test_replay_chunking_matches_unbounded_outcomes():
         sync = TitleSyncCoordinator()
         applied = []
         with sync.staged_state() as stage:
-            setup(sync, hybrid=True)
+            setup(sync)
             for start in range(0, len(records), chunk_size):
                 applied.extend(sync.observe(records[start:start + chunk_size]).apply)
             stage.commit()
@@ -301,7 +283,7 @@ def test_nested_stage_rollback_preserves_outer_state(sync):
 
 def test_noop_ack_with_conflicting_evidence_stays_unconfirmed(sync):
     with sync.staged_state() as stage:
-        sync.attach_process("s", "p", hybrid=False)
+        sync.attach_process("s", "p")
         sync.observe((title(5, "B"),))
         decision = sync.accept_decision("s", "B")
         sync.start_dispatch(decision, c(10))
@@ -316,7 +298,7 @@ def test_noop_ack_with_conflicting_evidence_stays_unconfirmed(sync):
 
 def test_historical_explicit_outcome_cannot_retire_new_decision(sync):
     with sync.staged_state() as stage:
-        decision = setup(sync, hybrid=True, boundary=c(20))
+        decision = setup(sync, boundary=c(20))
         assert sync.observe((command(11, "old", "old"), outcome(12, parent="old"))).apply == ()
         assert sync.current_decision("s") == decision
         stage.commit()
@@ -365,7 +347,7 @@ def test_savepoint_restores_replay_range_and_confirmation(sync):
 
 def test_dispatch_rejects_replaced_history_and_stale_boundary(sync):
     with sync.staged_state() as stage:
-        sync.attach_process("s", "p", hybrid=False)
+        sync.attach_process("s", "p")
         sync.observe((title(10, "A"),))
         decision = sync.accept_decision("s", "B")
         assert not sync.start_dispatch(decision, c(9))
@@ -386,7 +368,7 @@ def test_sdk_retry_can_confirm_noop_after_uncertain_first_write(sync):
 @pytest.mark.parametrize("conflict_line", [8, 10])
 def test_noop_ack_rejects_late_ingested_conflict_before_dispatch_boundary(sync, conflict_line):
     with sync.staged_state() as stage:
-        sync.attach_process("s", "p", hybrid=False)
+        sync.attach_process("s", "p")
         sync.observe((title(5, "B"),))
         decision = sync.accept_decision("s", "B")
         assert sync.start_dispatch(decision, c(10))
@@ -399,16 +381,16 @@ def test_noop_ack_rejects_late_ingested_conflict_before_dispatch_boundary(sync, 
 
 def test_certain_non_delivery_releases_only_exact_process_and_dispatch(sync):
     with sync.staged_state() as stage:
-        first = setup(sync, hybrid=True)
+        first = setup(sync)
         successor = sync.accept_decision("s", "successor")
         sync.cancel_dispatch_before_delivery(first)
         assert sync.start_dispatch(successor, c(10))
-        # Repeating the old cancellation cannot release the successor hazard.
+        # Repeating the old cancellation cannot release the successor dispatch.
         sync.cancel_dispatch_before_delivery(first)
         next_decision = sync.accept_decision("s", "next")
         assert not sync.start_dispatch(next_decision, c(10))
         # A replacement process also rejects cancellation from its predecessor.
-        sync.attach_process("s", "replacement", hybrid=True)
+        sync.attach_process("s", "replacement")
         replacement = sync.accept_decision("s", "replacement")
         assert sync.start_dispatch(replacement, c(10))
         sync.cancel_dispatch_before_delivery(successor)
@@ -419,7 +401,7 @@ def test_certain_non_delivery_releases_only_exact_process_and_dispatch(sync):
 
 def test_certain_non_delivery_is_transactional(sync):
     with sync.staged_state() as stage:
-        first = setup(sync, hybrid=True)
+        first = setup(sync)
         successor = sync.accept_decision("s", "successor")
         stage.commit()
     with pytest.raises(RuntimeError, match="rollback"), sync.staged_state():
@@ -430,15 +412,4 @@ def test_certain_non_delivery_is_transactional(sync):
         assert not sync.start_dispatch(successor, c(10))
         sync.cancel_dispatch_before_delivery(first)
         assert sync.start_dispatch(successor, c(10))
-        stage.commit()
-
-
-@pytest.mark.parametrize("success", [False, True])
-def test_certain_non_delivery_cannot_cancel_an_already_acknowledged_hybrid_attempt(sync, success):
-    with sync.staged_state() as stage:
-        first = setup(sync, hybrid=True)
-        sync.acknowledge(first, success=success, boundary=c(10))
-        sync.cancel_dispatch_before_delivery(first)
-        successor = sync.accept_decision("s", "successor")
-        assert not sync.start_dispatch(successor, c(10))
         stage.commit()

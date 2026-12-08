@@ -278,7 +278,7 @@ def test_final_title_drain_refusal_retains_route_and_browser_metadata(monkeypatc
     async def scenario():
         worker = manager._ensure_title_publications()
         try:
-            await manager._title_lane(lambda: coordinator.attach_process(session.id, "process", hybrid=False))
+            await manager._title_lane(lambda: coordinator.attach_process(session.id, "process"))
             with pytest.raises(RuntimeError) as caught:
                 await manager._finish_title_process(session.id, "process")
             assert type(caught.value) is RuntimeError

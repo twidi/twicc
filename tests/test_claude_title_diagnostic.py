@@ -55,21 +55,6 @@ def test_setup_failure(diagnostic, monkeypatch, capsys):
     assert 'secret' not in capsys.readouterr().out
 
 
-def test_hybrid_requires_real_command_ancestry(diagnostic):
-    with pytest.raises(AssertionError):
-        diagnostic.verify_hybrid_evidence([], 'session')
-
-
-def test_hybrid_strict_hazard(diagnostic):
-    sid = 'session'
-    rows = [
-        {'type': 'user', 'uuid': 'cmd', 'message': {'content': '<command-name>/rename</command-name><command-args>HYBRID-TITLE</command-args>'}},
-        {'type': 'user', 'uuid': 'result', 'parentUuid': 'cmd', 'message': {'content': '<local-command-stdout>Session renamed to: HYBRID-TITLE</local-command-stdout>'}},
-        {'type': 'custom-title', 'sessionId': sid, 'customTitle': 'HYBRID-TITLE'},
-    ]
-    assert diagnostic.verify_hybrid_evidence(rows, sid)['successor_blocked'] is True
-
-
 def test_offline_never_opens_sdk_or_credentials(diagnostic, monkeypatch):
     import claude_agent_sdk
     from twicc.providers.claude_code import auth
@@ -91,10 +76,7 @@ def test_live_error_cleans_home_restores_environment_and_hides_secret(diagnostic
         assert 'CLAUDECODE' not in diagnostic.os.environ
         assert env['CLAUDE_CODE_OAUTH_TOKEN'] == 'private-token'
         raise RuntimeError('private-token')
-    async def no_hybrid(*args):
-        return None
     monkeypatch.setattr(diagnostic, 'sdk_probe', fail)
-    monkeypatch.setattr(diagnostic, 'hybrid_probe', no_hybrid)
     report = asyncio.run(diagnostic.live_report(diagnostic.offline_report()))
     assert all(not root.exists() for root in roots)
     assert diagnostic.os.environ['CLAUDECODE'] == 'original-nesting'
@@ -102,56 +84,23 @@ def test_live_error_cleans_home_restores_environment_and_hides_secret(diagnostic
     assert diagnostic.report_exit([row['status'] for row in report['checks']]) == 1
 
 
-@pytest.mark.parametrize('hybrid,status,expected', [(False, 'NOT_RUN', 0), (True, 'INCONCLUSIVE', 1)])
-def test_scoped_live_gate(diagnostic, monkeypatch, capsys, hybrid, status, expected):
-    async def report(value, *, hybrid=False):
-        value['checks'].append({'name': 'hybrid_command_evidence', 'status': status})
+@pytest.mark.parametrize('status,expected', [('PASS', 0), ('NOT_RUN', 1), ('INCONCLUSIVE', 1)])
+def test_live_gate(diagnostic, monkeypatch, capsys, status, expected):
+    async def report(value):
+        value['checks'].append({'name': 'resume', 'status': status})
         return value
     monkeypatch.setattr(diagnostic, 'live_report', report)
-    args = ['--live', '--yes', '--json'] + (['--hybrid'] if hybrid else [])
-    assert diagnostic.main(args) == expected
+    assert diagnostic.main(['--live', '--yes', '--json']) == expected
     assert status in capsys.readouterr().out
+
+
+def test_hybrid_flag_is_gone(diagnostic):
+    # Spec D8: the diagnostic follows the SDK only; the removed hybrid probe has no flag.
+    with pytest.raises(SystemExit):
+        diagnostic.main(['--live', '--yes', '--hybrid'])
 
 
 def test_title_reader_ignores_incomplete_append(diagnostic, tmp_path):
     path = tmp_path / 'session.jsonl'
     path.write_bytes(b'{"type":"custom-title","sessionId":"s","customTitle":"complete"}\n{"type":')
     assert [row['customTitle'] for row in diagnostic.title_rows(path, 's')] == ['complete']
-
-
-@pytest.mark.parametrize('failure,expected', [('absent', 'PASS'), ('rejected', 'FAIL'), ('timeout', 'FAIL')])
-def test_owned_tmux_cleanup_reports_unexpected_failure(diagnostic, failure, expected):
-    import subprocess
-    calls = []
-    def tmux(*args, **kwargs):
-        calls.append((args, kwargs))
-        if failure == 'timeout':
-            raise subprocess.TimeoutExpired('tmux', 10)
-        return subprocess.CompletedProcess('tmux', 1, '',
-            'no server running on /isolated/tmux.sock' if failure == 'absent' else 'permission denied secret')
-    report = {'checks': []}
-    diagnostic.cleanup_hybrid_server(tmux, report)
-    assert calls == [(('kill-server',), {'check': False})]
-    assert report['checks'][-1]['name'] == 'hybrid_cleanup'
-    assert report['checks'][-1]['status'] == expected
-    assert 'secret' not in diagnostic.render_report(report)
-
-
-@pytest.mark.asyncio
-async def test_hybrid_probe_cleanup_uses_only_its_private_socket(diagnostic, monkeypatch, tmp_path):
-    import subprocess
-    monkeypatch.setattr(diagnostic, 'bundled_cli', lambda: '/isolated/claude')
-    calls = []
-    def run(args, **kwargs):
-        calls.append(args)
-        assert args[:3] == ['tmux', '-S', str(tmp_path / 'tmux.sock')]
-        assert kwargs['timeout'] == 10
-        if args[3] == 'new-session':
-            raise subprocess.CalledProcessError(1, args)
-        return subprocess.CompletedProcess(args, 1, '', 'unexpected cleanup failure')
-    monkeypatch.setattr(diagnostic.subprocess, 'run', run)
-    report = {'checks': []}
-    with pytest.raises(subprocess.CalledProcessError):
-        await diagnostic.hybrid_probe(tmp_path, {}, report)
-    assert [args[3] for args in calls] == ['new-session', 'kill-server']
-    assert report['checks'][-1]['status'] == 'FAIL'

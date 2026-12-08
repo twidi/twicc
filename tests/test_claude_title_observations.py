@@ -58,7 +58,7 @@ def managed(monkeypatch):
     session = Session.objects.create(id='s', provider=Provider.CLAUDE_CODE,
                                     project=Project.objects.create(id='p'), title='B', title_origin='auto')
     with publication.title_state_transaction():
-        publication.attach_claude_process_locked('s', 'process', hybrid=False)
+        publication.attach_claude_process_locked('s', 'process')
         session.refresh_from_db()
         decision = coordinator.accept_decision('s', 'B')
         coordinator.start_dispatch(decision, SourceCursor('s', session.storage_incarnation, 0, 0))
@@ -91,7 +91,7 @@ def test_attachment_baseline_blocks_historical_command(monkeypatch):
     session = Session.objects.create(id='s', provider=Provider.CLAUDE_CODE, last_line=10,
                                     project=Project.objects.create(id='p'), title='B', title_origin='user')
     with publication.title_state_transaction():
-        publication.attach_claude_process_locked('s', 'p', hybrid=True)
+        publication.attach_claude_process_locked('s', 'p')
         decision = coordinator.accept_decision('s', 'B')
         assert publication.apply_claude_observations_locked((
             observation(session, 1, 'A', 'rename_command', message='old'),
@@ -126,34 +126,6 @@ def test_nested_savepoint_restores_overlay(managed):
             raise RuntimeError('savepoint rollback')
         assert coordinator.current_decision('s') == initial
     assert coordinator.current_decision('s') == initial
-
-
-def test_old_replayed_evidence_never_completes_hybrid_waiter(managed, monkeypatch):
-    import asyncio
-    from types import SimpleNamespace
-
-    session, coordinator, _ = managed
-    with publication.title_state_transaction():
-        coordinator.attach_process('s', 'hybrid', hybrid=True)
-        coordinator.protect_acceptance_boundary(observation(session, 10, 'B').cursor)
-    seen = []
-    async def scenario():
-        agent = SimpleNamespace(on_title_evidence=lambda records: seen.extend(records))
-        process = publication.ActiveTitleProcess('hybrid', agent, True, True)
-        worker = SimpleNamespace(hooks=SimpleNamespace(resolve_process=lambda sid: process),
-                                 _loop=asyncio.get_running_loop(), _closed=False)
-        monkeypatch.setattr(publication, '_worker', worker)
-        def apply():
-            with publication.title_state_transaction():
-                publication.apply_claude_observations_locked((
-                    observation(session, 2, 'B', 'command_success', parent='old'),
-                ))
-        await asyncio.to_thread(apply)
-        completed = asyncio.Event()
-        asyncio.get_running_loop().call_soon(completed.set)
-        await completed.wait()
-    asyncio.run(scenario())
-    assert seen == []
 
 
 def test_storage_replacement_drops_old_observations(managed):
@@ -231,7 +203,7 @@ def test_real_provider_baseline_allows_acknowledged_noop(managed):
     session, coordinator, _ = managed
     with publication.title_state_transaction():
         coordinator.retire_process('s', 'process')
-        publication.attach_claude_process_locked('s', 'new', hybrid=False, baseline=observation(session, 0, 'B'))
+        publication.attach_claude_process_locked('s', 'new', baseline=observation(session, 0, 'B'))
         decision = coordinator.accept_decision('s', 'B')
         boundary = observation(session, 0, 'B').cursor
         assert coordinator.start_dispatch(decision, boundary)
