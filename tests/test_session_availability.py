@@ -553,14 +553,20 @@ def test_restart_without_a_waiting_caller_notifies_then_raises(sessions):
 
 
 def test_a_creation_reports_its_start_failure(sessions):
+    import inspect
+
+    from twicc.agent.base_manager import BaseAgentManager
     from twicc.providers.claude_code.agent.manager import ClaudeCodeAgentManager
     from twicc.providers.helpers import AgentSettings
 
     manager = ClaudeCodeAgentManager()
     manager._start_agent = AsyncMock(return_value="draft")
     asyncio.run(manager.create_session("draft", PROJECT_ID, "/tmp", "hi", AgentSettings()))
-    # The default of ``_start_agent``: a creation always has a caller that waits for its launch.
-    assert manager._start_agent.await_args.kwargs.get("report_start_failure", True) is True
+    # A creation always has a caller that waits for its launch: it keeps the
+    # default of ``_start_agent``, which reports the failure.
+    assert "report_start_failure" not in manager._start_agent.await_args.kwargs
+    default = inspect.signature(BaseAgentManager._start_agent).parameters["report_start_failure"].default
+    assert default is True
 
 
 def test_the_hybrid_terminal_is_refused(sessions, settings, monkeypatch):

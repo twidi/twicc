@@ -480,3 +480,24 @@ def test_claude_run_keeps_auto_memory(monkeypatch, tmp_path, case):
     env = start_claude_agent(monkeypatch, cwd).options.env
 
     assert "CLAUDE_CODE_DISABLE_AUTO_MEMORY" not in env
+
+
+def test_claude_run_gets_the_normal_options(monkeypatch, tmp_path):
+    """Every Claude agent runs the persistent path (spec 2026-12-07 D8).
+
+    The plugin, the TwiCC MCP server, session persistence, the cron hook, the work dirs
+    and the SDK logging are all on; the MCP config is not strict.
+    """
+    from tests.agent_start_helpers import start_claude_agent
+    from twicc.agent.plugin import get_plugin_dir
+
+    options, agent, patch_logging = start_claude_agent(monkeypatch, str(tmp_path), mcp=True)
+
+    assert options.plugins == [{"type": "local", "path": str(get_plugin_dir())}]
+    assert options.strict_mcp_config is False
+    assert options.mcp_servers
+    assert "no-session-persistence" not in options.extra_args
+    assert not {"CronCreate", "CronDelete", "CronList"} & set(options.disallowed_tools)
+    assert [h.matcher for h in options.hooks["PostToolUse"]].count("CronCreate|CronDelete") == 1
+    agent._resolve_and_create_work_dirs.assert_awaited_once()
+    patch_logging.assert_called_once()

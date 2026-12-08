@@ -1,6 +1,7 @@
 """Codex SDK ownership and confirmed logical completion."""
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
 
@@ -984,8 +985,17 @@ def test_a_stop_requested_during_the_status_wait_keeps_its_kill_reason():
     asyncio.run(scenario())
 
 
+CODEX_AGENT_LOGGER = "twicc.providers.codex.agent.agent"
+
+
 @pytest.mark.usefixtures("short_status_wait")
-def test_a_handle_error_during_a_requested_stop_finishes_the_death_quietly(caplog):
+def test_a_handle_error_during_a_requested_stop_finishes_the_death_quietly(caplog, monkeypatch):
+    # ``settings_test`` can disable these loggers (``disable_existing_loggers``,
+    # depending on test order): re-enable them so the no-ERROR check is not vacuous.
+    for name in (CODEX_AGENT_LOGGER, "twicc.agent.base_agent"):
+        monkeypatch.setattr(logging.getLogger(name), "disabled", False)
+        caplog.set_level(logging.DEBUG, logger=name)
+
     async def scenario():
         agent = make_agent()
         agent._completion_activity()
@@ -1007,6 +1017,8 @@ def test_a_handle_error_during_a_requested_stop_finishes_the_death_quietly(caplo
         assert agent.completion_controller.snapshot().stop_error is None
         assert getattr(agent, "_completion_stop_error_note", None) is None
         agent._codex.close.assert_awaited_once()
+        # The quiet path did log (at DEBUG): the capture works, and it holds no ERROR.
+        assert any(record.name == CODEX_AGENT_LOGGER for record in caplog.records)
         assert not [record for record in caplog.records if record.levelname == "ERROR"]
         cleanup(agent)
     asyncio.run(scenario())
