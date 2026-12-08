@@ -18,6 +18,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Statistics** — The statistics pages are completely redesigned, with a clearer overview, a history of your activity and a few highlights.
 - **Icon bar** — Recent projects and workspaces are now hidden by default. You can show them again in Settings → Display.
 
+### Removed
+
+- **Ephemeral sessions** — Ephemeral sessions are gone. For a quick one-off task, start a projectless session, and archive it when you are done.
+
 ### Fixed
 
 - **Claude Code compaction status** — After an automatic compaction, the chat no longer keeps showing “compacting” until the end of Claude's work.
