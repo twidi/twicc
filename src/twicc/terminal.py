@@ -326,7 +326,6 @@ def purge_tmux_global_env(socket: str) -> None:
     backend restarts and keeps poisoning freshly opened terminals. Unsetting
     the vars globally makes newly created sessions/panes clean (already-running
     panes keep their env). A no-op when no server is running on ``socket``.
-
     """
     tmux_path = get_tmux_path()
     if tmux_path is None:

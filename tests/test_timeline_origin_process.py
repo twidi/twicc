@@ -180,9 +180,10 @@ def die(agent):
 
 
 @pytestmark_db
-def test_process_started_takes_the_origin_of_the_starting_request(project):
+@pytest.mark.parametrize("resume", [False, True])
+def test_process_started_takes_the_origin_of_the_starting_request(project, resume):
     with origin_scope(A):
-        record_process_started(FakeAgent(project), resume=False)
+        record_process_started(FakeAgent(project), resume=resume)
     assert columns(rows("process.started")[0]) == ("agent", "mcp_internal", "sess-A", None)
 
 

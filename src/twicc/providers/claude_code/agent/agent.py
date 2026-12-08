@@ -716,7 +716,7 @@ class ClaudeCodeAgent(BaseAgent):
             A list of serialised permission suggestion dicts, or ``None`` if there
             are none (or all were filtered out).
         """
-        # Shared brick: serialize, cwd-filter, ungroup. Then drop any setMode
+        # Serialize, cwd-filter, ungroup. Then drop any setMode
         # suggestion from the SDK — we inject our own mode-picker at the end so
         # the user always sees the full set of mode options regardless of
         # context.
