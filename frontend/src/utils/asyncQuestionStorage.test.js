@@ -3,7 +3,7 @@ import { it } from 'node:test'
 import { readFileSync } from 'node:fs'
 import * as storage from './draftStorage.js'
 import { createAsyncQuestionActions } from './asyncQuestionState.js'
-import { createSendFailureActions } from './ephemeralSessions.js'
+import { createSendFailureActions } from './sendFailureActions.js'
 import { retainsAsyncQuestionSend } from './asyncQuestions.js'
 import { failedSendHealsWith } from './midTurnBubbles.js'
 

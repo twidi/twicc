@@ -5,7 +5,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { addPeerMessageLink, removePeerMessageLink, restorePeerMessageIds } from '../utils/peerDraftLinks.js'
-import { ephemeralFields, isLaunchedEphemeral, serializeDraftSession } from '../utils/ephemeralSessions.js'
+import { isLaunchedEphemeral } from '../utils/ephemeralSessions.js'
+import { ephemeralFields, serializeDraftSession } from '../utils/draftSessions.js'
 import { moveSessionKeyed } from '../utils/sendAnchor.js'
 
 const source = readFileSync(new URL('./data.js', import.meta.url), 'utf8')

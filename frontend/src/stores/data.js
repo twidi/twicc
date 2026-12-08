@@ -26,7 +26,9 @@ import { getProjectLists } from '../utils/projectLists.js'
 import { agentLinkState, setAgentLink as cacheAgentLink, clearAgentLinks as clearAgentLinkCache, markAgentStopped as cacheAgentStop, markAgentIdle, beginAgentFetch, applyAgentSnapshot, rootAgentToolLine, staleSyntheticAgentIds, buildAgentTree, hasTreeAgents, runStateFromPayload, interactionFromPayload, setAgentRunState as cacheAgentRunState, setAgentInteraction as cacheAgentInteraction, dropRootAgentState, effectiveAgentRun, patchAgentCosts } from '../utils/agentLinkIndex'
 // frontend/src/stores/data.js
 
-import { createEphemeralActions, createSendFailureActions, ephemeralFields, serializeDraftSession, isLaunchedEphemeral } from '../utils/ephemeralSessions'
+import { createEphemeralActions, isLaunchedEphemeral } from '../utils/ephemeralSessions'
+import { ephemeralFields, serializeDraftSession } from '../utils/draftSessions'
+import { createSendFailureActions } from '../utils/sendFailureActions'
 import { addPeerMessageLink, removePeerMessageLink, restorePeerMessageIds } from '../utils/peerDraftLinks'
 import { saveEphemeralControl, deleteEphemeralControl, loadEphemeralControls } from '../utils/ephemeralStorage'
 import { defineStore, acceptHMRUpdate } from 'pinia'
@@ -2005,6 +2007,27 @@ export const useDataStore = defineStore('data', {
                 session.ephemeral = false
                 this._saveDraftToIndexedDB(sessionId)
             }
+        },
+        /**
+         * Put the draft's creation settings on the frame that creates its session
+         * (`MessageInput.vue`, `FailedSendBanner.vue`): `hybrid`, `layout`, `title`
+         * and `projectless_folder` (plus `ephemeral`, which drops the layout).
+         * No-op for a session that is not a draft.
+         * @param {Object} payload - The `send_message` frame, changed in place.
+         * @returns {Object} The same payload.
+         */
+        applyCreationSendMode(payload) {
+            const session = this.sessions[payload.session_id]
+            if (!session?.draft) return payload
+            payload.hybrid = session.hybrid === true
+            payload.ephemeral = session.ephemeral === true
+            if (payload.ephemeral) delete payload.layout
+            else payload.layout = session.layout || {}
+            if (session.title) payload.title = session.title
+            // A projectless draft that joins an existing folder (plan implementation) keeps it on
+            // every creation frame, retries included. Without it the server gives a new folder.
+            if (session.projectless_folder) payload.projectless_folder = session.projectless_folder
+            return payload
         },
         /**
          * Set the archived state of a project.

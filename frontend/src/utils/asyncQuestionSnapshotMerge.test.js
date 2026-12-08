@@ -4,7 +4,7 @@ import { it } from 'node:test'
 import { readFileSync } from 'node:fs'
 import * as questions from './asyncQuestions.js'
 import { createAsyncQuestionActions } from './asyncQuestionState.js'
-import { createSendFailureActions } from './ephemeralSessions.js'
+import { createSendFailureActions } from './sendFailureActions.js'
 import { updateInflightSend } from './inflightStorage.js'
 import { SYNTHETIC_ITEM } from '../constants.js'
 

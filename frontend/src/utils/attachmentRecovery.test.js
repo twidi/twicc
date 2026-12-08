@@ -23,7 +23,8 @@ import {
 } from './composerAttachments.js'
 import { attachmentCountForMessage, attachmentMatchKey, inflightAttachmentCount } from './attachmentStrip.js'
 import { toStoredInflightSend } from './inflightStorage.js'
-import { createEphemeralActions, createSendFailureActions } from './ephemeralSessions.js'
+import { createEphemeralActions } from './ephemeralSessions.js'
+import { createSendFailureActions } from './sendFailureActions.js'
 
 const TAB = '11111111-1111-4111-8111-111111111111'
 

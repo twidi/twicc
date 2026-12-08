@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createEphemeralActions, createSendFailureActions, ephemeralFields, serializeDraftSession, isLaunchedEphemeral, summarizeEphemeralAttachments } from './ephemeralSessions.js'
+import { createEphemeralActions, isLaunchedEphemeral, summarizeEphemeralAttachments } from './ephemeralSessions.js'
+import { ephemeralFields, serializeDraftSession } from './draftSessions.js'
+import { createSendFailureActions } from './sendFailureActions.js'
 import { ephemeralPromptText } from '../providers/ephemeralContent.js'
 
 function fixture(overrides = {}) {
@@ -78,14 +80,6 @@ test('snapshot binds before marking loss; received answers survive empty snapsho
     assert.equal(store.sessions.canonical.ephemeralPhase, 'done')
 })
 
-test('preparation preserves draft when socket sends nothing and excludes layout', () => {
-    const { store } = fixture()
-    const payload = store.applyCreationSendMode({ session_id: 'draft', layout: { tabs: [] } })
-    assert.equal(payload.ephemeral, true)
-    assert.equal('layout' in payload, false)
-    assert.equal(store.sessions.draft.draft, true)
-})
-
 test('Stop before binding survives serialization and resumes against canonical id', async () => {
     const { store, controls, stopped } = fixture()
     store.promoteEphemeralSession('draft', { text: 'hello' })
@@ -135,26 +129,6 @@ test('a projectless draft becomes ephemeral unless it joins a folder', () => {
     assert.equal(store.sessions.draft.ephemeral, true)
 })
 
-test('an ephemeral projectless draft sends ephemeral and no folder', () => {
-    const { store } = fixture()
-    store.sessions.projectless = { id: 'projectless', project_id: 'projectless', provider: 'codex', draft: true, ephemeral: false, layout: { panes: 1 } }
-    store.setDraftEphemeral('projectless', true)
-    const payload = store.applyCreationSendMode({ session_id: 'projectless' })
-    assert.equal(payload.ephemeral, true)
-    assert.equal('projectless_folder' in payload, false)
-    assert.equal('layout' in payload, false)
-})
-
-test('a creation frame keeps the folder of a projectless draft', () => {
-    const { store } = fixture()
-    const folder = '/home/dev/.twicc/projectless/ab12cd'
-    store.sessions.joined = { id: 'joined', project_id: 'projectless', provider: 'codex', draft: true, ephemeral: false, projectless_folder: folder }
-    assert.equal(store.applyCreationSendMode({ session_id: 'joined' }).projectless_folder, folder)
-    store.sessions.fresh = { id: 'fresh', project_id: 'projectless', provider: 'codex', draft: true, ephemeral: false, projectless_folder: null }
-    assert.equal('projectless_folder' in store.applyCreationSendMode({ session_id: 'fresh' }), false)
-    assert.equal('projectless_folder' in store.applyCreationSendMode({ session_id: 'draft' }), false)
-})
-
 test('failure recovery creates a fresh ephemeral draft and leaves sent ids readonly', () => {
     const { store } = fixture()
     store.sessions.draft.title = 'Original title'
@@ -168,8 +142,6 @@ test('failure recovery creates a fresh ephemeral draft and leaves sent ids reado
     assert.equal(store.sessions[id].ephemeralPhase, undefined)
     assert.equal(store.sessions[id].selected_model, 'model')
     assert.equal(store.sessions[id].title, 'Original title')
-    const payload = store.applyCreationSendMode({ session_id: id })
-    assert.equal(payload.ephemeral, true)
 })
 
 test('production writer field list survives JSON and restores explicit launch state', () => {
@@ -188,15 +160,6 @@ test('production writer field list survives JSON and restores explicit launch st
     assert.equal(ephemeralFields({}).draft, true)
 })
 
-
-test('the writer field list includes the peer message links', () => {
-    const { store } = fixture()
-    store.sessions.draft.peerMessageIds = [4, 5]
-    const stored = JSON.parse(JSON.stringify(serializeDraftSession(store.sessions.draft)))
-    assert.deepEqual(stored.peerMessageIds, [4, 5])
-    // The legacy scalar is no longer written: the list replaces it.
-    assert.equal('peerMessageId' in stored, false)
-})
 
 test('Stop retries on STARTING after an early binding before registration', async () => {
     const { store, stopped } = fixture()
@@ -395,40 +358,4 @@ test('nameless attachment fallback adds presentation metadata without changing t
     assert.equal(missing.name_key, 'session.messages.attachmentFile')
     assert.equal(named.name, 'Attachment')
     assert.equal(Object.hasOwn(named, 'name_key'), false)
-})
-
-// A late ack after a mid-turn orphan conversion (spec §A5): only the real line heals it.
-
-/** A store whose `r` send became the failed bubble `code`, its in-flight entry consumed. */
-function failedSendStore(code) {
-    const { store } = fixture()
-    const inflight = new Map(), deleted = []
-    Object.assign(store, createSendFailureActions(inflight, { deleteInflight: async id => deleted.push(id) }))
-    store.localState.failedSends.s = { r: { requestId: 'r', sessionId: 's', text: 'go', code } }
-    store.removeFailedSend = (sessionId, requestId) => { delete store.localState.failedSends[sessionId][requestId] }
-    return { store, inflight, deleted }
-}
-
-test('a late ack keeps a mid-turn message the agent did not take', () => {
-    const { store, deleted } = failedSendStore('mid_turn_not_taken')
-    store.confirmInflightSend('s', 'r')
-    assert.ok(store.localState.failedSends.s.r, 'the failed bubble stays')
-    assert.deepEqual(deleted, [], 'its stored snapshot stays: it survives a reload')
-    store.markInflightSendAccepted('s', 'r')
-    assert.ok(store.localState.failedSends.s.r, 'an async acceptance does not revive it either')
-})
-
-test('a late ack still removes any other failed send', () => {
-    const { store, deleted } = failedSendStore('delivery_unconfirmed')
-    store.confirmInflightSend('s', 'r')
-    assert.equal(store.localState.failedSends.s.r, undefined)
-    assert.deepEqual(deleted, ['r'])
-})
-
-test('an ack with a live in-flight entry confirms it even beside a not-taken failure', () => {
-    const { store, inflight, deleted } = failedSendStore('mid_turn_not_taken')
-    inflight.set('r', { sessionId: 's', text: 'go' })
-    store.confirmInflightSend('s', 'r')
-    assert.equal(inflight.has('r'), false)
-    assert.deepEqual(deleted, ['r'])
 })
