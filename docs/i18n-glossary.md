@@ -30,7 +30,6 @@ See [Internationalization](internationalization.md) for the catalog rules.
 | English | Meaning in TwiCC | fr | es | de | pt-BR | Avoid / notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | session | A conversation thread with an agent, tracked by TwiCC | session | sesión | Sitzung | sessão | Do not use "conversation" for the object. de: never keep the English word "Session" in prose. |
-| ephemeral session | A former TwiCC session type, not saved as a local transcript. Removed; only the refusal message still names it. | éphémère | efímera | flüchtig | efêmera | Avoid temporaire, temporal, temporär, temporária. |
 | draft | A new session or a set of answers that is not sent yet | brouillon | borrador | Entwurf | rascunho | - |
 | parent / child (session) | Sessions linked in a session tree (orchestration) | parent / enfant | padre / hijo | übergeordnet / untergeordnet | pai / filho | pt-BR: use "pai" for every parent (session, directory, element, project, scope); avoid "superior". "nível superior" (level) is another concept. |
 | message | Text that a user, an agent or a peer sends | message | mensaje | Nachricht | mensagem | Avoid de "Meldung". Avoid es and pt-BR "aviso" (it names a toast or an alert). |
@@ -54,7 +53,6 @@ See [Internationalization](internationalization.md) for the catalog rules.
 | plan | The plan document that an agent proposes | plan | plan | Plan | plano | es and pt-BR use the same word as the subscription plan. Context tells them apart. |
 | plan mode | The permission mode in which the agent only plans | mode plan | modo plan | Plan-Modus | modo de planejamento | Use "planejamento" only in the mode name. |
 | subscription plan | The paid plan of a provider account | forfait | plan | Tarif | plano | es and pt-BR use the same word as the agent plan (context tells them apart). Avoid de "Plan" for this meaning. |
-| hybrid mode | Removed Claude mode that ran the real Claude CLI in tmux instead of the programmatic API; legacy and timeline texts still name it | mode hybride | modo híbrido | Hybrid-Modus | modo híbrido | The CLI of this mode: fr "la CLI hybride", es "la CLI híbrida", de "Hybrid-CLI", pt-BR "a CLI híbrida". |
 | fast mode | Faster generation, billed on extra usage credits | mode rapide | modo rápido | Fast-Modus | modo rápido | - |
 | mode | A named working state (permission, plan, fast) | mode | modo | Modus | modo | - |
 
