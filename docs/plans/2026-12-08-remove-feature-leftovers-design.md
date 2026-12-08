@@ -28,7 +28,9 @@ Only these places may still name either feature:
 - the dated sections of `CHANGELOG.md` (a future entry may say once that it was removed: only on the
   owner's explicit request);
 - the Django migration history under `src/twicc/core/migrations/` (immutable; e.g. `0107_session_hybrid.py`,
-  and the new `0195`, see R1);
+  and the new `0195`, see R1), and the test of `0195`'s data step,
+  `tests/test_migration_0195_session_column.py` (it must name the migration and the field it drops; it
+  checks a data step, not an absence);
 - the false positives of §5 (the same words with another meaning).
 
 ## 2. Why the owner accepts the loss
@@ -250,7 +252,8 @@ Each task: tests updated with the code, both suites green at the end of the task
 
    ```bash
    git grep -n -i -E 'ephemeral|éphémère|hybrid|projectless-temporary|cli-exit' -- . \
-     ':!docs/plans/' ':!docs/archives/' ':!CHANGELOG.md' ':!src/twicc/core/migrations/'
+     ':!docs/plans/' ':!docs/archives/' ':!CHANGELOG.md' ':!src/twicc/core/migrations/' \
+     ':!tests/test_migration_0195_session_column.py'
    ```
 
    except these false positives, each checked by meaning:
