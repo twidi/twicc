@@ -62,15 +62,11 @@ def loop(monkeypatch):
     """Record what reaches the shared loop, and answer without polling."""
     seen: dict = {}
 
-    def fake(cursors, *, timeout, want_text, first, wait_background=False, ephemeral_ids=frozenset(),
-             ephemeral_states=None):
+    def fake(cursors, *, timeout, want_text, first, wait_background=False):
         seen.update(cursors=dict(cursors), timeout=timeout,
-                    want_text=want_text, first=first, wait_background=wait_background,
-                    ephemeral_ids=ephemeral_ids, ephemeral_states=ephemeral_states)
+                    want_text=want_text, first=first, wait_background=wait_background)
         return {sid: {"outcome": "replied", "line_num": 9, "since_line_num": c}
-                for sid, c in cursors.items()} | {
-                sid: {"outcome": "replied", "line_num": None, "since_line_num": None}
-                for sid in ephemeral_ids}
+                for sid, c in cursors.items()}
 
     monkeypatch.setattr("twicc.cli._wait_reply.wait_for_replies", fake)
     return seen
@@ -155,6 +151,33 @@ def test_a_named_id_that_does_not_exist_comes_back(project, capsysbinary, loop):
         "total": 2, "replied": 1, "awaiting_user_input": 0,
         "concluded": 1, "all_replied": False,
     }
+
+
+@pytest.mark.parametrize("ids", [("ghost",), ("a", "ghost")])
+def test_sessions_wait_reply_on_an_unknown_id_submits_nothing(project, capsysbinary, loop, monkeypatch, ids):
+    """An id with no session is reported locally, with a live backend too: nothing is submitted."""
+    from types import SimpleNamespace
+
+    from twicc.cli._drop_request.polling import PollOutcome
+
+    make_session(project, "a")
+    submitted = []
+
+    def submit(payload, *, kind):
+        submitted.append(kind)
+        return SimpleNamespace(request_uuid="req", cleanup=lambda: None)
+
+    # A live backend that knows no such id: only the ``submitted`` check can tell a request was sent.
+    monkeypatch.setattr("twicc.cli._twicc_info.resolve_live_twicc", lambda: SimpleNamespace(pid=4242))
+    monkeypatch.setattr("twicc.cli._drop_request.transport.submit", submit)
+    monkeypatch.setattr("twicc.cli._drop_request.transport.wait", lambda sub, timeout_seconds: PollOutcome(
+        "rejected", {"status": "rejected", "errors": [{"field": "session_id", "code": "session_not_found"}]}, True,
+    ))
+
+    payload = run(capsysbinary, *ids)
+
+    assert payload["results"]["ghost"] == {"outcome": "unknown_session", "session_id": "ghost"}
+    assert submitted == []
 
 
 def test_an_empty_selection_is_not_an_error(project, capsysbinary, loop):
@@ -618,88 +641,3 @@ def test_real_batch_wait_keeps_compressed_backlog_pending(project, provider_home
     assert {sid: result['outcome'] for sid, result in payload['results'].items()} == {
         'compressed': 'timeout', 'plain': 'timeout',
     }
-
-
-# ---------------------------------------------------------------------------
-# Agent-created ephemeral runs (design 2026-12-06 projectless-ephemeral §4.4)
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def ephemeral_lookup(monkeypatch):
-    """A live backend, and a recording ``fetch_ephemeral_states`` that answers ``lookup.states``."""
-    lookup = type("Lookup", (), {})()
-    lookup.calls = []
-    lookup.states = {}
-
-    def fetch(session_ids, *, max_wait, want_text, timeout_seconds=None):
-        lookup.calls.append((list(session_ids), max_wait, want_text))
-        return None if lookup.states is None else {
-            sid: lookup.states.get(sid, {"state": "unknown"}) for sid in session_ids
-        }
-
-    monkeypatch.setattr("twicc.cli._twicc_info.resolve_live_twicc", lambda: type("I", (), {"pid": 1})())
-    monkeypatch.setattr("twicc.cli._wait_reply.fetch_ephemeral_states", fetch)
-    return lookup
-
-
-def test_sessions_wait_reply_mixes_ephemeral_ids(project, capsysbinary, loop, ephemeral_lookup):
-    make_session(project, "a")
-    ephemeral_lookup.states = {"eph-live": {"state": "live"}, "eph-ended": {"state": "ended", "outcome": "ended"}}
-
-    payload = run(capsysbinary, "a", "eph-live", "ghost", "eph-ended")
-
-    assert ephemeral_lookup.calls == [(["eph-live", "ghost", "eph-ended"], 0, True)]
-    assert list(loop["cursors"]) == ["a"]
-    assert loop["ephemeral_ids"] == frozenset({"eph-live", "eph-ended"})
-    # The entries just read reach the wait: the ended one concludes with no request.
-    assert loop["ephemeral_states"] == {
-        "eph-live": {"state": "live"}, "eph-ended": {"state": "ended", "outcome": "ended"},
-    }
-    assert {sid: block["outcome"] for sid, block in payload["results"].items()} == {
-        "a": "replied", "eph-live": "replied", "ghost": "unknown_session", "eph-ended": "replied",
-    }
-
-
-def test_sessions_wait_reply_with_only_ephemeral_ids_waits(project, capsysbinary, loop, ephemeral_lookup):
-    ephemeral_lookup.states = {"eph": {"state": "live"}}
-
-    payload = run(capsysbinary, "eph")
-
-    assert loop["cursors"] == {}
-    assert loop["ephemeral_ids"] == frozenset({"eph"})
-    assert payload["results"]["eph"]["outcome"] == "replied"
-
-
-def test_a_failed_ephemeral_lookup_keeps_unknown_session(project, capsysbinary, loop, ephemeral_lookup):
-    make_session(project, "a")
-    ephemeral_lookup.states = None
-
-    payload = run(capsysbinary, "a", "eph")
-
-    assert payload["results"]["eph"] == {"outcome": "unknown_session", "session_id": "eph"}
-    assert loop["ephemeral_ids"] == frozenset()
-
-
-def test_known_ids_cost_no_ephemeral_lookup(project, capsysbinary, loop, ephemeral_lookup):
-    make_session(project, "a")
-
-    run(capsysbinary, "a")
-
-    assert ephemeral_lookup.calls == []
-
-
-def test_a_broken_wait_degrades_the_ephemeral_ids_too(project, capsysbinary, monkeypatch, ephemeral_lookup):
-    make_session(project, "a")
-    ephemeral_lookup.states = {"eph": {"state": "live"}}
-
-    def boom(cursors, **kwargs):
-        raise RuntimeError("database is locked")
-
-    monkeypatch.setattr("twicc.cli._wait_reply.wait_for_replies", boom)
-
-    payload = run(capsysbinary, "a", "eph")
-
-    assert payload["results"]["eph"]["outcome"] == "wait_failed"
-    assert payload["results"]["eph"]["since_line_num"] is None
-    assert payload["results"]["a"]["outcome"] == "wait_failed"

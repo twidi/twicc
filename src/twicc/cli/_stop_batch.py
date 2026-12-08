@@ -26,14 +26,6 @@ _LOOKUP_CODE_TO_SKIP_STATUS = {
 }
 
 
-def rejected_as_not_found(outcome) -> bool:
-    """Whether the backend rejected a ``process:stop`` because it knows no such id."""
-    if outcome.status != "rejected" or not isinstance(outcome.data, dict):
-        return False
-    errors = outcome.data.get("errors") or []
-    return bool(errors) and isinstance(errors[0], dict) and errors[0].get("code") == "session_not_found"
-
-
 def stop_session_ids(
     unique_ids, *, timeout: int, force: bool, twicc_pid: int, caller_id: str | None = None,
 ) -> list[dict]:
@@ -41,10 +33,6 @@ def stop_session_ids(
 
     Idempotent by construction: asking to stop a session whose process is
     already gone still reports ``status="stopped"``.
-
-    An id with no session row is sent too: the backend stops it when it is an
-    agent-created ephemeral run, and rejects it with ``session_not_found``
-    otherwise, which gives the usual ``skipped_unknown`` entry.
 
     ``caller_id`` is the calling session, never stopped: its entry gets
     ``status="skipped_self"`` and an ``error`` pointing to ``session self
@@ -87,8 +75,6 @@ def stop_session_ids(
     # have to reason about which entries are still pending.
     outcomes: dict[str, dict] = {}
     initial_drops: list[tuple[str, object, object]] = []  # (sid, drop, status_path)
-    # Ids with no session row, sent anyway: sid -> the local lookup error.
-    not_found: dict[str, SessionLookupError] = {}
 
     for sid in unique_ids:
         session = sessions_by_id.get(sid)
@@ -114,21 +100,15 @@ def stop_session_ids(
             continue
 
         try:
-            target = lookup_session(sid).session_id
+            resolved = lookup_session(sid)
         except SessionLookupError as e:
-            if e.code != "session_not_found":
-                entry["status"] = _LOOKUP_CODE_TO_SKIP_STATUS.get(
-                    e.code, "skipped_unknown"
-                )
-                entry["error"] = e.message
-                continue
-            # No session row: the id may be an agent-created ephemeral run,
-            # which only the backend knows (design 2026-12-06
-            # projectless-ephemeral §4.4). Its rejection keeps today's entry.
-            not_found[sid] = e
-            target = sid
+            entry["status"] = _LOOKUP_CODE_TO_SKIP_STATUS.get(
+                e.code, "skipped_unknown"
+            )
+            entry["error"] = e.message
+            continue
 
-        payload = {"session_id": target}
+        payload = {"session_id": resolved.session_id}
         if force:
             payload["force"] = True
         sub = transport.submit(payload, kind="process:stop")
@@ -151,17 +131,6 @@ def stop_session_ids(
                 status = outcome.status
                 data = outcome.data
                 entry = outcomes[sid]
-                if sid in not_found:
-                    if rejected_as_not_found(outcome):
-                        # Not an ephemeral run either: the entry of an unknown id.
-                        entry.update(status="skipped_unknown", error=not_found[sid].message, request_uuid=None)
-                        continue
-                    if status == "stopped":
-                        # A known agent-created ephemeral run: TwiCC has a trace of it.
-                        entry["session_known"] = True
-                        for field in ("provider", "project_id"):
-                            if data.get(field) is not None:
-                                entry[field] = data[field]
                 entry["status"] = status
                 if status == "rejected":
                     errors = data.get("errors", [])

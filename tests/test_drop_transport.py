@@ -40,6 +40,26 @@ def test_execute_unknown_kind_returns_failed():
     assert "failed_at" in status
 
 
+def test_unknown_drop_kind_ephemeral_wait_fails_generic(fresh_data_dir):
+    """The removed ``ephemeral:wait`` kind (an old CLI) gets the generic unknown-kind failure."""
+    import orjson
+
+    from twicc.drop_requests_watcher import DropRequestsWatcher
+
+    watcher = DropRequestsWatcher()
+    watcher.directory.mkdir(parents=True, exist_ok=True)
+    drop = watcher.directory / "old-cli.json"
+    drop.write_bytes(orjson.dumps({"payload": {
+        "kind": "ephemeral:wait", "session_ids": ["x"], "max_wait": 0, "want_text": False,
+    }}))
+
+    asyncio.run(watcher._process_file(drop))
+
+    status = orjson.loads((watcher.directory / "old-cli.status.json").read_bytes())
+    assert status["status"] == "failed"
+    assert status["error"] == "Unknown payload kind: 'ephemeral:wait'"
+
+
 @pytest.mark.django_db(transaction=True)
 def test_execute_mute_on_user_turn_roundtrip():
     project = Project.objects.create(id="-mute-drop", directory="/tmp/mute-drop")

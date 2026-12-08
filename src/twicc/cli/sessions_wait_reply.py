@@ -70,7 +70,7 @@ def main(
         resolve_explicit_ids,
     )
     from twicc.cli._wait_reply import default_wait_cursors, degraded_reply, wait_for_replies
-    from twicc.cli.session import _cursor_at, _parse_instant, ephemeral_lookup
+    from twicc.cli.session import _cursor_at, _parse_instant
     from twicc.cli.sessions import build_filtered_queryset
     from twicc.core.models import Session
     from twicc.core.session_availability import SESSION_UNAVAILABLE, session_unavailable_reason, unavailable_message
@@ -183,25 +183,12 @@ def main(
             continue
         cursors[sid] = _cursor_at(session, instant) if instant is not None else defaults[sid]
 
-    # An id with no session may be an agent-created ephemeral run: no session
-    # row, a result kept by the backend. Asked once for all of them, and only
-    # with a live backend, so that no request file waits for the next boot. A
-    # failed request keeps them all unknown.
-    # The lookup counts in the budget; an ended run concludes from its entry,
-    # with no request.
     started = time.monotonic()
-    unknown = [sid for sid in targets if sid not in refused and sid not in cursors]
-    ephemeral_states = ephemeral_lookup(unknown, timeout=timeout, want_text=want_text)
-    ephemeral_ids = frozenset(ephemeral_states)
-    if unknown:
-        timeout = max(0.0, timeout - (time.monotonic() - started))
-
     try:
         replies = wait_for_replies(
-            cursors, timeout=timeout, want_text=want_text,
-            first=first, wait_background=wait_background, ephemeral_ids=ephemeral_ids,
-            ephemeral_states=ephemeral_states,
-        ) if cursors or ephemeral_ids else {}
+            cursors, timeout=timeout, want_text=want_text, first=first,
+            wait_background=wait_background,
+        ) if cursors else {}
     except BaseException as exc:  # noqa: BLE001 - deliberate, as in `send-messages`
         # N sessions means N times the queries, so this command is the one most
         # exposed to a locked database over a long poll — and losing the whole
@@ -210,7 +197,6 @@ def main(
         # ``wait_for_reply_or_degrade``; this is its plural.
         waited = round(time.monotonic() - started, 1)
         replies = {sid: degraded_reply(cursor, waited, exc) for sid, cursor in cursors.items()}
-        replies |= {sid: degraded_reply(None, waited, exc) for sid in ephemeral_ids}
     replies.update(refused)
     for sid in targets:
         if sid not in replies:

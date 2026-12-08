@@ -69,17 +69,6 @@ SESSION_ROW_GRACE_SECONDS = 5.0
 # the agent has finished writing to it.
 AGENT_FLUSH_SECONDS = 5.0
 
-# A wait that holds transcript waiters too reads the kept results of its
-# ephemeral waiters at most once per this many seconds, with no backend wait:
-# one ``ephemeral:wait`` request per poll tick would be one drop file per tick.
-EPHEMERAL_MIXED_POLL_SECONDS = 2.0
-# How long past the time left an ``ephemeral:wait`` request of the loop is
-# awaited: the time the backend takes to see the request and write its answer.
-# A stalled backend holds the wait at most this long past its ``--wait-timeout``.
-# Shorter, the last request of a wait would give up before a healthy backend
-# answers it, and leave its status file behind until the next backend start.
-EPHEMERAL_ANSWER_GRACE_SECONDS = 2.0
-
 REPLIED = "replied"                # a final assistant message landed past the cursor
 PROVIDER_ERROR = "provider_error"  # the turn stopped on an error: a provider refusal or an agent crash
 ENDED = "ended"                    # the turn is over and no final message appeared
@@ -179,8 +168,6 @@ def wait_for_reply_or_degrade(
     wait_background: bool = False,
     wait_token: str | None = None,
     after_turn_id: str | None = None,
-    ephemeral: bool = False,
-    ephemeral_state: dict | None = None,
 ) -> dict:
     """:func:`wait_for_reply`, unable to take its caller's payload down with it.
 
@@ -201,8 +188,6 @@ def wait_for_reply_or_degrade(
             session_id, since_line_num=since_line_num, timeout=timeout,
             want_text=want_text, wait_background=wait_background, wait_token=wait_token,
             **({"after_turn_id": after_turn_id} if after_turn_id is not None else {}),
-            ephemeral=ephemeral,
-            **({"ephemeral_state": ephemeral_state} if ephemeral_state is not None else {}),
         )
     except BaseException as exc:  # noqa: BLE001 - deliberate, see above
         return degraded_reply(since_line_num, time.monotonic() - started, exc)
@@ -807,107 +792,6 @@ class _SessionWait:
         return None
 
 
-def fetch_ephemeral_states(
-    session_ids: list[str], *, max_wait: float, want_text: bool, timeout_seconds: float | None = None,
-) -> dict[str, dict] | None:
-    """Read the kept state of agent-created ephemeral runs with ``ephemeral:wait`` requests.
-
-    The backend answers once one of the ids is not live, or after ``max_wait``
-    seconds (clamped to 5 s on its side). Each entry is ``{"state": "live"}``,
-    ``{"state": "unknown"}`` or ``{"state": "ended", "outcome", "text"?,
-    "error"?}``. Returns ``None`` when a request did not succeed: refused,
-    failed (a backend that does not know the kind), or no answer in time.
-
-    One request takes at most ``MAX_SESSION_IDS`` (100) ids: more ids take more
-    requests, and only the first one waits. Each answer is awaited at most its
-    ``max_wait`` plus 10 s. ``timeout_seconds`` also bounds the whole read, all
-    its requests together: a request that has no time left is not sent, and
-    the read gives ``None``.
-    Design: docs/plans/2026-12-06-projectless-ephemeral-sessions-design.md §4.4.
-    """
-    import math
-
-    from twicc.agent.ephemeral_results import MAX_SESSION_IDS
-    from twicc.cli._drop_request import transport
-
-    session_ids = list(session_ids)
-    deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
-    states: dict[str, dict] = {}
-    for start in range(0, len(session_ids), MAX_SESSION_IDS):
-        chunk_wait = max_wait if start == 0 else 0
-        request_timeout = math.ceil(chunk_wait) + 10
-        if deadline is not None:
-            left = deadline - time.monotonic()
-            if left <= 0:
-                return None
-            request_timeout = min(request_timeout, left)
-        submission = transport.submit(
-            {"session_ids": session_ids[start:start + MAX_SESSION_IDS], "max_wait": chunk_wait,
-             "want_text": want_text},
-            kind="ephemeral:wait",
-        )
-        try:
-            outcome = transport.wait(submission, timeout_seconds=request_timeout)
-        finally:
-            submission.cleanup()
-        if outcome.status != "fetched" or not isinstance(outcome.data, dict):
-            return None
-        results = outcome.data.get("results")
-        if not isinstance(results, dict):
-            return None
-        states.update(results)
-    return states
-
-
-class _EphemeralWait:
-    """Wait on an agent-created ephemeral run: no transcript, no cursor, a kept result.
-
-    Its blocks have the keys of :meth:`_SessionWait.build`, with no line: the
-    run has no transcript. The poll loop reads the states of all ephemeral
-    waiters with one :func:`fetch_ephemeral_states` call and hands each entry
-    to :meth:`conclude`.
-    """
-
-    def __init__(self, session_id: str, *, started: float, want_text: bool):
-        self.session_id = session_id
-        self.started = started
-        self.want_text = want_text
-
-    def build(self, outcome: str, *, text: str | None = None, error: str | None = None) -> dict:
-        block = {
-            "outcome": outcome,
-            "line_num": None,
-            # True only with a final text, as ``_SessionWait.build`` gives None with no message.
-            "is_final": True if outcome == REPLIED else None,
-            "since_line_num": None,
-            "waited_seconds": round(time.monotonic() - self.started, 1),
-        }
-        if self.want_text and text:
-            block["text"] = text
-        if error is not None:
-            block["error"] = error
-        return block
-
-    def build_cut_short(self, outcome: str) -> dict:
-        return self.build(outcome)
-
-    def conclude(self, entry) -> dict | None:
-        """The ending of this run for one fetched entry, or ``None`` while it is live."""
-        state = entry.get("state") if isinstance(entry, dict) else None
-        if state == "live":
-            return None
-        if state != "ended":
-            # Unknown: the result expired, or the backend restarted, during the wait.
-            return self.build(ENDED)
-        outcome = entry.get("outcome")
-        if outcome == PROVIDER_ERROR:
-            error = entry.get("error")
-            return self.build(PROVIDER_ERROR, error=error if isinstance(error, str) else None)
-        text = entry.get("text")
-        return self.build(outcome if outcome in (REPLIED, ENDED) else ENDED,
-                          text=text if isinstance(text, str) else None)
-
-
 def wait_for_replies(
     cursors: dict,
     *,
@@ -917,8 +801,6 @@ def wait_for_replies(
     wait_background: bool = False,
     wait_tokens: dict[str, str] | None = None,
     after_turn_ids: dict[str, str] | None = None,
-    ephemeral_ids: frozenset[str] = frozenset(),
-    ephemeral_states: dict[str, dict] | None = None,
 ) -> dict:
     """Wait on one or more sessions; return one reply block per id.
 
@@ -941,21 +823,10 @@ def wait_for_replies(
     Never raises for a business outcome: every ending is an ``outcome`` value,
     because the send or the creation it follows already succeeded and must not
     be reported as a failure.
-
-    ``ephemeral_ids`` are agent-created ephemeral runs: no transcript, no
-    cursor, a result kept by the backend (design
-    docs/plans/2026-12-06-projectless-ephemeral-sessions-design.md §4.4). Their
-    cursor in ``cursors``, if any, is ignored. With only such ids, one
-    ``ephemeral:wait`` request that waits up to 5 s replaces the poll sleep.
-    With transcript waiters too, the poll keeps its pace and the ephemeral
-    states are read with no backend wait, at most once per
-    :data:`EPHEMERAL_MIXED_POLL_SECONDS`. ``ephemeral_states`` are the entries
-    the caller has just read (its lookup): an ended one concludes at once, with
-    no request.
     """
     from twicc.cli._twicc_info import resolve_live_twicc
 
-    if not cursors and not ephemeral_ids:
+    if not cursors:
         return {}
 
     info = resolve_live_twicc()
@@ -971,52 +842,8 @@ def wait_for_replies(
             resume_after_turn_id=(after_turn_ids or {}).get(session_id),
         )
         for session_id, cursor in cursors.items()
-        if session_id not in ephemeral_ids
     }
-    ephemeral = {
-        session_id: _EphemeralWait(session_id, started=started, want_text=want_text)
-        for session_id in sorted(ephemeral_ids)
-    }
-    # The creation, or the lookup of ``session wait-reply``, has just read the
-    # states: a mixed wait reads them again only after the interval.
-    last_fetch = started
     results: dict = {}
-
-    def cut_short(outcome: str) -> dict:
-        return results | {
-            session_id: waiter.build_cut_short(outcome)
-            for session_id, waiter in (waiting | ephemeral).items()
-        }
-
-    def gone() -> dict:
-        # ``results |`` and not a bare dict: a session that answered before
-        # the backend went away has answered, and folding it into the
-        # give-up would throw away work the caller can use.
-        return results | {
-            session_id: waiter.build(BACKEND_GONE)
-            for session_id, waiter in (waiting | ephemeral).items()
-        }
-
-    def backend_changed() -> bool:
-        live = resolve_live_twicc()
-        return live is None or live.pid != twicc_pid
-
-    def conclude_ephemeral(states: dict) -> bool:
-        """Conclude the ephemeral waiters whose entry is not live; True when ``--first`` must stop."""
-        for session_id, waiter in list(ephemeral.items()):
-            block = waiter.conclude(states.get(session_id))
-            if block is None:
-                continue
-            results[session_id] = block
-            del ephemeral[session_id]
-            if first and block["outcome"] in (REPLIED, AWAITING):
-                return True
-        return False
-
-    if ephemeral_states and conclude_ephemeral(
-        {session_id: entry for session_id, entry in ephemeral_states.items() if session_id in ephemeral},
-    ):
-        return cut_short(PENDING)
 
     while True:
         # TwiCC still there? Read every tick, not once: a backend that stops or
@@ -1024,8 +851,15 @@ def wait_for_replies(
         # ``ProcessRun`` row, which reads exactly like a finished turn — the
         # loop would report ``ended`` for an agent that is alive and working.
         # Once per tick for the whole batch, not once per session.
-        if backend_changed():
-            return gone()
+        live = resolve_live_twicc()
+        if live is None or live.pid != twicc_pid:
+            # ``results |`` and not a bare dict: a session that answered before
+            # the backend went away has answered, and folding it into the
+            # give-up would throw away work the caller can use.
+            return results | {
+                session_id: waiter.build(BACKEND_GONE)
+                for session_id, waiter in waiting.items()
+            }
 
         for session_id, waiter in list(waiting.items()):
             block = waiter.step()
@@ -1034,53 +868,21 @@ def wait_for_replies(
             results[session_id] = block
             del waiting[session_id]
             if first and block["outcome"] in (REPLIED, AWAITING):
-                return cut_short(PENDING)
+                return results | {
+                    other_id: other.build_cut_short(PENDING)
+                    for other_id, other in waiting.items()
+                }
 
-        if ephemeral:
-            now = time.monotonic()
-            # A stalled backend must not hold the wait past its own deadline.
-            request_budget = max(0.0, deadline - now) + EPHEMERAL_ANSWER_GRACE_SECONDS
-            states = None
-            fetch = True
-            if not waiting:
-                # The request holds the backend up to 5 s: it is the sleep of this tick.
-                states = fetch_ephemeral_states(
-                    list(ephemeral), max_wait=min(5.0, max(0.0, deadline - now)), want_text=want_text,
-                    timeout_seconds=request_budget,
-                )
-            elif now - last_fetch >= EPHEMERAL_MIXED_POLL_SECONDS:
-                last_fetch = now
-                states = fetch_ephemeral_states(
-                    list(ephemeral), max_wait=0, want_text=want_text, timeout_seconds=request_budget,
-                )
-            else:
-                fetch = False
-            if fetch and (states is None or any(
-                not isinstance(states.get(session_id), dict)
-                or states[session_id].get("state") not in ("live", "ended")
-                for session_id in ephemeral
-            )) and backend_changed():
-                # A restarted backend has lost the results, and answers
-                # "unknown": that is not an ending of the run.
-                return gone()
-            if fetch and states is None and time.monotonic() >= deadline:
-                # The request ran out of the wait's own time: that is the wait's timeout.
-                return cut_short(TIMEOUT)
-            if fetch and states is None:
-                for session_id, waiter in ephemeral.items():
-                    results[session_id] = waiter.build(WAIT_FAILED) | {"error": "ephemeral:wait failed"}
-                ephemeral.clear()
-            elif fetch and conclude_ephemeral(states):
-                return cut_short(PENDING)
-
-        if not waiting and not ephemeral:
+        if not waiting:
             return results
 
         if time.monotonic() >= deadline:
-            return cut_short(TIMEOUT)
+            return results | {
+                session_id: waiter.build_cut_short(TIMEOUT)
+                for session_id, waiter in waiting.items()
+            }
 
-        if waiting:
-            time.sleep(POLL_INTERVAL_SECONDS)
+        time.sleep(POLL_INTERVAL_SECONDS)
 
 
 def wait_for_reply(
@@ -1092,8 +894,6 @@ def wait_for_reply(
     wait_background: bool = False,
     wait_token: str | None = None,
     after_turn_id: str | None = None,
-    ephemeral: bool = False,
-    ephemeral_state: dict | None = None,
 ) -> dict:
     """Poll until the session answers, blocks on a human, the turn ends, or
     ``timeout`` elapses.
@@ -1103,16 +903,7 @@ def wait_for_reply(
 
     Returns the ``reply`` block of the command's JSON payload. ``text`` is
     present only when ``want_text`` and a message was found, never ``null``.
-
-    ``ephemeral`` waits on an agent-created ephemeral run instead: the cursor,
-    the token and ``wait_background`` do not apply. ``ephemeral_state`` is its
-    entry, just read by the caller: an ended run concludes with no request.
     """
-    if ephemeral:
-        return wait_for_replies(
-            {}, timeout=timeout, want_text=want_text, ephemeral_ids=frozenset({session_id}),
-            ephemeral_states={session_id: ephemeral_state} if ephemeral_state is not None else None,
-        )[session_id]
     return wait_for_replies(
         {session_id: since_line_num},
         timeout=timeout, want_text=want_text, wait_background=wait_background,

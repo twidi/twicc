@@ -242,20 +242,32 @@ def test_bad_arguments_are_refused(session, capsysbinary, kwargs, message):
     assert message in capsysbinary.readouterr().err.decode()
 
 
-def test_an_unknown_session_is_refused(db, capsysbinary, monkeypatch):
-    # An id with no session is asked to the backend once: it may be an agent-created ephemeral run.
-    asked = []
+def test_session_wait_reply_on_an_unknown_id_submits_nothing(db, capsysbinary, monkeypatch):
+    """An id with no session fails locally, with a live backend too: nothing is submitted."""
+    from types import SimpleNamespace
 
-    def fetch(session_ids, *, max_wait, want_text, **kwargs):
-        asked.append(list(session_ids))
-        return {sid: {"state": "unknown"} for sid in session_ids}
+    from twicc.cli._drop_request.polling import PollOutcome
 
-    monkeypatch.setattr("twicc.cli._wait_reply.fetch_ephemeral_states", fetch)
+    submitted = []
+
+    def submit(payload, *, kind):
+        submitted.append(kind)
+        return SimpleNamespace(request_uuid="req", cleanup=lambda: None)
+
+    # A backend that knows no such id: only the ``submitted`` check can tell a request was sent.
+    monkeypatch.setattr("twicc.cli._drop_request.transport.submit", submit)
+    monkeypatch.setattr("twicc.cli._drop_request.transport.wait", lambda sub, timeout_seconds: PollOutcome(
+        "rejected", {"status": "rejected", "errors": [{"field": "session_id", "code": "session_not_found"}]}, True,
+    ))
+
     with pytest.raises(typer.Exit) as exc:
         cli_session.wait_reply("nope", timeout=1.0)
 
     assert exc.value.exit_code == 1
-    assert asked == [["nope"]]
+    captured = capsysbinary.readouterr()
+    assert captured.err.decode() == "Error: session 'nope' not found.\n"
+    assert captured.out == b""
+    assert submitted == []
 
 
 def test_an_invalid_cursor_combination_is_refused_for_any_id(db, capsysbinary, monkeypatch):

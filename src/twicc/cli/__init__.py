@@ -1955,24 +1955,8 @@ def main() -> None:
     literal ``--remote`` in free text trips this cheap check, but ``maybe_forward``
     then returns ``None`` via its front-parse — so the local app still runs (a
     rare, harmless extra import).
-
-    A process of an ephemeral run (``TWICC_EPHEMERAL_RUN`` non-empty, inherited at
-    any depth) is refused first, before any forwarding, warning or command: an
-    ephemeral run has no TwiCC tool access and no caller identity (design
-    2026-12-06 §4.4).
     """
-    import os
     import sys
-
-    from twicc.paths import EPHEMERAL_RUN_ENV
-
-    if os.environ.get(EPHEMERAL_RUN_ENV):
-        print(
-            "Error: This command comes from an ephemeral run: the TwiCC CLI refuses it."
-            " (ephemeral_caller_unsupported)",
-            file=sys.stderr,
-        )
-        raise SystemExit(1)
 
     argv = sys.argv[1:]
     if any(a == "--remote" or a.startswith("--remote=") for a in argv):

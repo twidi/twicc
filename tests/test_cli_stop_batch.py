@@ -9,9 +9,8 @@ in input order, with a status that says what actually happened.
 
 Scope: the **pre-check** half — the half that decides whether a drop is
 emitted at all — and, through the ``server`` fake transport, the submit/poll
-half for the ids with no session row (agent-created ephemeral runs, design
-2026-12-06 projectless-ephemeral §4.4): a ``stopped`` answer and a
-``session_not_found`` rejection.
+half for a found session. An id with no session row is reported locally and
+never submitted (``session stop`` and ``sessions stop`` alike).
 """
 
 from __future__ import annotations
@@ -33,10 +32,8 @@ TWICC_PID = 4242
 def server(monkeypatch):
     """A backend that knows no session but those of ``server.stopped``.
 
-    An id the local lookup does not find is still sent to the backend, which
-    may know it as an agent-created ephemeral run (design 2026-12-06
-    projectless-ephemeral §4.4); any other id is rejected with
-    ``session_not_found``, as the backend does.
+    Any other id is rejected with ``session_not_found``, as the backend does.
+    ``server.submitted`` records every id sent.
     """
     from twicc.cli._drop_request.polling import PollOutcome
 
@@ -51,7 +48,7 @@ def server(monkeypatch):
             if self.session_id in server.stopped:
                 return PollOutcome("stopped", {
                     "status": "stopped", "session_id": self.session_id, "provider": "claude_code",
-                    "project_id": "projectless",
+                    "project_id": "batch-project",
                 }, True)
             return PollOutcome("rejected", {"status": "rejected", "errors": [
                 {"field": "session_id", "code": "session_not_found", "message": "Session not found"},
@@ -188,26 +185,6 @@ def test_the_caller_is_skipped_before_any_submission(project, monkeypatch):
     assert entry["session_known"] is True
 
 
-def test_sessions_stop_on_an_ephemeral_id(project, server):
-    """An id with no session row goes to the backend, which stops a live
-    agent-created ephemeral run; any other is reported as today."""
-    server.stopped.add("eph-live")
-
-    live, ghost = _stop_batch.stop_session_ids(
-        ["eph-live", "ghost"], timeout=1, force=False, twicc_pid=TWICC_PID,
-    )
-
-    assert server.submitted == ["eph-live", "ghost"]
-    assert server.cleanups == 2
-    assert (live["status"], live["error"], live["session_known"]) == ("stopped", None, True)
-    assert live["request_uuid"] == "req-eph-live"
-    assert (live["provider"], live["project_id"]) == ("claude_code", "projectless")
-    assert ghost == {
-        "session_id": "ghost", "session_known": False, "status": "skipped_unknown", "request_uuid": None,
-        "provider": None, "session_title": None, "project_id": None, "error": "Session 'ghost' not found",
-    }
-
-
 def test_a_found_session_is_submitted_once(project, server):
     make_session(project, "found")
     server.stopped.add("found")
@@ -234,3 +211,37 @@ def test_session_stop_on_a_found_session_submits_once(project, server, monkeypat
     assert result.exit_code == 0, result.output
     assert server.submitted == ["found"]
     assert server.cleanups == 1
+
+
+def test_sessions_stop_on_an_unknown_id_submits_nothing(project, server):
+    """An id with no session row gets ``skipped_unknown`` locally: nothing is submitted for it."""
+    make_session(project, "found")
+    server.stopped.add("found")
+
+    found, ghost = _stop_batch.stop_session_ids(["found", "ghost"], timeout=1, force=False, twicc_pid=TWICC_PID)
+
+    assert found["status"] == "stopped"
+    assert ghost == {
+        "session_id": "ghost", "session_known": False, "status": "skipped_unknown", "request_uuid": None,
+        "provider": None, "session_title": None, "project_id": None, "error": "Session 'ghost' not found",
+    }
+    assert server.submitted == ["found"]
+
+
+def test_session_stop_on_an_unknown_id_submits_nothing(project, server, monkeypatch):
+    """``session <id> stop`` reports the lookup error, exit 1, and submits nothing."""
+    import orjson
+    from typer.testing import CliRunner
+
+    from twicc.cli import app
+
+    monkeypatch.setattr("twicc.cli._drop_request.transport.ensure_server_available", lambda: None)
+    monkeypatch.setattr("twicc.cli._drop_request.transport.wait", lambda sub, timeout_seconds: sub.poll())
+
+    result = CliRunner().invoke(app, ["session", "ghost", "stop"])
+
+    assert result.exit_code == 1, result.output
+    assert orjson.loads(result.output) == {"status": "validation_error", "errors": [
+        {"field": "SESSION_ID", "code": "session_not_found", "message": "Session 'ghost' not found"},
+    ]}
+    assert server.submitted == []

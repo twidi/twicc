@@ -8,10 +8,6 @@ exactly as the UI's *Stop process* button does (with ``reason="manual"``).
 
 Idempotent — if no live agent is attached when the request lands, the
 status is still ``"stopped"``. The CLI exits 0 either way.
-
-An id with no session row is sent too: it may be an agent-created ephemeral
-run, which only the backend knows. When the backend does not know it either,
-the output is the local ``session_not_found`` error, as before.
 """
 
 from __future__ import annotations
@@ -40,7 +36,6 @@ def stop_cmd(
     )
     from twicc.cli._drop_request.validation import ValidationError
     from twicc.cli._output import emit_error
-    from twicc.cli._stop_batch import rejected_as_not_found
 
     try:
         transport.ensure_server_available()
@@ -50,32 +45,19 @@ def stop_cmd(
     # Local pre-check: session must exist, not be a subagent,
     # and have a project directory. Mirrors the guards every other CLI
     # session-targeted command runs.
-    not_found: SessionLookupError | None = None
     try:
-        target = lookup_session(session_id).session_id
+        resolved = lookup_session(session_id)
     except SessionLookupError as e:
-        if e.code != "session_not_found":
-            emit_validation_errors([ValidationError("SESSION_ID", e.code, e.message)])
-            raise typer.Exit(1)
-        # No session row: the id may be an agent-created ephemeral run, which
-        # only the backend knows (design 2026-12-06 projectless-ephemeral §4.4).
-        not_found = e
-        target = session_id
+        emit_validation_errors([ValidationError("SESSION_ID", e.code, e.message)])
+        raise typer.Exit(1)
 
-    payload = {"session_id": target}
+    payload = {"session_id": resolved.session_id}
     if force:
         payload["force"] = True
 
     sub = transport.submit(payload, kind="process:stop")
-    try:
-        outcome = transport.wait(sub, timeout_seconds=timeout)
-    finally:
-        sub.cleanup()
-
-    if not_found is not None and rejected_as_not_found(outcome):
-        # Not an ephemeral run either: the same answer as before the request.
-        emit_validation_errors([ValidationError("SESSION_ID", not_found.code, not_found.message)])
-        raise typer.Exit(1)
+    outcome = transport.wait(sub, timeout_seconds=timeout)
+    sub.cleanup()
 
     emit_final(outcome, request_uuid=sub.request_uuid, timeout=timeout)
 
