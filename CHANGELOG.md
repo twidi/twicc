@@ -13,11 +13,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **File previews** — The Files tab can now preview many more kinds of files: structured data, tables and spreadsheets, archives and documents.
 - **Install on your phone** — Add TwiCC to your phone's home screen and open it full screen, like an app. Thanks to @kaviskicorporation for the contribution.
 - **Zoom in responsive mode** — The responsive mode of the Browser tab and HTML previews can now zoom in and out, fit the whole device in view, and move around a device larger than the screen.
+- **Project icon from the Files tab** — Use any image of a project as its icon, directly from the Files tab.
 
 ### Changed
 
 - **Statistics** — The statistics pages are completely redesigned, with a clearer overview, a history of your activity and a few highlights.
 - **Icon bar** — Recent projects and workspaces are now hidden by default. You can show them again in Settings → Display.
+- **Unnamed projects** — Projects without a name are now organized in a simpler way, so you can find and pick them more easily.
+- **Agent settings button** — The agent settings button below the message box got a little facelift.
 
 ### Removed
 
@@ -26,6 +29,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - **Claude Code compaction status** — After an automatic compaction, the chat no longer keeps showing “compacting” until the end of Claude's work.
+- **Chat scrolling** — A few improvements to the experimental scrolling mode introduced in v1.98.0.
+- **TwiCC CLI in Codex** — `twicc` commands no longer fail in non-YOLO Codex sessions.
 
 ## [1.98.0] - 2026-12-05
 
