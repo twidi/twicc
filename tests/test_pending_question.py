@@ -79,6 +79,15 @@ class TestTheFilter:
         assert entry["kind"] == "out_of_scope"
         assert entry["reason"] == "elicitation"
 
+    @pytest.mark.parametrize("provider", ["claude", "codex"])
+    def test_a_question_tool_with_another_request_type_is_out_of_scope(self, provider):
+        # The ``tool_name`` alone does not make a request answerable: the
+        # ``request_type`` must be ``ask_user_question`` too.
+        make, module = (claude_question, claude_pq) if provider == "claude" else (codex_question, codex_pq)
+        entry = module.normalize_pending_request(make(request_type="tool_approval"))
+        assert entry["kind"] == "out_of_scope"
+        assert entry["reason"] == "tool_approval"
+
     def test_a_codex_plan_prompt_is_out_of_scope(self):
         pending = codex_question(request_type="tool_approval", tool_name="planImplementation",
                                  tool_input={})

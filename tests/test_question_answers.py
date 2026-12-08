@@ -340,6 +340,8 @@ def test_interrupted_elicitation_keeps_its_message():
     ("elicitationForm", "ask_user_question", None, True),
     ("elicitationUrl", "ask_user_question", None, False),
     ("planImplementation", "ask_user_question", None, False),
+    ("AskUserQuestion", "tool_approval", None, False),
+    ("elicitationForm", "tool_approval", None, False),
     ("Bash", "tool_approval", None, False),
 ])
 def test_is_recorded_question(tool_name, request_type, question_id, expected):
