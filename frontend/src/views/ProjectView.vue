@@ -668,8 +668,11 @@ function toggleSidebarView() {
 }
 
 // Open an artifact bookmark in the main pane (artifacts route with :bookmarkId).
+// A click on the bookmark already open returns to the widget board: the same
+// targets as backToList in ArtifactsBrowserView.
 function onArtifactBookmarkSelect(b) {
-    router.push(artifactBookmarkRouteLocation(b, route))
+    if (String(b.id) === String(route.params.bookmarkId)) switchToArtifacts()
+    else router.push(artifactBookmarkRouteLocation(b, route))
 }
 
 // Handle project/workspace selection from the dropdown selector
