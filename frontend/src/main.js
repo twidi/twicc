@@ -117,6 +117,7 @@ import { setProjectlessRoot } from './providers/utils/path'
 import { setHomeDirectory } from './composables/useHomeDirectory'
 import { useAuthStore } from './stores/auth'
 import { initDataStore, useDataStore } from './stores/data'
+import { setKnownBookmarkIdsProvider } from './stores/homes'
 import { useCodeCommentsStore } from './stores/codeComments'
 import { useWorkspacesStore } from './stores/workspaces'
 import { useTerminalConfigStore } from './stores/terminalConfig'
@@ -142,6 +143,11 @@ import './styles/robot-working.css'
 const app = createApp(App)
 app.use(i18n)
 app.use(createPinia())
+// The homes store drops widgets of deleted bookmarks, once the full bookmark list is known.
+setKnownBookmarkIdsProvider(() => {
+    const dataStore = useDataStore()
+    return dataStore.artifactBookmarksSnapshotReceived ? new Set(Object.keys(dataStore.artifactBookmarks)) : null
+})
 app.directive('scroll-shadow', vScrollShadow)
 installScrollEdges()
 

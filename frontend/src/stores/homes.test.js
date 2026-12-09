@@ -2,8 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createPinia, setActivePinia } from 'pinia'
 import { i18n } from '../i18n/index.js'
-import { homesTransport, useHomesStore } from './homes.js'
-import { COMPLETE_HOME_ID, DEFAULT_HOME_ID } from '../homes/officialHomes.js'
+import { homesTransport, setKnownBookmarkIdsProvider, useHomesStore } from './homes.js'
+import { ARTIFACTS_BOARD_HOME_ID, COMPLETE_HOME_ID, DEFAULT_HOME_ID } from '../homes/officialHomes.js'
 
 function setup(context) {
     setActivePinia(createPinia())
@@ -11,8 +11,21 @@ function setup(context) {
     const sent = []
     const original = homesTransport.send
     homesTransport.send = async (config) => { sent.push(JSON.parse(JSON.stringify(config))) }
-    context.after(() => { homesTransport.send = original })
+    context.after(() => {
+        homesTransport.send = original
+        setKnownBookmarkIdsProvider(() => null)
+    })
     return { store: useHomesStore(), sent }
+}
+
+/** The bookmark list is loaded, with these ids. */
+function known(ids) {
+    setKnownBookmarkIdsProvider(() => new Set(ids.map(String)))
+}
+
+/** The bookmark list is not loaded yet (or failed to load). */
+function unknown() {
+    setKnownBookmarkIdsProvider(() => null)
 }
 
 test('without configuration the classic home is shown and is the default', (context) => {
@@ -170,4 +183,48 @@ test('a remote configuration replaces the local one', (context) => {
     assert.equal(store.defaultHomeId, 'custom-r')
     assert.equal(store.currentHome.name, 'Remote')
     assert.equal(sent.length, 0, 'applying a remote configuration sends nothing back')
+})
+
+test('the board is created on demand and never listed', (context) => {
+    const { store } = setup(context)
+    assert.equal(store.board, null)
+    const id = store.ensureBoard()
+    assert.equal(id, ARTIFACTS_BOARD_HOME_ID)
+    assert.equal(store.ensureBoard(), id)
+    assert.equal(store.allHomes.some((home) => home.id === id), false)
+})
+
+test('a widget is added once per home with its declared size', (context) => {
+    const { store } = setup(context)
+    known([5])
+    const id = store.ensureBoard()
+    const key = store.addWidgetModule(id, { bookmarkId: 5, path: 'twicc_widget.html' }, { span: 2, height: 'small' })
+    assert.ok(key)
+    assert.equal(store.addWidgetModule(id, { bookmarkId: 5, path: 'twicc_widget.html' }), null)
+    assert.deepEqual(store.board.modules.map(({ type, span, height }) => ({ type, span, height })),
+        [{ type: 'widget', span: 2, height: 'small' }])
+})
+
+test('never prunes before a successful snapshot, prunes after', (context) => {
+    const { store } = setup(context)
+    unknown()
+    const id = store.ensureBoard()
+    store.addWidgetModule(id, { bookmarkId: 7, path: 'twicc_widget.html' })
+    store.setModuleSpan(id, store.board.modules[0].key, 2)
+    assert.equal(store.board.modules.length, 1)
+    known([])
+    store.setHomeMaxColumns(id, 3)
+    assert.equal(store.board.modules.length, 0)
+})
+
+test('a move keeps the places of modules the page does not show', (context) => {
+    const { store } = setup(context)
+    known([1, 2, 3])
+    const id = store.ensureBoard()
+    const a = store.addWidgetModule(id, { bookmarkId: 1, path: 'twicc_widget.html' })
+    const hidden = store.addWidgetModule(id, { bookmarkId: 2, path: 'twicc_widget.html' })
+    const c = store.addWidgetModule(id, { bookmarkId: 3, path: 'twicc_widget.html' })
+    const isShown = (module) => module.key !== hidden
+    store.arrangeModules(id, [{ key: c, column: null }, { key: a, column: null }], isShown)
+    assert.deepEqual(store.board.modules.map((m) => m.key), [c, hidden, a])
 })

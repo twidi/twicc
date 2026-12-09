@@ -691,6 +691,9 @@ export const useDataStore = defineStore('data', {
         projectless: { root: null, trustedFolders: new Set() },
         artifactBookmarks: {},      // { id: { id, name, scope, session_id, project_id, relative_path, root, file_ext, available? } } — artifact bookmarks
         artifactBookmarksLoaded: false,
+        // True once a full bookmark list arrived (REST load or WS snapshot), never after
+        // a failed load: the homes store drops widgets of deleted bookmarks only then.
+        artifactBookmarksSnapshotReceived: false,
         // Session items indexed by session ID.
         // { sessionId: [{ line_num, content, display_level, ... }] } - line_num is 1-based
         //
@@ -3288,6 +3291,7 @@ export const useDataStore = defineStore('data', {
             for (const b of list || []) next[b.id] = b
             this.artifactBookmarks = next
             this.artifactBookmarksLoaded = true
+            this.artifactBookmarksSnapshotReceived = true
         },
         async fetchArtifactBookmarkDetail(id) {
             // Always GET the detail (fresh server-side `available` flag), upsert

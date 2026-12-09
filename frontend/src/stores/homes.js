@@ -18,8 +18,10 @@ import { defineStore } from 'pinia'
 import { i18n } from '../i18n/index.js'
 import { cleanColumn, MAX_COLUMNS, moveEntry } from '../homes/masonry.js'
 import {
+    cleanWidget,
     cloneModules,
     copyName,
+    dropDanglingWidgets,
     emptyHomesConfig,
     generateCustomHomeId,
     cleanMaxColumns,
@@ -29,9 +31,12 @@ import {
     normalizeHomesConfig,
     resolveDefaultHomeId,
     visibleHomes,
+    WIDGET_MODULE_TYPE,
+    widgetIdentity,
 } from '../homes/homeConfig.js'
 import { cleanHeight } from '../homes/heightLevels.js'
 import { getHomeModuleType } from '../homes/moduleRegistry.js'
+import { ARTIFACTS_BOARD_HOME_ID } from '../homes/officialHomes.js'
 
 const CACHE_KEY = 'twicc-homes'
 
@@ -54,6 +59,30 @@ function writeCache(config) {
 
 function translate(key) {
     return i18n.global.t(key)
+}
+
+/** The stored name of the artifacts board (never shown: the page has its own title). */
+const ARTIFACTS_BOARD_NAME = 'Artifacts'
+
+// The ids (as strings) of the existing artifact bookmarks, or null while the full
+// list is not loaded successfully. Set by `main.js` from the data store: this store
+// does not import it (it pulls most of the app, and the tests run under plain Node).
+let knownBookmarkIdsProvider = () => null
+
+/**
+ * Set how the store learns the existing bookmark ids. A write to a home drops its
+ * widget modules whose bookmark is gone, only when the provider returns a Set.
+ *
+ * @param {() => Set<string>|null} provider
+ */
+export function setKnownBookmarkIdsProvider(provider) {
+    knownBookmarkIdsProvider = provider
+}
+
+/** `modules` without the widgets of deleted bookmarks (the bookmark ids are read only when needed). */
+function withoutDanglingWidgets(modules) {
+    if (!modules.some((module) => module.type === WIDGET_MODULE_TYPE)) return modules
+    return dropDanglingWidgets(modules, knownBookmarkIdsProvider())
 }
 
 /** How a configuration reaches the backend. Replaced by the tests. */
@@ -112,6 +141,9 @@ export const useHomesStore = defineStore('homes', {
         getHome() {
             return (id) => this.allHomes.find((home) => home.id === id) || null
         },
+
+        /** The stored artifacts board (a reserved home, never listed), or null before its first widget. */
+        board: (state) => state.config.homes.find((home) => home.id === ARTIFACTS_BOARD_HOME_ID) || null,
     },
 
     actions: {
@@ -132,10 +164,15 @@ export const useHomesStore = defineStore('homes', {
             return this.config.homes.findIndex((home) => home.id === id)
         },
 
+        /** Apply `change` to a custom home (or the board), dropping its widgets of deleted bookmarks. */
         _updateCustom(id, change) {
             const index = this._customIndex(id)
             if (index < 0) return false
-            const homes = this.config.homes.map((home, i) => (i === index ? { ...home, ...change(home) } : home))
+            const homes = this.config.homes.map((home, i) => {
+                if (i !== index) return home
+                const next = { ...home, ...change(home) }
+                return { ...next, modules: withoutDanglingWidgets(next.modules) }
+            })
             this._commit({ ...this.config, homes })
             return true
         },
@@ -152,6 +189,15 @@ export const useHomesStore = defineStore('homes', {
             const id = generateCustomHomeId(trimmed, this.allHomes.map((home) => home.id))
             this._commit({ ...this.config, homes: [...this.config.homes, { id, name: trimmed, maxColumns: MAX_COLUMNS, modules: [] }] })
             return id
+        },
+
+        /** Create the artifacts board if absent (outside the switcher order). Returns its id. */
+        ensureBoard() {
+            if (!this.board) {
+                const board = { id: ARTIFACTS_BOARD_HOME_ID, name: ARTIFACTS_BOARD_NAME, maxColumns: MAX_COLUMNS, modules: [] }
+                this._commit({ ...this.config, homes: [...this.config.homes, board] })
+            }
+            return ARTIFACTS_BOARD_HOME_ID
         },
 
         /** Copy any home (official or custom) into a new custom home. Returns its id. */
@@ -230,13 +276,15 @@ export const useHomesStore = defineStore('homes', {
 
         /**
          * Arrange the modules of a custom home after a move: `entries` are the modules
-         * the page shows (known types only), in their new order, each with its column
-         * (`{ key, column }`). A module of an unknown type keeps its stored index.
+         * the page shows, in their new order, each with its column (`{ key, column }`).
+         * `isShown` tells which modules the page shows (by default, the known types). A
+         * module the page does not show (an unknown type, a widget hidden by the board
+         * filter) keeps its stored index.
          */
-        arrangeModules(id, entries) {
+        arrangeModules(id, entries, isShown = (module) => !!getHomeModuleType(module.type)) {
             this._updateCustom(id, (home) => {
                 const byKey = new Map(entries.map((entry) => [entry.key, entry]))
-                const indexes = home.modules.flatMap((module, index) => (getHomeModuleType(module.type) ? [index] : []))
+                const indexes = home.modules.flatMap((module, index) => (isShown(module) ? [index] : []))
                 const shown = indexes.map((index) => home.modules[index])
                 if (shown.length !== entries.length || shown.some((module) => !byKey.has(module.key))) return {}
                 const ordered = entries.map((entry) => placed(shown.find((module) => module.key === entry.key), entry.column))
@@ -258,6 +306,25 @@ export const useHomesStore = defineStore('homes', {
                 key = newModuleKey(type, home.modules.map((module) => module.key))
                 return { modules: [...withColumns(home.modules, columns), placed({ key, type, span: entry.defaultSpan }, column)] }
             })
+            return key
+        },
+
+        /**
+         * Add a widget module at the end of a custom home or the board. Returns its key,
+         * or null when the target is invalid or that widget is already in the home.
+         * `span` and `height`: the size the widget declares. `column`, `columns`: see `addModule`.
+         */
+        addWidgetModule(id, target, { span = 1, height = null, column = null, columns = null } = {}) {
+            const widget = cleanWidget(target)
+            const home = this.config.homes[this._customIndex(id)]
+            if (!widget || !home) return null
+            const identity = widgetIdentity({ type: WIDGET_MODULE_TYPE, widget })
+            if (home.modules.some((module) => widgetIdentity(module) === identity)) return null
+            const key = newModuleKey(WIDGET_MODULE_TYPE, home.modules.map((module) => module.key))
+            const module = { key, type: WIDGET_MODULE_TYPE, span, widget }
+            const level = cleanHeight(height)
+            if (level) module.height = level
+            this._updateCustom(id, (current) => ({ modules: [...withColumns(current.modules, columns), placed(module, column)] }))
             return key
         },
 
