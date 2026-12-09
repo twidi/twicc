@@ -103,7 +103,7 @@ See the [`CHANGELOG.md`](CHANGELOG.md) for the full release history.
 - **Real mobile terminal**: touch selection, extra keys bar, custom key combos and snippets, tmux
 - **Synced settings** across your devices
 - **Android app** (experimental, [build it yourself](android/README.md)): listen to your sessions with the screen off
-- **Languages**: English, Deutsch, Español, Français, Português (Brasil), in **Settings → Display → Language** ([contribute one](docs/internationalization.md))
+- **Languages**: English, Deutsch, Español, Français, Português (Brasil), 한국어, in **Settings → Display → Language** ([contribute one](docs/internationalization.md))
 
 ## Automation and collaboration
 

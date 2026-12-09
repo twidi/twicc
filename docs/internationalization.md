@@ -3,7 +3,7 @@
 ## Interface languages
 
 Choose **Settings → Display → Language** to switch between **English**,
-**Deutsch**, **Español**, **Français** and **Português (Brasil)**. The change is
+**Deutsch**, **Español**, **Français**, **Português (Brasil)** and **한국어**. The change is
 immediate.
 
 - The preference is saved in the browser's existing `twicc-settings` localStorage entry.
@@ -28,6 +28,7 @@ responses, project names, saved snippets, terminal output or file contents.
 | Español | `es` | informal `tú`, neutral international Spanish | default (zero is plural) | `es.js` | `es` |
 | Français | `fr` | `vous` | custom: zero and one are singular | `fr.js` | `fr` |
 | Português (Brasil) | `pt-BR` | `você` | default | `pt.js` (not `pt-BR.js`) | `pt-br` |
+| 한국어 | `ko` | formal polite (`합니다체`) | default, one form (no plural inflection) | none (Web Awesome ships no Korean file; the import is omitted) | `ko` |
 
 The French rule is `pluralRules` in `frontend/src/i18n/index.js`. For
 three-form messages it keeps the default zero/one/other selection.
@@ -532,7 +533,7 @@ deliberate exclusions and the steps to run a new pass.
 
 ## Adding a language
 
-1. **Glossary:** in [docs/i18n-glossary.md](i18n-glossary.md), add a column to every table. Also add the language to the register line in *How to use it*. In *Technical terms > Rules*, review every bullet that names languages: *Case*, *Official convention*, *Imperative labels*, *Plural*, *Gender of kept terms* and *Verbs from kept nouns*. Fill each term before you translate the catalog.
+1. **Glossary (always first):** the glossary gives one translation per recurring term. It keeps the terms consistent in the catalog, the help bodies and the tip bodies. Never start with the catalog. In [docs/i18n-glossary.md](i18n-glossary.md), add a column to every table. Also add the language to the register line in *How to use it*. In *Technical terms > Rules*, review every bullet that names languages: *Case*, *Official convention*, *Imperative labels*, *Plural*, *Gender of kept terms* and *Verbs from kept nouns*. Fill each term before you translate the catalog.
 2. **Catalog:** copy `en.json` to `frontend/src/i18n/locales/<locale>.json`, with a BCP 47 locale code. Translate it with the glossary words. Add the `<locale>.js` adapter, following `locales/pt-BR.js`.
 3. **Registration:** in `frontend/src/i18n/index.js`, add the locale to `SUPPORTED_LOCALES` (use the language's own name as label) and a dynamic import to `localeLoaders`. Do not add a static catalog import.
    - The loader imports the catalog adapter, the Day.js locale and the Web Awesome translation.
