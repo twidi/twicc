@@ -8,7 +8,7 @@ Artefakt, das … zeigt und sich alle 5 Minuten aktualisiert“. Der Agent
 schreibt das Widget als Datei neben das Artefakt. Ein Artefakt kann mehrere
 Widgets haben.
 
-TwiCC aktualisiert ein Widget nie: Das Widget aktualisiert sich selbst, also
+TwiCC aktualisiert ein Widget nie von sich aus: Das Widget aktualisiert sich selbst, also
 sag in deiner Anfrage, wie oft. Ein Widget läuft nur, solange seine Seite
 angezeigt wird.
 

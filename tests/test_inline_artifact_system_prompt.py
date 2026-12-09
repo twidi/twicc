@@ -56,12 +56,12 @@ def test_both_provider_addenda_route_artifact_authoring_to_the_skill(provider_ad
 
 @pytest.mark.parametrize("guidance", [
     'Use the same ID and folder for corrections, then insert the tag again.',
-    'Use window.twicc.data only when saved data serves the widget.',
+    'Use window.twicc.data only when saved data serves the page.',
     'Do not save every interface change automatically.',
     'Only the main session agent creates and publishes inline artifacts.',
     'Do not delegate inline artifact generation or publication to native subagents.',
     'If you are a native subagent, do not create or publish inline artifacts.',
-    'Use distinct IDs for independent widgets.',
+    'Use distinct IDs for independent pages.',
     'Do not add a Submit to discussion control.',
 ])
 def test_skill_documents_inline_publication(guidance):

@@ -10,7 +10,7 @@ what it shows. You keep it in view without opening the full artifact.
 shows …, refreshing every 5 minutes". The agent writes the widget as a file
 next to the artifact. An artifact can have several widgets.
 
-TwiCC never refreshes a widget: the widget refreshes itself, so say how often
+TwiCC never refreshes a widget on its own: the widget refreshes itself, so say how often
 in your request. A widget runs only while its page is shown.
 
 **Place it.** Widgets belong to bookmarked artifacts: bookmark the artifact

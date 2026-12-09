@@ -16,7 +16,7 @@ An HTML artifact can save files under its own `data/` subfolder: `await window.t
 
 ## Widgets
 
-A widget is a small HTML page that shows one part of a bookmarked HTML artifact. The user places it on the widget board of the Artifacts mode or on a custom home. TwiCC finds widgets only for a bookmark of an HTML file.
+A widget is a small HTML page that shows one part of a bookmarked HTML artifact. The user places it on the widget board of the Artifacts view or on a custom home. TwiCC offers widgets only for a bookmarked HTML file: the user bookmarks it, or you do with `$TWICC artifacts bookmark <SESSION_ID|self|parent> <PATH>` (skill `twicc-artifacts`).
 
 - **Files**, in the directory of the bookmarked HTML file:
   - `twicc_widget.html`: one widget;
@@ -37,7 +37,7 @@ let timer = null;
 function start() { if (!timer) { refresh(); timer = setInterval(refresh, 5 * 60 * 1000); } }
 function stop() { clearInterval(timer); timer = null; }
 document.addEventListener('visibilitychange', () => (document.hidden ? stop() : start()));
-start();
+if (!document.hidden) start();
 ```
 
-- **Placement**: the user places widgets; no command does it. Tell the user to add the widget with **Add a widget** on the widget board (Artifacts mode, no artifact selected) or with **Add a module** → **Widget** on a custom home.
+- **Placement**: the user places widgets; no command does it. Tell the user to add the widget with **Add a widget** on the widget board (Artifacts view, no artifact selected) or with **Add a module** → **Widget** on a custom home.

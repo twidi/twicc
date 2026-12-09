@@ -1,14 +1,14 @@
 Un widget est une petite page qui montre une partie d'un artefact HTML en
-favori : un indicateur d'un tableau de bord, un résumé, une commande. Vous et
+favori : un indicateur d'un tableau de bord, un résumé, un contrôle. Vous et
 l'agent décidez de ce qu'il montre. Vous le gardez sous les yeux sans ouvrir
 l'artefact complet.
 
 **Demandez-en un à un agent.** Par exemple : « fais un widget pour cet
-artefact qui montre …, rafraîchi toutes les 5 minutes ». L'agent écrit le
+artefact qui montre … et qui se rafraîchit toutes les 5 minutes ». L'agent écrit le
 widget sous forme de fichier à côté de l'artefact. Un artefact peut avoir
 plusieurs widgets.
 
-TwiCC ne rafraîchit jamais un widget : le widget se rafraîchit lui-même, donc
+TwiCC ne rafraîchit jamais un widget de lui-même : c'est le widget qui se rafraîchit, donc
 précisez la fréquence dans votre demande. Un widget ne tourne que lorsque sa
 page est affichée.
 

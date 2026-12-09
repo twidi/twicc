@@ -1,5 +1,5 @@
 Um widget é uma pequena página que mostra uma parte de um artefato HTML
-favorito: um indicador de um painel, um resumo, um controle. Você e o agente
+favorito: um indicador de um dashboard, um resumo, um controle. Você e o agente
 decidem o que ele mostra. Você o mantém à vista sem abrir o artefato
 completo.
 
@@ -7,7 +7,7 @@ completo.
 mostre …, atualizando a cada 5 minutos". O agente grava o widget como um
 arquivo ao lado do artefato. Um artefato pode ter vários widgets.
 
-O TwiCC nunca atualiza um widget: o widget se atualiza sozinho, então diga
+O TwiCC nunca atualiza um widget por conta própria: o widget se atualiza sozinho, então diga
 com que frequência no seu pedido. Um widget só é executado enquanto a página
 dele é exibida.
 

@@ -9,7 +9,7 @@ Only the main session agent creates and publishes inline artifacts. Do not deleg
 ## Files and IDs
 
 - Write files first under `{artifacts_base_dir}/{session_id}/inline-artifacts/<id>/`. Every inline page needs its own folder, including a single self-contained file. The entry is a direct child of that folder, with `.html` or `.htm` extension. Use relative asset paths. The Artifacts tab also exposes this folder.
-- IDs match `[a-z][a-z0-9_-]{0,63}` and identify the folder in this session. Use distinct IDs for independent widgets.
+- IDs match `[a-z][a-z0-9_-]{0,63}` and identify the folder in this session. Use distinct IDs for independent pages.
 - Use the same ID and folder for corrections, then insert the tag again. The latest valid tag replaces the previous placement. File edits alone do not reload an inline page. Its Reload control reloads the current files.
 
 ## The publication tag
@@ -52,6 +52,6 @@ Support light and dark (see `design.md`), and keep `html` and `body` transparent
 
 - Input values and page state stay in iframe memory during scrolling, cached session switches, and dock changes. Memory is lost on refresh, Reload, code correction, cache eviction, or view teardown.
 - Opening the same page in the Artifacts tab uses independent iframe memory. Both views access the same files and optional saved data.
-- Use window.twicc.data only when saved data serves the widget. For example, `await window.twicc.data.set('config.json', choices)` writes `inline-artifacts/<id>/data/config.json`; `.get`, `.list()`, and `.remove` also work. Saved data is separate from iframe memory and survives a page reload.
+- Use window.twicc.data only when saved data serves the page. For example, `await window.twicc.data.set('config.json', choices)` writes `inline-artifacts/<id>/data/config.json`; `.get`, `.list()`, and `.remove` also work. Saved data is separate from iframe memory and survives a page reload.
 - Do not save every interface change automatically.
 - Do not add a Submit to discussion control.
