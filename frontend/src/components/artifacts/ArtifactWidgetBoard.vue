@@ -13,7 +13,6 @@
 // ArtifactsBrowserView's `boardActive`), so the widget iframes exist only then.
 // The frames are pooled: ProjectView's FrameHost paints them (no host here).
 import { computed, provide, ref, watch } from 'vue'
-import { useResizeObserver } from '@vueuse/core'
 import { useDataStore } from '../../stores/data'
 import { useWorkspacesStore } from '../../stores/workspaces'
 import { useSettingsStore } from '../../stores/settings'
@@ -21,12 +20,13 @@ import { useHomesStore } from '../../stores/homes'
 import { useFramePoolStore } from '../../stores/framePool'
 import { useArtifactWidgetsStore } from '../../stores/artifactWidgets'
 import { provideWidgetPromptQueue } from '../../composables/useWidgetPromptQueue'
+import { useHomeWidgetPage } from '../../composables/useHomeWidgetPage'
 import { computeArtifactBookmarkList } from '../../utils/sidebarArtifactBookmarks'
 import { ARTIFACT_ICON } from '../../utils/artifactBookmark'
-import { cleanMaxColumns, WIDGET_MODULE_TYPE, widgetIdentity } from '../../homes/homeConfig.js'
+import { cleanMaxColumns, MAX_MODULES_PER_HOME, widgetIdentity } from '../../homes/homeConfig.js'
 import { ARTIFACTS_BOARD_HOME_ID } from '../../homes/officialHomes.js'
 import { HOME_FRAME_CLIP } from '../../homes/gridColumns.js'
-import { boardBookmarkIds, isShownBoardModule, shownWidgetBookmarkIds } from '../../homes/widgetBoard.js'
+import { boardBookmarkIds, isShownBoardModule } from '../../homes/widgetBoard.js'
 import HomeEditBar from '../home/HomeEditBar.vue'
 import HomeModuleGrid from '../home/HomeModuleGrid.vue'
 import HelpTextLink from '../help/HelpTextLink.vue'
@@ -44,7 +44,6 @@ const workspacesStore = useWorkspacesStore()
 const settingsStore = useSettingsStore()
 const homesStore = useHomesStore()
 const framePool = useFramePoolStore()
-const widgetsStore = useArtifactWidgetsStore()
 
 // --- Board filter ---------------------------------------------------------------
 // The sidebar list's inputs (ArtifactBookmarkList), without its search text.
@@ -65,15 +64,11 @@ function isShownModule(module) {
 
 const board = computed(() => homesStore.board)
 const maxColumns = computed(() => cleanMaxColumns(board.value?.maxColumns))
-
-// The previous list while the same modules are shown: a bookmark update (a host
-// allowed "Forever", a rename) re-runs the filter, and must not re-place the grid.
-const shownModules = computed((previous) => {
-    const modules = (board.value?.modules || []).filter(isShownModule)
-    const same = previous && previous.length === modules.length && modules.every((module, index) => module === previous[index])
-    return same ? previous : modules
-})
-const hasShownWidgets = computed(() => shownModules.value.length > 0)
+// A full board takes no more widget (as a custom home).
+const boardFull = computed(() => (board.value?.modules.length ?? 0) >= MAX_MODULES_PER_HOME)
+// Before the bookmark list is loaded, no widget passes the filter: the page does not
+// offer to add one yet (the board may already hold widgets).
+const bookmarksLoaded = computed(() => !!dataStore.artifactBookmarksLoaded)
 
 // --- Widgets ----------------------------------------------------------------------
 // A widget frame clips to the board's scroll container: a scrolled-out widget never
@@ -84,26 +79,34 @@ provide(HOME_FRAME_CLIP, scrollRef)
 // One broker consent dialog at a time for all the widgets of the board.
 const widgetPromptQueue = provideWidgetPromptQueue()
 
-// Once per board show, one forced discovery of the bookmarks of its shown widgets: a
-// widget file deleted or created since is seen without a tab reload. Before the
-// modules mount (`pre` flush): their own (unforced) request joins this one. On a cold
-// load the bookmark list arrives later: the discovery waits for the first shown widget.
-let discoveryDone = false
+const moduleGridRef = ref(null)
+// The block above the grid (the Edit button, the edit bar, its wrapping).
+const boardTopRef = ref(null)
+
+// The shown modules (stable while the same), the widgets' discovery, the frames' moves
+// and the picker's adds: shared with the custom home. The board is created with its
+// first widget, by the store, in the same write.
+const { shownModules, hasShownWidgets, discoverShownWidgets, onWidgetAdd } = useHomeWidgetPage({
+    modules: () => board.value?.modules,
+    isShown: isShownModule,
+    homeId: () => ARTIFACTS_BOARD_HOME_ID,
+    gridRef: moduleGridRef,
+    topRef: boardTopRef,
+    homesStore,
+    framePool,
+    widgetsStore: useArtifactWidgetsStore(),
+})
+
+// Once per board show, one forced discovery of its shown widgets. On a cold load the
+// bookmark list arrives later: the discovery waits for the first shown widget.
+let discovered = false
 let stopDiscovery = null
-stopDiscovery = watch(() => shownWidgetBookmarkIds(shownModules.value), (ids) => {
-    if (discoveryDone || !ids.length) return
-    discoveryDone = true
-    widgetsStore.request(ids, { force: true }).catch(() => {})
+stopDiscovery = watch(hasShownWidgets, (shown) => {
+    if (discovered || !shown) return
+    discovered = discoverShownWidgets()
     stopDiscovery?.()
 }, { immediate: true })
-if (discoveryDone) stopDiscovery()
-
-// The grid moves when the block above it (the Edit button, the edit bar, its wrapping)
-// changes height: the pooled frames follow.
-const boardTopRef = ref(null)
-useResizeObserver(boardTopRef, () => {
-    if (hasShownWidgets.value) framePool.bumpGeometry()
-})
+if (discovered) stopDiscovery()
 
 // --- Edit mode --------------------------------------------------------------------
 const editing = ref(false)
@@ -111,8 +114,6 @@ const editing = ref(false)
 // Nothing shown (every widget removed, or none in this context): the empty page,
 // with its own "Add a widget" button, replaces the edit mode.
 watch(hasShownWidgets, (shown) => { if (!shown) editing.value = false })
-
-const moduleGridRef = ref(null)
 
 function onModuleArrange(entries) {
     homesStore.arrangeModules(ARTIFACTS_BOARD_HOME_ID, entries, isShownModule)
@@ -144,36 +145,23 @@ function openWidgetPicker() {
         placed: new Set((board.value?.modules || []).map(widgetIdentity).filter(Boolean)),
     })
 }
-
-// The board is created at its first widget. `done` tells the picker, synchronously,
-// whether the board took the widget (the store refuses it for a full board, a widget
-// already placed, or a bookmark deleted meanwhile).
-function onWidgetAdd({ bookmarkId, path, span, height, done }) {
-    const homeId = homesStore.ensureBoard()
-    const grid = moduleGridRef.value
-    const widgetSpan = span ?? 1
-    const key = homesStore.addWidgetModule(homeId, { bookmarkId, path }, {
-        span: widgetSpan,
-        height: height ?? null,
-        column: grid?.newModuleColumn(WIDGET_MODULE_TYPE, widgetSpan) ?? null,
-        columns: grid?.shownColumns() ?? null,
-    })
-    done?.(key !== null)
-}
 </script>
 
 <template>
     <div class="artifact-widget-board">
-        <!-- Empty board: today's "select an artifact" page, plus the widget entry points. -->
-        <div v-if="!hasShownWidgets" class="awb-empty panel-card">
-            <wa-icon :name="ARTIFACT_ICON" class="awb-empty__icon"></wa-icon>
+        <!-- Empty board: today's "select an artifact" page (styled by ArtifactsBrowserView's
+             .abv-empty), plus the widget entry points once the bookmark list is loaded. -->
+        <div v-if="!hasShownWidgets" class="abv-empty panel-card">
+            <wa-icon :name="ARTIFACT_ICON" class="abv-empty__icon"></wa-icon>
             <div>{{ $t('artifacts.browser.select') }}</div>
             <ArtifactsHelpButton />
-            <wa-button appearance="outlined" variant="neutral" size="small" @click="openWidgetPicker">
-                <wa-icon slot="start" name="plus"></wa-icon>
-                {{ $t('artifacts.widgets.addTitle') }}
-            </wa-button>
-            <HelpTextLink help-key="artifact-widgets" :label="$t('artifacts.widgets.whatAreWidgets')" />
+            <template v-if="bookmarksLoaded">
+                <wa-button appearance="outlined" variant="neutral" size="small" :disabled="boardFull" @click="openWidgetPicker">
+                    <wa-icon slot="start" name="plus"></wa-icon>
+                    {{ $t('artifacts.widgets.addButton') }}
+                </wa-button>
+                <HelpTextLink help-key="artifact-widgets" :label="$t('artifacts.widgets.whatAreWidgets')" />
+            </template>
         </div>
 
         <template v-else>
@@ -186,9 +174,9 @@ function onWidgetAdd({ bookmarkId, path, span, height, done }) {
                     @done="editing = false"
                 >
                     <template #add>
-                        <wa-button size="small" appearance="outlined" variant="neutral" @click="openWidgetPicker">
+                        <wa-button size="small" appearance="outlined" variant="neutral" :disabled="boardFull" @click="openWidgetPicker">
                             <wa-icon slot="start" name="plus"></wa-icon>
-                            {{ $t('artifacts.widgets.addTitle') }}
+                            {{ $t('artifacts.widgets.addButton') }}
                         </wa-button>
                     </template>
                 </HomeEditBar>
@@ -234,26 +222,6 @@ function onWidgetAdd({ bookmarkId, path, span, height, done }) {
     min-height: 0;
     display: flex;
     flex-direction: column;
-}
-
-/* Same look as the Artifacts view's other placeholders (.abv-empty). */
-.awb-empty {
-    flex: 1;
-    min-height: 0;
-    overflow: auto;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: var(--wa-space-s);
-    color: var(--wa-color-text-quiet);
-    font-size: var(--wa-font-size-m);
-    padding: var(--wa-space-xl);
-}
-
-.awb-empty__icon {
-    font-size: 2rem;
-    opacity: 0.5;
 }
 
 /* The Edit button or the edit bar, above the scroll container: the grid's drag

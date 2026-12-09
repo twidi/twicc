@@ -307,6 +307,7 @@
     "artifacts.widgets.none": "Nenhum widget encontrado nos seus artefatos favoritos.",
     "artifacts.widgets.noneHelp": "Como criar um widget",
     "artifacts.widgets.retry": "Tentar novamente",
+    "artifacts.widgets.addButton": "Adicionar um widget",
     "artifacts.widgets.boardTitle": "Editando o painel de widgets",
     "artifacts.widgets.editBoard": "Editar widgets",
     "artifacts.widgets.whatAreWidgets": "O que são widgets?",

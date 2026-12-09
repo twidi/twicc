@@ -307,6 +307,7 @@
     "artifacts.widgets.none": "In deinen Artefakten mit Lesezeichen wurde kein Widget gefunden.",
     "artifacts.widgets.noneHelp": "Wie man ein Widget erstellt",
     "artifacts.widgets.retry": "Erneut versuchen",
+    "artifacts.widgets.addButton": "Widget hinzufügen",
     "artifacts.widgets.boardTitle": "Widget-Board bearbeiten",
     "artifacts.widgets.editBoard": "Widgets bearbeiten",
     "artifacts.widgets.whatAreWidgets": "Was sind Widgets?",

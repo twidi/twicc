@@ -16,6 +16,7 @@ import { useHomesStore } from '../stores/homes'
 import { useFramePoolStore } from '../stores/framePool'
 import { useArtifactWidgetsStore } from '../stores/artifactWidgets'
 import { provideWidgetPromptQueue } from '../composables/useWidgetPromptQueue'
+import { useHomeWidgetPage } from '../composables/useHomeWidgetPage'
 import { getHomeModuleType, HOME_MODULE_TYPES, homeModuleLabelKey } from '../homes/moduleRegistry.js'
 import { cleanMaxColumns, MAX_MODULES_PER_HOME, WIDGET_MODULE_TYPE, widgetIdentity } from '../homes/homeConfig.js'
 import { HOME_FRAME_CLIP } from '../homes/gridColumns.js'
@@ -94,19 +95,10 @@ function isShownModule(module) {
     return module.type !== WIDGET_MODULE_TYPE || !!store.artifactBookmarks[module.widget?.bookmarkId]
 }
 
-// The previous list while the same modules are shown: a bookmark update (a host
-// allowed "Forever", a rename) re-runs the filter, and must not re-place the grid.
-const shownModules = computed((previous) => {
-    const modules = (currentHome.value?.modules || []).filter(isShownModule)
-    const same = previous && previous.length === modules.length && modules.every((module, index) => module === previous[index])
-    return same ? previous : modules
-})
-
 // --- Widgets (docs/plans/2026-12-09-artifact-widgets-design.md) -------------
 // A widget's iframe is a pooled frame (PersistentFrame), painted by this page's
 // FrameHost: a move, a span or a height change never reloads it. The frames exist
 // only while the home is shown (they unregister when their modules unmount).
-const hasShownWidgets = computed(() => shownModules.value.some((module) => module.type === WIDGET_MODULE_TYPE))
 
 // The frame host is held from this setup on, before any module mounts (as
 // ProjectView). The pool counts its holders: the view leaving for this one
@@ -121,25 +113,28 @@ provide(HOME_FRAME_CLIP, null)
 // One broker consent dialog at a time for all the widgets of the page.
 const widgetPromptQueue = provideWidgetPromptQueue()
 
-// Each time a home is shown, one forced discovery of the bookmarks of its widgets: a
-// widget file deleted or created since is seen without a tab reload. Before the
-// modules mount (`pre` flush): their own (unforced) request joins this one.
-const widgetsStore = useArtifactWidgetsStore()
-watch(() => currentHome.value?.id, () => {
-    const ids = new Set()
-    for (const module of shownModules.value) {
-        if (module.type === WIDGET_MODULE_TYPE) ids.add(module.widget.bookmarkId)
-    }
-    if (ids.size) widgetsStore.request([...ids], { force: true }).catch(() => {})
-}, { immediate: true })
-
-// The modules move when the block above them (header, startup progress) changes
-// height: the pooled frames follow. The edit bar needs nothing here: the grid
-// announces its frames' moves when the edit mode switches.
+// The grid gives the columns shown with each change (`columns`), and where a new module goes.
+const moduleGridRef = ref(null)
+// The block above the modules (header, startup progress): the pooled frames follow its
+// height changes. The edit bar needs nothing here: the grid announces its frames' moves
+// when the edit mode switches.
 const pageTopRef = ref(null)
-useResizeObserver(pageTopRef, () => {
-    if (hasShownWidgets.value) framePool.bumpGeometry()
+
+// The shown modules (stable while the same), the widgets' discovery, the frames' moves
+// and the picker's adds: shared with the artifacts widget board.
+const { shownModules, hasShownWidgets, discoverShownWidgets, onWidgetAdd } = useHomeWidgetPage({
+    modules: () => currentHome.value?.modules,
+    isShown: isShownModule,
+    homeId: () => currentHome.value?.id ?? null,
+    gridRef: moduleGridRef,
+    topRef: pageTopRef,
+    homesStore,
+    framePool,
+    widgetsStore: useArtifactWidgetsStore(),
 })
+
+// Each time a home is shown, one forced discovery of the bookmarks of its widgets.
+watch(() => currentHome.value?.id, () => { discoverShownWidgets() }, { immediate: true })
 
 const widgetPickerRef = ref(null)
 
@@ -148,25 +143,6 @@ function openWidgetPicker() {
         bookmarks: Object.values(store.artifactBookmarks),
         placed: new Set((currentHome.value?.modules || []).map(widgetIdentity).filter(Boolean)),
     })
-}
-
-// The picker gives the widget's declared size; without one, the type's default (span 1,
-// default height level). `done` tells the picker whether the home took the widget (the
-// store refuses it for a full home or a bookmark deleted meanwhile).
-function onWidgetAdd({ bookmarkId, path, span, height, done }) {
-    if (!currentHome.value) {
-        done?.(false)
-        return
-    }
-    const grid = moduleGridRef.value
-    const widgetSpan = span ?? 1
-    const key = homesStore.addWidgetModule(currentHome.value.id, { bookmarkId, path }, {
-        span: widgetSpan,
-        height: height ?? null,
-        column: grid?.newModuleColumn(WIDGET_MODULE_TYPE, widgetSpan) ?? null,
-        columns: grid?.shownColumns() ?? null,
-    })
-    done?.(key !== null)
 }
 
 const editing = ref(false)
@@ -243,9 +219,6 @@ function onAddModule(event) {
         columns: grid?.shownColumns() ?? null,
     })
 }
-
-// The grid gives the columns shown with each change (`columns`), and where a new module goes.
-const moduleGridRef = ref(null)
 
 function onModuleArrange(entries) {
     // The same predicate as the page: the hidden modules keep their stored index.

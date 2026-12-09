@@ -373,7 +373,8 @@ function openInSession() {
     overflow-clip-margin: var(--panel-gap);
 }
 
-.abv-empty {
+/* Also the empty widget board's placeholder (ArtifactWidgetBoard): :deep reaches it. */
+.artifacts-browser :deep(.abv-empty) {
     flex: 1;
     min-height: 0;
     overflow: auto;
@@ -385,6 +386,11 @@ function openInSession() {
     color: var(--wa-color-text-quiet);
     font-size: var(--wa-font-size-m);
     padding: var(--wa-space-xl);
+}
+
+.artifacts-browser :deep(.abv-empty__icon) {
+    font-size: 2rem;
+    opacity: 0.5;
 }
 
 .abv-header {

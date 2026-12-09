@@ -6,6 +6,7 @@ import { computed, nextTick, ref } from 'vue'
 import { parse, compileScript, compileTemplate, compileStyle } from '@vue/compiler-sfc'
 import { cleanMaxColumns, MAX_MODULES_PER_HOME, WIDGET_MODULE_TYPE, widgetIdentity } from '../homes/homeConfig.js'
 import { MAX_COLUMNS } from '../homes/masonry.js'
+import { useHomeWidgetPage } from '../composables/useHomeWidgetPage.js'
 
 const source = readFileSync(new URL('./HomeView.vue', import.meta.url), 'utf8')
 const { descriptor } = parse(source, { filename: 'HomeView.vue' })
@@ -51,6 +52,7 @@ function setup(storeState = {}, homesState = {}) {
         useFramePoolStore: () => framePool,
         useArtifactWidgetsStore: () => ({ request(...args) { widgetRequests.push(args); return Promise.resolve() } }),
         provideWidgetPromptQueue: () => ({ current: ref(null), register() {} }),
+        useHomeWidgetPage,
         HOME_FRAME_CLIP: Symbol('clip'),
         onMounted: fn => hooks.mounted.push(fn),
         onUnmounted: fn => hooks.unmounted.push(fn), onBeforeUnmount: fn => hooks.unmounted.push(fn),

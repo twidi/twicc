@@ -4,9 +4,10 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { parse, compileScript } from '@vue/compiler-sfc'
-import { cleanMaxColumns, WIDGET_MODULE_TYPE, widgetIdentity } from '../../homes/homeConfig.js'
+import { cleanMaxColumns, MAX_MODULES_PER_HOME, widgetIdentity } from '../../homes/homeConfig.js'
 import { ARTIFACTS_BOARD_HOME_ID } from '../../homes/officialHomes.js'
-import { boardBookmarkIds, isShownBoardModule, shownWidgetBookmarkIds } from '../../homes/widgetBoard.js'
+import { boardBookmarkIds, isShownBoardModule } from '../../homes/widgetBoard.js'
+import { useHomeWidgetPage } from '../../composables/useHomeWidgetPage.js'
 
 const source = readFileSync(new URL('./ArtifactWidgetBoard.vue', import.meta.url), 'utf8')
 const { descriptor } = parse(source, { filename: 'ArtifactWidgetBoard.vue' })
@@ -17,17 +18,12 @@ const plain = value => JSON.parse(JSON.stringify(value))
 
 // Compile the actual setup, with the real Vue reactivity. Replace the stores and the
 // sidebar filter at their boundaries: `inScope(bookmark)` plays the scope rules.
-function setup({ bookmarks = {}, modules = null, showAll = false, inScope = () => true } = {}) {
-    const data = reactive({ artifactBookmarks: bookmarks, getMainRepoProjectId: id => `main:${id}` })
+function setup({ bookmarks = {}, modules = null, showAll = false, inScope = () => true, loaded = true } = {}) {
+    const data = reactive({ artifactBookmarks: bookmarks, artifactBookmarksLoaded: loaded, getMainRepoProjectId: id => `main:${id}` })
     const settings = reactive({ isShowAllArtifacts: showAll })
     const calls = []
     const homes = reactive({
         board: modules ? { id: ARTIFACTS_BOARD_HOME_ID, maxColumns: 4, modules } : null,
-        ensureBoard() {
-            calls.push(['ensureBoard'])
-            if (!this.board) this.board = { id: ARTIFACTS_BOARD_HOME_ID, maxColumns: 6, modules: [] }
-            return ARTIFACTS_BOARD_HOME_ID
-        },
         addWidgetModule(...args) { calls.push(['addWidgetModule', ...args]); return 'widget-9' },
         arrangeModules(...args) { calls.push(['arrangeModules', ...args]) },
         setHomeMaxColumns(...args) { calls.push(['setHomeMaxColumns', ...args]) },
@@ -41,7 +37,6 @@ function setup({ bookmarks = {}, modules = null, showAll = false, inScope = () =
     Object.assign(bindings, {
         computed, ref, watch,
         provide: (key, value) => provided.set(key, value),
-        useResizeObserver() {},
         useDataStore: () => data,
         useWorkspacesStore: () => ({ name: 'workspaces' }),
         useSettingsStore: () => settings,
@@ -53,8 +48,8 @@ function setup({ bookmarks = {}, modules = null, showAll = false, inScope = () =
             listCalls.push(args)
             return Object.values(args.bookmarks).filter(inScope)
         },
-        cleanMaxColumns, WIDGET_MODULE_TYPE, widgetIdentity, ARTIFACTS_BOARD_HOME_ID, HOME_FRAME_CLIP,
-        boardBookmarkIds, isShownBoardModule, shownWidgetBookmarkIds,
+        cleanMaxColumns, MAX_MODULES_PER_HOME, widgetIdentity, ARTIFACTS_BOARD_HOME_ID, HOME_FRAME_CLIP,
+        boardBookmarkIds, isShownBoardModule, useHomeWidgetPage,
     })
     const executable = script.content.replace(/^import .*$/gm, '').replace('export default', 'const component =')
     const props = reactive({ effectiveProjectId: 'proj', activeWorkspaceId: 'ws' })
@@ -114,7 +109,7 @@ test('the board clips its frames to its scroll container and leaves the frame ho
     assert.equal(framePool.hostCalls, 0)
 })
 
-test('Add a widget creates the board, then places the widget; the picker learns the answer at once', () => {
+test('Add a widget places the widget on the board (the store creates it); the picker learns the answer at once', () => {
     const { state, homes, calls } = setup({ bookmarks: { 1: { id: 1 }, 2: { id: 2 } }, inScope: bookmark => bookmark.id === 1 })
     const opens = []
     state.widgetPickerRef.value = { open: options => opens.push(options) }
@@ -126,7 +121,6 @@ test('Add a widget creates the board, then places the widget; the picker learns 
     state.onWidgetAdd({ bookmarkId: 1, path: 'twicc_widget.html', span: 2, height: 'small', done: accepted => answers.push(accepted) })
     assert.deepEqual(answers, [true])
     assert.deepEqual(plain(calls), [
-        ['ensureBoard'],
         ['addWidgetModule', ARTIFACTS_BOARD_HOME_ID, { bookmarkId: 1, path: 'twicc_widget.html' },
             { span: 2, height: 'small', column: null, columns: null }],
     ])
@@ -145,4 +139,24 @@ test('the board leaves the edit mode when it shows no widget anymore', async () 
     homes.board = { ...homes.board, modules: [] }
     await nextTick()
     assert.equal(state.editing.value, false)
+})
+
+test('the board offers no add when full, nor before the bookmark list is loaded', () => {
+    const full = Array.from({ length: MAX_MODULES_PER_HOME }, (_, index) => widget(`w${index}`, index + 1))
+    assert.equal(setup({ bookmarks: { 1: { id: 1 } }, modules: full }).state.boardFull.value, true)
+    assert.equal(setup({ bookmarks: { 1: { id: 1 } }, modules: full.slice(1) }).state.boardFull.value, false)
+    assert.equal(setup().state.boardFull.value, false, 'no board yet')
+
+    const { state, data } = setup({ modules: [widget('widget', 1)], loaded: false })
+    assert.equal(state.bookmarksLoaded.value, false)
+    data.artifactBookmarksLoaded = true
+    assert.equal(state.bookmarksLoaded.value, true)
+    // The empty page's add entry points render only once the list is loaded.
+    const elements = node => node.children?.filter(child => child.type === 1) ?? []
+    const [root] = elements(descriptor.template.ast)
+    const empty = elements(root).find(node => node.props.some(prop => prop.name === 'if' && prop.exp?.content === '!hasShownWidgets'))
+    const gated = elements(empty).find(node => node.tag === 'template')
+    assert.equal(gated.props.find(prop => prop.name === 'if')?.exp?.content, 'bookmarksLoaded')
+    assert.ok(elements(gated).some(node => node.tag === 'wa-button'))
+    assert.equal(elements(empty).some(node => node.tag === 'wa-button'), false)
 })
