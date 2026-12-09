@@ -4,17 +4,48 @@ import { ref } from 'vue'
 
 import { createWidgetPromptQueue } from './useWidgetPromptQueue.js'
 
-test('shows one prompt at a time, in registration order', () => {
+test('shows one prompt at a time; a removed or replaced entry leaves the queue', () => {
     const queue = createWidgetPromptQueue()
-    const a = ref(null), b = ref({ type: 'network', host: 'h' })
+    const a = ref({ type: 'network', host: 'g' }), b = ref({ type: 'network', host: 'h' })
     const offA = queue.register('a', { prompt: a, source: { bookmarkName: 'A', widgetName: 'a' }, decide() {} })
     queue.register('b', { prompt: b, source: { bookmarkName: 'B', widgetName: 'b' }, decide() {} })
-    assert.equal(queue.current.value.source.bookmarkName, 'B')
-    assert.equal(queue.current.value.prompt.host, 'h')
-    a.value = { type: 'network', host: 'g' }
     assert.equal(queue.current.value.source.bookmarkName, 'A')
+    assert.equal(queue.current.value.prompt.host, 'g')
     offA()
     assert.equal(queue.current.value.source.bookmarkName, 'B')
+    assert.equal(queue.current.value.prompt.host, 'h')
+    // A replacement under the same id queues its pending prompt after the others.
+    const a2 = ref({ type: 'network', host: 'g2' })
+    const offA2 = queue.register('a', { prompt: a2, source: { bookmarkName: 'A2', widgetName: 'a' }, decide() {} })
+    const b2 = ref({ type: 'network', host: 'h2' })
+    queue.register('b', { prompt: b2, source: { bookmarkName: 'B2', widgetName: 'b' }, decide() {} })
+    assert.equal(queue.current.value.source.bookmarkName, 'A2')
+    // The stale removal of the first 'a' does nothing; the replaced 'b' no longer counts.
+    offA()
+    b.value = { type: 'network', host: 'h3' }
+    assert.equal(queue.current.value.source.bookmarkName, 'A2')
+    offA2()
+    assert.equal(queue.current.value.source.bookmarkName, 'B2')
+})
+
+test('keeps the shown prompt until it settles, then shows the next arrival', () => {
+    const queue = createWidgetPromptQueue()
+    const a = ref(null), b = ref(null), c = ref(null)
+    const source = name => ({ bookmarkName: name, widgetName: name.toLowerCase() })
+    queue.register('a', { prompt: a, source: source('A'), decide() {} })
+    queue.register('b', { prompt: b, source: source('B'), decide() {} })
+    queue.register('c', { prompt: c, source: source('C'), decide() {} })
+    b.value = { type: 'network', host: 'hb' }
+    assert.equal(queue.current.value.source.bookmarkName, 'B')
+    // A (registered before B) and then C ask while B's dialog is open: B stays.
+    c.value = { type: 'network', host: 'hc' }
+    a.value = { type: 'network', host: 'ha' }
+    assert.equal(queue.current.value.source.bookmarkName, 'B')
+    // B settles: the oldest pending request (C) shows next, then A.
+    b.value = null
+    assert.equal(queue.current.value.source.bookmarkName, 'C')
+    c.value = null
+    assert.equal(queue.current.value.source.bookmarkName, 'A')
 })
 
 test('is empty when no registered prompt is pending', () => {
