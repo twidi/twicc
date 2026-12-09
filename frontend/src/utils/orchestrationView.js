@@ -122,13 +122,30 @@ export function countDescendants(node) {
     return count
 }
 
+// The last pruned copy of each source node. A copy is ``{ ...source, children }``: it depends only on its source
+// (never changed in place) and on its pruned children. So the same source with the same pruned children (same
+// objects, same order) gives back the same copy: an unchanged row keeps its node, and its card is not re-patched.
+const prunedCopies = new WeakMap()
+
 /**
  * Copy of ``node`` ({ id, children, ... }) keeping only the nodes ``keep(node)`` accepts and their ancestors;
- * ``null`` when nothing in the subtree qualifies.
+ * ``null`` when nothing in the subtree qualifies. A subtree whose source and kept nodes did not change gives
+ * back the copy of the previous call: only a changed node and its ancestors get new objects.
  */
 export function pruneTree(node, keep) {
-    const children = (node.children ?? []).map(child => pruneTree(child, keep)).filter(Boolean)
-    return keep(node) || children.length ? { ...node, children } : null
+    const children = []
+    for (const child of node.children ?? []) {
+        const pruned = pruneTree(child, keep)
+        if (pruned) children.push(pruned)
+    }
+    if (!keep(node) && !children.length) return null
+    const previous = prunedCopies.get(node)
+    if (previous && previous.children.length === children.length && children.every((child, i) => child === previous.children[i])) {
+        return previous
+    }
+    const copy = { ...node, children }
+    prunedCopies.set(node, copy)
+    return copy
 }
 
 /** The topology node of the session that spawned ``sessionId``; null when none or not in the payload. */

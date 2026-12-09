@@ -70,6 +70,39 @@ test('pruneTree keeps the accepted nodes with their ancestors and drops the othe
     assert.equal(chain.children[0].children[0].children.length, 1)
 })
 
+test('pruneTree gives back the same copies for an unchanged input', () => {
+    const source = { id: 'r', children: [{ id: 'a', children: [{ id: 'a1', children: [] }] }, { id: 'b', children: [] }] }
+    const keep = n => n.id !== 'b'
+    const first = pruneTree(source, keep)
+    const second = pruneTree(source, keep)
+    assert.equal(second, first)
+    assert.equal(second.children[0], first.children[0])
+    assert.equal(second.children[0].children[0], first.children[0].children[0])
+})
+
+test('pruneTree: one changed leaf gives new objects to its ancestors only', () => {
+    const a1 = { id: 'a1', children: [] }
+    const b1 = { id: 'b1', children: [] }
+    const a = { id: 'a', children: [a1] }
+    const b = { id: 'b', children: [b1] }
+    const running = new Set(['a1', 'b1'])
+    const keep = n => running.has(n.id)
+    const first = pruneTree({ id: 'r', children: [a, b] }, keep)
+    // A new source for b1 (its content changed): b and the root follow, a keeps its copy.
+    const b1Changed = { id: 'b1', children: [], title: 'new' }
+    const second = pruneTree({ id: 'r', children: [a, { id: 'b', children: [b1Changed] }] }, keep)
+    assert.notEqual(second, first)
+    assert.equal(second.children[0], first.children[0])
+    assert.equal(second.children[0].children[0], first.children[0].children[0])
+    assert.notEqual(second.children[1], first.children[1])
+    assert.equal(second.children[1].children[0].title, 'new')
+    // Same sources, b1 no longer kept: only b and the root change again.
+    running.delete('b1')
+    const third = pruneTree({ id: 'r', children: [a, b] }, keep)
+    assert.deepEqual(flattenTree(third).map(n => n.id), ['r', 'a', 'a1'])
+    assert.equal(third.children[0], first.children[0])
+})
+
 test('parentOf resolves the spawner, null when unknown, absent or missing from the payload', () => {
     const nodesById = { c: { id: 'c', session: { spawned_by: 'p' } }, p: { id: 'p', session: {} }, d: { id: 'd', session: { spawned_by: 'gone' } }, e: { id: 'e', session: {} } }
     assert.equal(parentOf(nodesById, 'c').id, 'p')

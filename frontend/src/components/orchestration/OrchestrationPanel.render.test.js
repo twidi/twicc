@@ -548,6 +548,26 @@ test('only the rows near the viewport mount, whatever the tree size', async t =>
     assert.ok(mounted > 0 && mounted < 20, `${mounted} cards mounted`)
 })
 
+test('with Show inactive off, a change in a pruned-out session does not render the shown cards', async t => {
+    const f = fixture(t); await f.paint()
+    f.setShowInactive(false); await flush()
+    f.updates.clear()
+    f.change('finished', { total_cost: 5 }); await f.refresh()
+    assert.ok(!f.instances.get('live').$.isUnmounted)
+    assert.equal(f.updates.get('live') ?? 0, 0)
+    assert.equal(f.updates.get('root') ?? 0, 0)
+})
+
+test('with Show inactive off, a change in a pruned-out subagent does not render the shown cards', async t => {
+    const f = fixture(t, { agents: true }); await f.paint()
+    f.setShowInactive(false); await flush()
+    f.updates.clear()
+    links.setAgentLink(f.local, 'branch', 'spawn-finished', { ...f.local.agentLinkIndex.finished, metrics: { selfCost: 4, totalCost: 4, userMessageCount: 2 } })
+    await flush()
+    assert.ok(!f.instances.get('live').$.isUnmounted)
+    assert.equal(f.updates.get('live') ?? 0, 0)
+})
+
 test('the collapse state survives the pruning and the unmount of the collapsed card', async t => {
     const f = fixture(t, { agents: true }); await f.paint()
     f.toggle('branch'); await flush()
