@@ -297,12 +297,14 @@ export const useHomesStore = defineStore('homes', {
         },
 
         /**
-         * Add a module at the end of a custom home. Returns its key.
+         * Add a module at the end of a custom home. Returns its key, or null, with no write,
+         * for an unknown type or home, or a home that holds MAX_MODULES_PER_HOME modules.
          * `column`: where it goes (else placed automatically). `columns`: see `withColumns`.
          */
         addModule(id, type, { column = null, columns = null } = {}) {
             const entry = getHomeModuleType(type)
-            if (!entry) return null
+            const home = this.config.homes[this._customIndex(id)]
+            if (!entry || !home || home.modules.length >= MAX_MODULES_PER_HOME) return null
             let key = null
             this._updateCustom(id, (home) => {
                 key = newModuleKey(type, home.modules.map((module) => module.key))

@@ -265,3 +265,14 @@ test('a widget is not added to a home that holds the most modules', (context) =>
     assert.equal(sent.length, 0)
     assert.equal(store.getHome('custom-x').modules.length, MAX_MODULES_PER_HOME)
 })
+
+test('a module is not added to a home that holds the most modules', (context) => {
+    const { store, sent } = setup(context)
+    const modules = Array.from({ length: MAX_MODULES_PER_HOME }, (_, index) => (
+        { key: `w${index}`, type: 'widget', span: 1, widget: { bookmarkId: index + 1, path: 'twicc_widget.html' } }
+    ))
+    store.applyConfig({ homes: [{ id: 'custom-x', name: 'X', modules }] })
+    assert.equal(store.addModule('custom-x', 'timeline'), null)
+    assert.equal(sent.length, 0)
+    assert.equal(store.getHome('custom-x').modules.length, MAX_MODULES_PER_HOME)
+})
