@@ -33,6 +33,9 @@ test('the detached tag shares the current tag shape with a neutral colour', () =
 test('on a narrow pane the tags move to their own line, with the panel breakpoint', () => {
     const panel = readFileSync(new URL('./OrchestrationPanel.vue', import.meta.url), 'utf8')
     assert.ok(panel.includes('NARROW_MAX_WIDTH = 480'))
+    // The panel switches its layout in script: no container rule of its own (one made the whole frame scroll, so the
+    // list mounted every row).
+    assert.doesNotMatch(panel, /@container orch\s*\(/)
     const block = css.slice(css.indexOf('@container orch (max-width: 480px)'))
     assert.match(block, /\.ocard-title \{\s*flex-wrap: wrap;/)
     assert.match(block, /\.orch-tags \{\s*flex-basis: 100%;/)

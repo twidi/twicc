@@ -110,10 +110,11 @@ function fixture(t, { agents = false, active = true, both = false, agentCount = 
     })
     // Every mounted header (``headersOutsideLists``).
     const headers = new Set()
+    let headerMounts = 0
     const setupHeader = Header.setup
     Header.setup = (headerProps, context) => {
         const instance = Vue.getCurrentInstance()
-        Vue.onMounted(() => headers.add(instance))
+        Vue.onMounted(() => { headers.add(instance); headerMounts++ })
         Vue.onUnmounted(() => headers.delete(instance))
         return setupHeader(headerProps, context)
     }
@@ -147,7 +148,7 @@ function fixture(t, { agents = false, active = true, both = false, agentCount = 
     app.component('AnnotationTreeLevel', AnnotationLevel)
     app.mixin({
         mounted() { if (this.$props.node) instances.set(this.$props.node.id, this) },
-        beforeUpdate() { if (this.$options.__name === 'OrchestrationPanel') panelUpdates++; if (this.$props.node) { const id = this.$props.node.id; updates.set(id, (updates.get(id) ?? 0) + 1) } },
+        beforeUpdate() { if (this.$.type === Panel) panelUpdates++; if (this.$props.node) { const id = this.$props.node.id; updates.set(id, (updates.get(id) ?? 0) + 1) } },
     })
     app.mount(root)
     let disposed = false
@@ -156,6 +157,7 @@ function fixture(t, { agents = false, active = true, both = false, agentCount = 
     return { state, local, root, props, store, settings, updates, instances, unmount, edgeCalls, get reads() { return reads },
         get treeReads() { return treeReads }, get sessionReads() { return sessionReads },
         get geometryReads() { return geometryReads }, get panelUpdates() { return panelUpdates },
+        get headerMounts() { return headerMounts },
         // Lets the browser paint: runs the two animation frames a deferred activation or mount waits for.
         async paint() {
             await flush()
@@ -641,4 +643,33 @@ test('each view has its own edge button ids', async t => {
     await f.switchView('agents')
     const agents = ids()
     assert.equal(new Set([...sessions, ...agents]).size, 4)
+})
+
+test('a width change while the tab is hidden applies with the activation, the header in one place', async t => {
+    const f = fixture(t, { agents: true }); await f.paint()
+    f.props.active = false; await flush()
+    f.resize(400); await flush()
+    assert.equal(f.headersOutsideLists().length, 1)
+    assert.notEqual(f.listItems('agents')[0].type, 'header')
+    // Before the deferred activation: the layout the tab had, with its one header.
+    f.props.active = true; await flush()
+    assert.equal(f.headersOutsideLists().length, 1)
+    assert.notEqual(f.listItems('agents')[0].type, 'header')
+    await f.paint()
+    assert.equal(f.listItems('agents')[0].type, 'header')
+    assert.equal(f.headersOutsideLists().length, 0)
+})
+
+test('narrow from the first mount: the first width report remounts nothing, the header joins the list once listed', async t => {
+    const f = fixture(t, { agents: true }); await flush()
+    const outside = f.headersOutsideLists()
+    assert.equal(outside.length, 1)
+    f.resize(400); await flush()
+    assert.equal(f.headersOutsideLists().length, 1)
+    assert.equal(f.headersOutsideLists()[0], outside[0], 'the same header instance')
+    assert.equal(f.headerMounts, 1)
+    await f.paint()
+    assert.equal(f.listItems('agents')[0].type, 'header')
+    assert.equal(f.headersOutsideLists().length, 0)
+    assert.equal(f.headerMounts, 2)
 })

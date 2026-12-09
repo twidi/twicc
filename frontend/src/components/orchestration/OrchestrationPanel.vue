@@ -133,14 +133,20 @@ watch([panelActive, view], async ([active, shown], previous) => {
 // At or below this width (the pane's, set by the dock layout, not the viewport's), the header is the first row of the
 // shown list instead of sitting above it, so a short pane keeps room for the cards. treeNode.css uses the same
 // breakpoint (``@container orch``) for the cards.
+// The observer records the measured width at once; the layout reads it frozen with the panel, like the rest of the
+// presentation state. The header above the lists and the lists' header rows then always agree, also when the pane
+// crossed the breakpoint while the tab was hidden (the observer reports it before the deferred activation). The
+// first report lands before the first paint, while no view is listed yet: before a view is listed, both layouts
+// render the same tree (the header above the placeholder), so starting wide costs no extra mount.
 const NARROW_MAX_WIDTH = 480
 const panelEl = ref(null)
-const narrow = ref(false)
+const measuredNarrow = ref(false)
 useResizeObserver(panelEl, (entries) => {
     const width = entries[0]?.contentRect.width ?? 0
     // A hidden tab measures 0: the layout it had stays.
-    if (width > 0) narrow.value = width <= NARROW_MAX_WIDTH
+    if (width > 0) measuredNarrow.value = width <= NARROW_MAX_WIDTH
 })
+const narrow = visibleComputed(() => measuredNarrow.value, false)
 
 const loading = ref(false)
 const error = ref(null)
