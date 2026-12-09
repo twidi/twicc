@@ -1,6 +1,5 @@
 <script setup>
 import { computed, nextTick, provide, ref, shallowRef, watch, onMounted, onBeforeUnmount } from 'vue'
-import { useI18n } from 'vue-i18n'
 import { useResizeObserver } from '@vueuse/core'
 import { useRouter } from 'vue-router'
 import { useNewSessionCreation } from '../composables/useNewSessionCreation'
@@ -16,11 +15,10 @@ import { provideHomeCardCascade } from '../composables/useHomeCardCascade'
 import { useHomesStore } from '../stores/homes'
 import { getHomeModuleType, HOME_MODULE_TYPES, homeModuleLabelKey } from '../homes/moduleRegistry.js'
 import { cleanMaxColumns } from '../homes/homeConfig.js'
-import { MAX_COLUMNS } from '../homes/masonry.js'
+import HomeEditBar from '../components/home/HomeEditBar.vue'
 import HomeModuleGrid from '../components/home/HomeModuleGrid.vue'
 import HomeSwitcher from '../components/home/HomeSwitcher.vue'
 import HomeNameDialog from '../components/home/HomeNameDialog.vue'
-import SegmentedControl from '../components/ui/SegmentedControl.vue'
 import FetchErrorPanel from '../components/ui/FetchErrorPanel.vue'
 import SidebarRail from '../components/sidebar/SidebarRail.vue'
 import BrandLogo from '../components/ui/BrandLogo.vue'
@@ -29,7 +27,6 @@ import ProjectEditDialog from '../components/project/ProjectEditDialog.vue'
 import WorkspaceManageDialog from '../components/workspace/WorkspaceManageDialog.vue'
 
 const router = useRouter()
-const { t } = useI18n()
 const homesStore = useHomesStore()
 const handleNewSession = useNewSessionCreation()
 const store = useDataStore()
@@ -117,7 +114,7 @@ function stopEditing() {
 // page's top edge, for the auto-scroll.
 const editBarRef = ref(null)
 function editBarBottom() {
-    return editBarRef.value?.getBoundingClientRect().bottom ?? 0
+    return editBarRef.value?.element?.getBoundingClientRect().bottom ?? 0
 }
 
 function handleHomeSaved({ id, mode }) {
@@ -150,12 +147,6 @@ function onAddModule(event) {
         columns: grid?.shownColumns() ?? null,
     })
 }
-
-const maxColumnsOptions = computed(() => Array.from({ length: MAX_COLUMNS }, (_, index) => ({
-    value: String(index + 1),
-    label: String(index + 1),
-    title: t('home.edit.maxColumnsOption', { count: index + 1 }, index + 1),
-})))
 
 // The grid gives the columns shown with each change (`columns`), and where a new module goes.
 const moduleGridRef = ref(null)
@@ -281,13 +272,15 @@ onBeforeUnmount(() => {
             <StartupProgressCallout />
 
             <!-- Edit mode toolbar -->
-            <div v-if="editing && currentHome" ref="editBarRef" class="home-edit-bar" role="toolbar" :aria-label="$t('home.edit.toolbar')">
-                <span class="home-edit-title">
-                    <wa-icon name="pen"></wa-icon>
-                    {{ $t('home.edit.editing', { name: currentHome.name }) }}
-                </span>
-                <span class="home-edit-hint">{{ $t('home.edit.hint') }}</span>
-                <div class="home-edit-actions">
+            <HomeEditBar
+                v-if="editing && currentHome"
+                ref="editBarRef"
+                :title="$t('home.edit.editing', { name: currentHome.name })"
+                :max-columns="maxColumns"
+                @update:max-columns="homesStore.setHomeMaxColumns(currentHome.id, $event)"
+                @done="stopEditing"
+            >
+                <template #add>
                     <wa-dropdown @wa-select="onAddModule">
                         <wa-button slot="trigger" size="small" appearance="outlined" variant="neutral" with-caret :disabled="!addableModuleTypes.length">
                             <wa-icon slot="start" name="plus"></wa-icon>
@@ -298,21 +291,8 @@ onBeforeUnmount(() => {
                             {{ $t(homeModuleLabelKey(entry.type)) }}
                         </wa-dropdown-item>
                     </wa-dropdown>
-                    <span class="home-edit-columns">
-                        <span class="home-edit-columns-label" aria-hidden="true">{{ $t('home.edit.maxColumns') }}</span>
-                        <SegmentedControl
-                            :label="$t('home.edit.maxColumns')"
-                            :model-value="String(maxColumns)"
-                            :options="maxColumnsOptions"
-                            @update:model-value="homesStore.setHomeMaxColumns(currentHome.id, Number($event))"
-                        />
-                    </span>
-                    <wa-button size="small" variant="brand" @click="stopEditing">
-                        <wa-icon slot="start" name="check"></wa-icon>
-                        {{ $t('home.edit.done') }}
-                    </wa-button>
-                </div>
-            </div>
+                </template>
+            </HomeEditBar>
 
             <main class="home-content">
                 <!-- Error state -->
@@ -468,56 +448,6 @@ onBeforeUnmount(() => {
     font-weight: 700;
     letter-spacing: -0.02em;
     color: var(--wa-color-text-normal);
-}
-
-
-.home-edit-bar {
-    position: sticky;
-    top: 0;
-    z-index: 3;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--wa-space-s) var(--wa-space-m);
-    margin-bottom: var(--wa-space-l);
-    padding: var(--wa-space-s) var(--wa-space-m);
-    border: 1px solid var(--wa-color-brand-border-normal, var(--wa-color-brand));
-    border-radius: var(--wa-border-radius-l);
-    background: var(--wa-color-surface-raised, var(--wa-color-surface-default));
-    box-shadow: var(--wa-shadow-s);
-}
-
-.home-edit-title {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--wa-space-xs);
-    font-weight: 600;
-}
-
-.home-edit-hint {
-    flex: 1;
-    min-width: 12rem;
-    font-size: var(--wa-font-size-s);
-    color: var(--wa-color-text-quiet);
-}
-
-.home-edit-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--wa-space-s);
-}
-
-.home-edit-columns {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--wa-space-xs);
-}
-
-.home-edit-columns-label {
-    font-size: var(--wa-font-size-s);
-    color: var(--wa-color-text-quiet);
-    white-space: nowrap;
 }
 
 .home-empty {
