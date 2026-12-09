@@ -20,6 +20,12 @@ const ALL_SPANS = [1, 2, 3, FULL_SPAN]
  * @property {number|'full'} defaultSpan - Span of a newly added module.
  * @property {boolean} [height] - True when the user can choose the module's maximum height
  *   (homes/heightLevels.js). The module's CSS then caps its body at `--home-module-max-height`.
+ * @property {boolean} [fixedHeight] - With `height`: the level is the module's fixed height,
+ *   not a maximum.
+ * @property {boolean} [multiple] - True when a home can hold this type more than once
+ *   (every other type appears at most once per home).
+ * @property {boolean} [moduleProp] - True when the component receives the stored module
+ *   as its `module` prop.
  * @property {number} placeholderHeight - Nominal height (rem, title included) of the
  *   module. The grid chooses the columns with it (homes/masonry.js weights), so a
  *   module's column never depends on its content. It is also the height of the
@@ -170,6 +176,21 @@ export const HOME_MODULE_TYPES = [
         defaultSpan: FULL_SPAN,
         placeholderHeight: 40,
         load: () => import('../components/home/modules/StatisticsModule.vue'),
+    },
+    {
+        // A widget of a bookmarked artifact (docs/plans/2026-12-09-artifact-widgets-design.md).
+        // Its nominal height is the largest level (60) plus the title allowance: the grid
+        // weight then follows the fixed height, `level + 1.5`.
+        type: 'widget',
+        icon: 'puzzle-piece',
+        spans: ALL_SPANS,
+        defaultSpan: 1,
+        height: true,
+        fixedHeight: true,
+        multiple: true,
+        moduleProp: true,
+        placeholderHeight: 61.5,
+        load: () => import('../components/home/modules/ArtifactWidgetModule.vue'),
     },
 ]
 

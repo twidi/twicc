@@ -5,6 +5,7 @@ import {
     cleanMaxColumns,
     cloneModules,
     copyName,
+    dropDanglingWidgets,
     emptyHomesConfig,
     generateCustomHomeId,
     listHomes,
@@ -14,7 +15,7 @@ import {
     visibleHomes,
 } from './homeConfig.js'
 import { cleanColumn, FULL_SPAN } from './masonry.js'
-import { COMPLETE_HOME_ID, CUSTOM_HOME_ID_PREFIX, DEFAULT_HOME_ID, OFFICIAL_HOMES } from './officialHomes.js'
+import { ARTIFACTS_BOARD_HOME_ID, COMPLETE_HOME_ID, CUSTOM_HOME_ID_PREFIX, DEFAULT_HOME_ID, OFFICIAL_HOMES } from './officialHomes.js'
 import { HOME_MODULE_TYPES, getHomeModuleType, homeModuleLabelKey } from './moduleRegistry.js'
 
 const translate = (key) => `t:${key}`
@@ -139,9 +140,11 @@ test('the default home gives every module its column, on a grid of its column li
     assert.deepEqual(starts, [...starts].sort((a, b) => a - b))
 })
 
-test('the complete home shows every module type once, each with its column', () => {
+test('the complete home shows every module type but widget once, each with its column', () => {
     const home = OFFICIAL_HOMES.find((entry) => entry.id === COMPLETE_HOME_ID)
-    assert.deepEqual(home.modules.map((module) => module.type).sort(), HOME_MODULE_TYPES.map((entry) => entry.type).sort())
+    // A widget needs a target the code cannot know: the complete home never holds one.
+    const types = HOME_MODULE_TYPES.map((entry) => entry.type).filter((type) => type !== 'widget')
+    assert.deepEqual(home.modules.map((module) => module.type).sort(), types.sort())
     for (const module of home.modules) {
         assert.deepEqual(cleanColumn(module.column), module.column, module.key)
         assert.ok(module.column.of <= home.maxColumns, module.key)
@@ -155,4 +158,27 @@ test('every module type and official home has its message in the English catalog
         assert.ok(entry.spans.includes(entry.defaultSpan), entry.type)
     }
     for (const home of OFFICIAL_HOMES) assert.ok(catalog[home.nameKey], home.id)
+})
+
+test('widget modules keep a valid target, once per home', () => {
+    const w = (key, bookmarkId, path) => ({ key, type: 'widget', span: 1, widget: { bookmarkId, path } })
+    const config = normalizeHomesConfig({ homes: [{ id: 'custom-a', name: 'A', modules: [
+        w('a', 1, 'twicc_widget.html'), w('b', 1, 'twicc_widget.html'), w('c', 0, 'twicc_widget.html'),
+        w('d', 2, 'twicc_widgets/x/y.html'), { key: 'e', type: 'widget', span: 1 }, w('f', 2, 'twicc_widgets/s.html'),
+    ] }] })
+    assert.deepEqual(config.homes[0].modules.map((m) => m.key), ['a', 'f'])
+    assert.deepEqual(config.homes[0].modules[1].widget, { bookmarkId: 2, path: 'twicc_widgets/s.html' })
+})
+
+test('the artifacts board is never listed as a home', () => {
+    const config = normalizeHomesConfig({ homes: [{ id: ARTIFACTS_BOARD_HOME_ID, name: 'Artifacts', modules: [] }] })
+    assert.equal(listHomes(config, (k) => k).some((home) => home.id === ARTIFACTS_BOARD_HOME_ID), false)
+})
+
+test('dangling widgets are dropped only with a known bookmark set', () => {
+    const modules = [{ key: 'a', type: 'widget', span: 1, widget: { bookmarkId: 1, path: 'twicc_widget.html' } },
+        { key: 't', type: 'timeline', span: 1 }]
+    assert.equal(dropDanglingWidgets(modules, null), modules)
+    assert.deepEqual(dropDanglingWidgets(modules, new Set(['2'])).map((m) => m.key), ['t'])
+    assert.deepEqual(dropDanglingWidgets(modules, new Set(['1'])).map((m) => m.key), ['a', 't'])
 })

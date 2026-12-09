@@ -13,8 +13,16 @@ export const CUSTOM_HOME_ID_PREFIX = 'custom-'
 /** The home shown when nothing else is chosen. */
 export const DEFAULT_HOME_ID = 'classic'
 
-/** The home with every module type. */
+/** The home with every module type (but `widget`, which needs a target the code cannot know). */
 export const COMPLETE_HOME_ID = 'complete'
+
+/**
+ * The board of the Artifacts page: a reserved home, stored with the custom homes
+ * (mirrors `ARTIFACTS_BOARD_HOME_ID` in `src/twicc/homes.py`). It is never listed as a
+ * home and never the default home. Like an official id, it does not start with
+ * CUSTOM_HOME_ID_PREFIX.
+ */
+export const ARTIFACTS_BOARD_HOME_ID = 'twicc-artifacts-board'
 
 /**
  * @typedef {Object} OfficialHome
