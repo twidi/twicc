@@ -63,6 +63,8 @@ const { brokerPrompt, onBrokerDecision } = useArtifactBroker(
     iframeRef,
     () => ({
         documentUrl: new URL(props.innerDocUrl, location.href).href,
+        // The bookmark is the consent unit (shared with its widgets).
+        consentKey: props.mode !== 'share' && props.bookmarkId != null ? `bookmark:${props.bookmarkId}` : undefined,
         getBookmarkId: () => props.bookmarkId,
         // The island is static, so these getters are reload-only (accepted by
         // design — unlike the SPA preview there is no live store behind them).

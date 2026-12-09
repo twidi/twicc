@@ -32,7 +32,8 @@ export function createArtifactBrokerBinding({ mount = mountBrokerHost,
         connection = null
         boundWindow = null
         boundIdentity = null
-        for (const prompt of [...pendingPrompts]) prompt.settle('deny')
+        // A teardown is not a user answer: 'dismiss' refuses without recording a denial.
+        for (const prompt of [...pendingPrompts]) prompt.settle('dismiss')
     }
 
     function bind(iframe, config) {
@@ -47,13 +48,17 @@ export function createArtifactBrokerBinding({ mount = mountBrokerHost,
         const capturedEpoch = epoch
         const current = () => !disposed && capturedEpoch === epoch
         let ready = false
-        const showPrompt = target => {
-            if (!current()) return Promise.resolve('deny')
+        // `signal` aborts when the decision was settled elsewhere (another
+        // frame of the same consent unit): the prompt is withdrawn.
+        const showPrompt = (target, { signal } = {}) => {
+            if (!current() || signal?.aborted) return Promise.resolve('dismiss')
             return new Promise(resolve => {
                 let done = false
+                const onAbort = () => settle('dismiss')
                 const settle = decision => {
                     if (done) return
                     done = true
+                    signal?.removeEventListener('abort', onAbort)
                     const index = pendingPrompts.findIndex(prompt => prompt.settle === settle)
                     if (index >= 0) pendingPrompts.splice(index, 1)
                     if (brokerPrompt.value?.settle === settle) brokerPrompt.value = pendingPrompts[0] ?? null
@@ -62,6 +67,7 @@ export function createArtifactBrokerBinding({ mount = mountBrokerHost,
                 const prompt = { ...target, settle }
                 pendingPrompts.push(prompt)
                 if (!brokerPrompt.value) brokerPrompt.value = prompt
+                signal?.addEventListener('abort', onAbort, { once: true })
             })
         }
         if (config.onInlineReady) {

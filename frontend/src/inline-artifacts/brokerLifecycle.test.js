@@ -35,7 +35,7 @@ test('passive hiding retains connection and pending consent until disposal', asy
     assert.equal(f.connections[0].destroyCount, 0)
     assert.equal(f.binding.brokerPrompt.value, prompt)
     f.binding.dispose()
-    assert.equal(await result, 'deny')
+    assert.equal(await result, 'dismiss')
     assert.equal(f.connections[0].destroyCount, 1)
     assert.equal(f.timers.size, 0)
 })
@@ -43,7 +43,7 @@ test('same contentWindow rebinds once when document or binding identity changes'
     const f = fixture()
     const pending = f.connections[0].config.showPrompt({ type: 'network' })
     f.binding.bind(f.iframe, { ...f.config, bindingKey: 'two', inlineGeneration: 2 })
-    assert.equal(await pending, 'deny')
+    assert.equal(await pending, 'dismiss')
     assert.equal(f.connections.length, 2)
     assert.equal(f.connections[0].destroyCount, 1)
     f.binding.bind(f.iframe, { ...f.config, bindingKey: 'two', inlineGeneration: 2 })
@@ -197,7 +197,7 @@ test('the next queued consent reopens after actual WA native close completion', 
     assert.equal(secondSettled, false)
     assert.deepEqual(f.decisions, ['deny'])
     f.dispose()
-    assert.equal(await second, 'deny')
+    assert.equal(await second, 'dismiss')
 })
 
 test('passive hide then return during WA animation reopens the same pending consent', async t => {
@@ -222,7 +222,7 @@ test('passive hide then return during WA animation reopens the same pending cons
     assert.equal(f.dialog.dialog.open, true)
     assert.deepEqual(f.decisions, [])
     f.dispose()
-    assert.equal(await result, 'deny')
+    assert.equal(await result, 'dismiss')
 })
 
 test('a prompt stays pending and the native modal stays closed while its owner stays hidden', async t => {
@@ -244,7 +244,7 @@ test('a prompt stays pending and the native modal stays closed while its owner s
     assert.equal(f.dialog.dialog.open, true)
     assert.equal(f.binding.brokerPrompt.value.host, 'pending')
     f.dispose()
-    assert.equal(await result, 'deny')
+    assert.equal(await result, 'dismiss')
 })
 
 test('a duplicate native close during animation cannot deny the next queued prompt', async t => {
@@ -276,7 +276,7 @@ test('a duplicate native close during animation cannot deny the next queued prom
     assert.equal(f.dialog.dialog.open, false)
 })
 
-test('disposal during native close completion denies all consent and never reopens a hidden modal', async t => {
+test('disposal during native close completion dismisses all consent and never reopens a hidden modal', async t => {
     const f = await promptFixture()
     t.after(f.dispose)
     const first = f.request('first')
@@ -287,7 +287,7 @@ test('disposal during native close completion denies all consent and never reope
     f.binding.dispose()
     f.visible.value = true
     await f.flush()
-    assert.deepEqual(await Promise.all([first, second]), ['deny', 'deny'])
+    assert.deepEqual(await Promise.all([first, second]), ['dismiss', 'dismiss'])
     await f.finishHide()
     await f.flush()
     assert.equal(f.dialog.open, false)
@@ -336,7 +336,7 @@ test('inactive correction preserves captured generation until current document n
     const next = inlineArtifactBrokerConfig(entry, runtime, 'https://local.test')
     assert.equal(next.inlineGeneration, 2)
     f.binding.bind(f.iframe, next)
-    assert.equal(await pending, 'deny')
+    assert.equal(await pending, 'dismiss')
     assert.equal(f.connections[1].destroyCount, 1)
     next.onInlineReady()
     assert.equal(entry.loadState, 'ready')
@@ -345,7 +345,7 @@ test('inactive correction preserves captured generation until current document n
     assert.equal(f.connections[2].destroyCount, 1)
 })
 
-test('disposal denies every queued consent request from a retained connection', async () => {
+test('disposal dismisses every queued consent request from a retained connection', async () => {
     const f = fixture()
     const show = f.connections[0].config.showPrompt
     const first = show({ type: 'network', host: 'first' })
@@ -356,5 +356,25 @@ test('disposal denies every queued consent request from a retained connection', 
     assert.equal(f.binding.brokerPrompt.value.host, 'second')
     const third = show({ type: 'network', host: 'third' })
     f.binding.dispose()
-    assert.deepEqual(await Promise.all([second, third]), ['deny', 'deny'])
+    assert.deepEqual(await Promise.all([second, third]), ['dismiss', 'dismiss'])
+})
+
+test('an aborted prompt signal withdraws the prompt and resolves dismiss', async () => {
+    const f = fixture()
+    const show = f.connections[0].config.showPrompt
+    const first = new AbortController()
+    const firstResult = show({ type: 'network', host: 'first' }, { signal: first.signal })
+    const second = show({ type: 'network', host: 'second' })
+    assert.equal(f.binding.brokerPrompt.value.host, 'first')
+    first.abort()
+    assert.equal(await firstResult, 'dismiss')
+    assert.equal(f.binding.brokerPrompt.value.host, 'second')
+    const already = new AbortController()
+    already.abort()
+    assert.equal(await show({ type: 'network', host: 'late' }, { signal: already.signal }), 'dismiss')
+    assert.equal(f.binding.brokerPrompt.value.host, 'second')
+    f.binding.onBrokerDecision('session')
+    assert.equal(await second, 'session')
+    assert.equal(f.binding.brokerPrompt.value, null)
+    f.binding.dispose()
 })

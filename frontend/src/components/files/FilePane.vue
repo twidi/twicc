@@ -411,6 +411,9 @@ const { brokerPrompt, onBrokerDecision } = useArtifactBroker(
         isHtmlPreviewActive.value && htmlPreviewSrc.value
             ? {
                   documentUrl: new URL(htmlPreviewSrc.value, location.href).href,
+                  // The bookmark is the consent unit (shared with its widgets).
+                  // Read once per bind: not part of the binding identity.
+                  consentKey: artifactBookmark.value ? `bookmark:${artifactBookmark.value.id}` : undefined,
                   // Getters, not snapshots: bookmarking / un-bookmarking while the
                   // preview stays open must change whether "Forever" is offered,
                   // and a dialog-side allow/deny edit must apply live.
@@ -424,9 +427,14 @@ const { brokerPrompt, onBrokerDecision } = useArtifactBroker(
                   inArtifactsRoot: !!props.artifactBookmarkSessionId,
                   // Human-readable location for the data-write prompt: the
                   // page's real directory on disk, not the /api/file-raw URL.
+                  // A widget in `twicc_widgets/` uses its parent folder's data/.
                   getDataDirLabel: () => {
                       const fp = props.filePath || ''
-                      return fp.slice(0, fp.lastIndexOf('/') + 1) + 'data/'
+                      let dir = fp.slice(0, fp.lastIndexOf('/') + 1)
+                      if (dir === 'twicc_widgets/' || dir.endsWith('/twicc_widgets/')) {
+                          dir = dir.slice(0, -'twicc_widgets/'.length)
+                      }
+                      return dir + 'data/'
                   },
                   // Record a prompt denial server-side (fire-and-forget).
                   onDenied: (url, kind) => {
