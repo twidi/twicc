@@ -7,7 +7,7 @@ from django.utils import timezone
 
 from tests.db_write_helpers import run_with_direct_writes
 from tests.test_timeline_messages import live_session  # noqa: F401 (fixture)
-from twicc.core.models import SessionItem, TimelineEvent
+from twicc.core.models import Session, SessionItem, SessionType, TimelineEvent
 from twicc.core.services.timeline_compactions import record_compaction_request_sent
 from twicc.core.enums import ItemKind
 from twicc.providers.helpers import get_provider_helpers
@@ -105,6 +105,13 @@ def test_an_open_request_makes_a_compaction_manual_when_the_provider_does_not_sa
 def test_nothing_is_recorded_outside_the_live_window(live_session):  # noqa: F811
     f = live_session
     f.append(compact_line(f), *summary_lines(f), since=timezone.now() + timedelta(days=1))
+    assert not TimelineEvent.objects.filter(session_id=f.session.id, kind__startswith='compaction.').exists()
+
+
+def test_a_subagent_compaction_is_not_recorded(live_session):  # noqa: F811
+    f = live_session
+    Session.objects.filter(id=f.session.id).update(type=SessionType.SUBAGENT)
+    f.append(*summary_lines(f))
     assert not TimelineEvent.objects.filter(session_id=f.session.id, kind__startswith='compaction.').exists()
 
 

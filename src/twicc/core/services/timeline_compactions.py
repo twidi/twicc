@@ -24,7 +24,7 @@ import orjson
 
 from twicc.core.content_storage.readers import iter_current_items
 from twicc.core.enums import ItemKind
-from twicc.core.models import SessionItem, TimelineActor, TimelineEvent, TimelineKind
+from twicc.core.models import SessionItem, SessionType, TimelineActor, TimelineEvent, TimelineKind
 from twicc.core.services.session_timeline import record_event, record_event_sync
 from twicc.providers.helpers import get_provider_helpers
 from twicc.providers.message_text import parse_compaction_request
@@ -103,8 +103,10 @@ def record_compactions_completed(session, *, new_line_nums: Sequence[int], timel
 
     ``records`` are the slice's own new ``(item, parsed)`` records as stored: the lines are then not
     read back.
+
+    Nothing is written for a subagent: the timeline carries no event of a subagent session.
     """
-    if timeline_since is None or not new_line_nums:
+    if timeline_since is None or not new_line_nums or session.type != SessionType.SESSION:
         return
     try:
         helpers = get_provider_helpers(session.provider)
