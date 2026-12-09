@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, provide, ref, shallowRef, watch, onMounted, onBeforeUnmount, onUnmounted } from 'vue'
+import { computed, nextTick, provide, ref, shallowRef, useId, watch, onMounted, onBeforeUnmount, onUnmounted } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { useRouter } from 'vue-router'
 import { useNewSessionCreation } from '../composables/useNewSessionCreation'
@@ -25,6 +25,7 @@ import HomeModuleGrid from '../components/home/HomeModuleGrid.vue'
 import HomeSwitcher from '../components/home/HomeSwitcher.vue'
 import HomeNameDialog from '../components/home/HomeNameDialog.vue'
 import FetchErrorPanel from '../components/ui/FetchErrorPanel.vue'
+import AppTooltip from '../components/ui/AppTooltip.vue'
 import SidebarRail from '../components/sidebar/SidebarRail.vue'
 import BrandLogo from '../components/ui/BrandLogo.vue'
 import StartupProgressCallout from '../components/app/StartupProgressCallout.vue'
@@ -195,11 +196,15 @@ function openHomeSettings() {
 watch(() => currentHome.value?.id, () => { editing.value = false })
 watch(() => currentHome.value?.official, (official) => { if (official) editing.value = false })
 
+// A full home takes no more module: the add button is disabled, its tooltip says why.
+const homeFull = computed(() => (currentHome.value?.modules?.length ?? 0) >= MAX_MODULES_PER_HOME)
+const addModuleButtonId = `home-add-module-${useId()}`
+
 // Module types the shown home does not have yet (each type appears once, but the
 // `multiple` ones, the widgets). Nothing once the home is full.
 const addableModuleTypes = computed(() => {
+    if (homeFull.value) return []
     const modules = currentHome.value?.modules || []
-    if (modules.length >= MAX_MODULES_PER_HOME) return []
     const present = new Set(modules.map((module) => module.type))
     return HOME_MODULE_TYPES.filter((entry) => entry.multiple || !present.has(entry.type))
 })
@@ -356,7 +361,7 @@ onBeforeUnmount(() => {
                 >
                     <template #add>
                         <wa-dropdown @wa-select="onAddModule">
-                            <wa-button slot="trigger" size="small" appearance="outlined" variant="neutral" with-caret :disabled="!addableModuleTypes.length">
+                            <wa-button :id="addModuleButtonId" slot="trigger" size="small" appearance="outlined" variant="neutral" with-caret :disabled="!addableModuleTypes.length">
                                 <wa-icon slot="start" name="plus"></wa-icon>
                                 {{ $t('home.edit.addModule') }}
                             </wa-button>
@@ -365,6 +370,9 @@ onBeforeUnmount(() => {
                                 {{ $t(homeModuleLabelKey(entry.type)) }}
                             </wa-dropdown-item>
                         </wa-dropdown>
+                        <AppTooltip v-if="homeFull" :for="addModuleButtonId">
+                            {{ $t('home.edit.homeFull', { count: MAX_MODULES_PER_HOME }) }}
+                        </AppTooltip>
                     </template>
                 </HomeEditBar>
 

@@ -35,7 +35,7 @@ function setup({ bookmarks = {}, modules = null, showAll = false, inScope = () =
     const HOME_FRAME_CLIP = Symbol('clip')
     const bindings = Object.fromEntries(Object.keys(script.bindings).map(name => [name, {}]))
     Object.assign(bindings, {
-        computed, ref, watch,
+        computed, ref, watch, useId: () => 'v-1',
         provide: (key, value) => provided.set(key, value),
         useDataStore: () => data,
         useWorkspacesStore: () => ({ name: 'workspaces' }),
@@ -159,4 +159,23 @@ test('the board offers no add when full, nor before the bookmark list is loaded'
     assert.equal(gated.props.find(prop => prop.name === 'if')?.exp?.content, 'bookmarksLoaded')
     assert.ok(elements(gated).some(node => node.tag === 'wa-button'))
     assert.equal(elements(empty).some(node => node.tag === 'wa-button'), false)
+})
+
+test('a full board disables every Add a widget button and its tooltip says why', () => {
+    const find = (node, test, found = []) => {
+        if (test(node)) found.push(node)
+        for (const child of node.children ?? []) find(child, test, found)
+        return found
+    }
+    const attr = (node, name) => node.props.find(prop => (prop.rawName ?? prop.name) === name)?.exp?.content
+    const buttons = find(descriptor.template.ast, node => node.tag === 'wa-button' && attr(node, ':disabled') === 'boardFull')
+    assert.equal(buttons.length, 2)
+    for (const button of buttons) {
+        assert.equal(attr(button, ':id'), 'addButtonId')
+        const [parent] = find(descriptor.template.ast, node => node.children?.includes(button))
+        const tooltip = parent.children.find(node => node.tag === 'AppTooltip')
+        assert.equal(attr(tooltip, ':for'), 'addButtonId')
+        assert.equal(tooltip.props.find(prop => prop.name === 'if')?.exp?.content, 'boardFull')
+        assert.match(tooltip.children.map(child => child.content?.content ?? '').join(''), /artifacts\.widgets\.boardFull', \{ count: MAX_MODULES_PER_HOME \}/)
+    }
 })

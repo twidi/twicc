@@ -12,7 +12,7 @@
 // Lifecycle: the Artifacts view mounts the board only while it is shown (see
 // ArtifactsBrowserView's `boardActive`), so the widget iframes exist only then.
 // The frames are pooled: ProjectView's FrameHost paints them (no host here).
-import { computed, provide, ref, watch } from 'vue'
+import { computed, provide, ref, useId, watch } from 'vue'
 import { useDataStore } from '../../stores/data'
 import { useWorkspacesStore } from '../../stores/workspaces'
 import { useSettingsStore } from '../../stores/settings'
@@ -30,6 +30,7 @@ import { boardBookmarkIds, isShownBoardModule } from '../../homes/widgetBoard.js
 import HomeEditBar from '../home/HomeEditBar.vue'
 import HomeModuleGrid from '../home/HomeModuleGrid.vue'
 import HelpTextLink from '../help/HelpTextLink.vue'
+import AppTooltip from '../ui/AppTooltip.vue'
 import ArtifactsHelpButton from './ArtifactsHelpButton.vue'
 import ArtifactBrokerPrompt from './ArtifactBrokerPrompt.vue'
 import ArtifactWidgetPickerDialog from './ArtifactWidgetPickerDialog.vue'
@@ -64,8 +65,10 @@ function isShownModule(module) {
 
 const board = computed(() => homesStore.board)
 const maxColumns = computed(() => cleanMaxColumns(board.value?.maxColumns))
-// A full board takes no more widget (as a custom home).
+// A full board takes no more widget (as a custom home): the add buttons are disabled,
+// their tooltip says why.
 const boardFull = computed(() => (board.value?.modules.length ?? 0) >= MAX_MODULES_PER_HOME)
+const addButtonId = `awb-add-${useId()}`
 // Before the bookmark list is loaded, no widget passes the filter: the page does not
 // offer to add one yet (the board may already hold widgets).
 const bookmarksLoaded = computed(() => !!dataStore.artifactBookmarksLoaded)
@@ -156,10 +159,13 @@ function openWidgetPicker() {
             <div>{{ $t('artifacts.browser.select') }}</div>
             <ArtifactsHelpButton />
             <template v-if="bookmarksLoaded">
-                <wa-button appearance="outlined" variant="neutral" size="small" :disabled="boardFull" @click="openWidgetPicker">
+                <wa-button :id="addButtonId" appearance="outlined" variant="neutral" size="small" :disabled="boardFull" @click="openWidgetPicker">
                     <wa-icon slot="start" name="plus"></wa-icon>
                     {{ $t('artifacts.widgets.addButton') }}
                 </wa-button>
+                <AppTooltip v-if="boardFull" :for="addButtonId">
+                    {{ $t('artifacts.widgets.boardFull', { count: MAX_MODULES_PER_HOME }) }}
+                </AppTooltip>
                 <HelpTextLink help-key="artifact-widgets" :label="$t('artifacts.widgets.whatAreWidgets')" />
             </template>
         </div>
@@ -174,10 +180,13 @@ function openWidgetPicker() {
                     @done="editing = false"
                 >
                     <template #add>
-                        <wa-button size="small" appearance="outlined" variant="neutral" :disabled="boardFull" @click="openWidgetPicker">
+                        <wa-button :id="addButtonId" size="small" appearance="outlined" variant="neutral" :disabled="boardFull" @click="openWidgetPicker">
                             <wa-icon slot="start" name="plus"></wa-icon>
                             {{ $t('artifacts.widgets.addButton') }}
                         </wa-button>
+                        <AppTooltip v-if="boardFull" :for="addButtonId">
+                            {{ $t('artifacts.widgets.boardFull', { count: MAX_MODULES_PER_HOME }) }}
+                        </AppTooltip>
                     </template>
                 </HomeEditBar>
                 <div v-else class="awb-toolbar">

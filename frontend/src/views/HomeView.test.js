@@ -40,7 +40,7 @@ function setup(storeState = {}, homesState = {}) {
     const weeklyReaders = { registered: 0, unregistered: 0 }
     const bindings = Object.fromEntries(Object.keys(script.bindings).map(name => [name, {}]))
     Object.assign(bindings, {
-        computed, ref, nextTick,
+        computed, ref, nextTick, useId: () => 'v-1',
         watch(source, callback, options) { if (options?.immediate) callback(source()) },
         shallowRef: ref, provide() {}, HOME_COMPOSER_DROP_TARGET: Symbol('drop'),
         useComposerDrop: () => ({ dragOverType: ref(null), onDragEnter() {}, onDragLeave() {}, onDragOver() {}, onDrop() {} }),
@@ -258,4 +258,19 @@ test('Widget in the add menu opens the picker; its add places the widget', () =>
         ['addWidgetModule', 'custom-a', { bookmarkId: 8, path: 'twicc_widget.html' },
             { span: 1, height: null, column, columns: { 'widget-1': column } }],
     ])
+})
+
+test('a full home disables Add a module and its tooltip says why', () => {
+    const full = Array.from({ length: MAX_MODULES_PER_HOME }, (_, index) => ({ key: `w${index}`, type: 'widget', span: 1 }))
+    const home = modules => setup({}, { currentHome: { id: 'custom-a', official: false, maxColumns: 6, modules } }).state
+    assert.equal(home(full).homeFull.value, true)
+    assert.equal(home(full).addableModuleTypes.value.length, 0)
+    assert.equal(home(full.slice(1)).homeFull.value, false)
+
+    const find = (node, test) => test(node) ? node : elements(node).map(child => find(child, test)).find(Boolean)
+    const button = find(root, node => node.tag === 'wa-button' && attrs(node).slot === 'trigger')
+    const tooltip = find(root, node => node.tag === 'AppTooltip' && attrs(node)[':for'] === 'addModuleButtonId')
+    assert.equal(attrs(button)[':id'], 'addModuleButtonId')
+    assert.equal(attrs(tooltip)['v-if'], 'homeFull')
+    assert.match(tooltip.children.map(child => child.content?.content ?? '').join(''), /home\.edit\.homeFull', \{ count: MAX_MODULES_PER_HOME \}/)
 })
