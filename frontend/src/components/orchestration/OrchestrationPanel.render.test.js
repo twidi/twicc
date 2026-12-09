@@ -24,7 +24,8 @@ const Annotations = compileComponent(new URL('./OrchestrationAnnotations.vue', i
 })
 const Guides = compileComponent(new URL('./OrchestrationRowGuides.vue', import.meta.url), { '../../utils/orchestrationRows.js': rows })
 const inert = { render: () => null }
-const passthrough = { setup: (_, { slots }) => () => slots.default?.() }
+// The fake renderer has no CSS transitions (no classList, no computed style): the edge buttons fade with none.
+const transition = { props: ['name'], setup: (_, { slots }) => () => slots.default?.() }
 const route = { name: 'project', params: { projectId: 'p' }, query: {} }
 const helpers = { getEffectiveContextMax: () => 1000, getChoiceLabel: () => '1K', getSummaryParts: () => [] }
 
@@ -65,7 +66,8 @@ function fixture(t, { agents = false, active = true, both = false, agentCount = 
     const oldRequest = globalThis.requestAnimationFrame, oldCancel = globalThis.cancelAnimationFrame
     globalThis.requestAnimationFrame = callback => { frames.set(++frameId, callback); return frameId }
     globalThis.cancelAnimationFrame = id => frames.delete(id)
-    t.after(() => { globalThis.requestAnimationFrame = oldRequest; globalThis.cancelAnimationFrame = oldCancel })
+    // Restored after the unmount (below): the panel cancels its pending frames when it unmounts.
+    const restoreFrames = () => { globalThis.requestAnimationFrame = oldRequest; globalThis.cancelAnimationFrame = oldCancel }
     const Switch = compileComponent(new URL('../ui/SegmentedControl.vue', import.meta.url), {
         '../../composables/useGlideInk': { useGlideInk: () => {} },
     })
@@ -92,24 +94,40 @@ function fixture(t, { agents = false, active = true, both = false, agentCount = 
     const Scroller = virtualScroller()
     const setupScroller = Scroller.setup
     Scroller.setup = (scrollerProps, context) => {
-        scrollers.push({ props: scrollerProps, attrs: context.attrs })
+        const entry = { props: scrollerProps, attrs: context.attrs, api: null }
+        scrollers.push(entry)
         const record = (api, method) => (...args) => { edgeCalls.push({ view: context.attrs['data-view'], method, args }); return api[method](...args) }
         return setupScroller(scrollerProps, { ...context,
             expose(api) {
+                entry.api = api
                 context.expose({ ...api, ...Object.fromEntries(['scrollToEdge', 'scrollToTop', 'scrollToBottom'].map(m => [m, record(api, m)])) })
             },
         })
     }
     const Summary = compileComponent(new URL('./OrchestrationSummary.vue', import.meta.url), common)
+    const Header = compileComponent(new URL('./OrchestrationHeader.vue', import.meta.url), {
+        './OrchestrationSummary.vue': Summary, './OrchestrationTabActivity.vue': inert, '../ui/SegmentedControl.vue': Switch,
+    })
+    // Every mounted header (``headersOutsideLists``).
+    const headers = new Set()
+    const setupHeader = Header.setup
+    Header.setup = (headerProps, context) => {
+        const instance = Vue.getCurrentInstance()
+        Vue.onMounted(() => headers.add(instance))
+        Vue.onUnmounted(() => headers.delete(instance))
+        return setupHeader(headerProps, context)
+    }
+    const List = compileComponent(new URL('./OrchestrationList.vue', import.meta.url), {
+        '../virtual-scroller/VirtualScroller.vue': Scroller, './OrchestrationHeader.vue': Header, '../ui/AppTooltip.vue': inert,
+        './useVisibleComputed.js': visibility, vue: { ...Vue, Transition: transition },
+    })
+    // The panel's width observer: ``resize(width)`` calls it as the browser would.
+    const resizeCallbacks = []
     const Panel = compileComponent(new URL('./OrchestrationPanel.vue', import.meta.url), {
-        ...common, '@vueuse/core': { useResizeObserver: () => {} },
+        ...common, '@vueuse/core': { useResizeObserver: (target, callback) => { resizeCallbacks.push(callback) } },
         '../../stores/data': { useDataStore: () => store }, './OrchestrationNode.vue': SessionNode,
-        './AgentTreeNode.vue': AgentNode, './OrchestrationSummary.vue': Summary,
-        './OrchestrationTabActivity.vue': inert, '../ui/SegmentedControl.vue': Switch,
-        '../../utils/agentTreeMetrics': metrics, '../virtual-scroller/VirtualScroller.vue': Scroller,
-        '../../utils/orchestrationRows.js': rows,
-        // The fake renderer has no CSS transitions (no classList, no computed style): the edge buttons fade with none.
-        vue: { ...Vue, Transition: passthrough },
+        './AgentTreeNode.vue': AgentNode, './OrchestrationHeader.vue': Header, './OrchestrationList.vue': List,
+        '../../utils/agentTreeMetrics': metrics, '../../utils/orchestrationRows.js': rows,
     })
     const decorate = element => {
         element.style = {}; element.offsetTop = 0; element.clientWidth = 400
@@ -134,7 +152,7 @@ function fixture(t, { agents = false, active = true, both = false, agentCount = 
     app.mount(root)
     let disposed = false
     const unmount = () => { if (!disposed) { app.unmount(); disposed = true } }
-    t.after(unmount)
+    t.after(() => { unmount(); restoreFrames() })
     return { state, local, root, props, store, settings, updates, instances, unmount, edgeCalls, get reads() { return reads },
         get treeReads() { return treeReads }, get sessionReads() { return sessionReads },
         get geometryReads() { return geometryReads }, get panelUpdates() { return panelUpdates },
@@ -162,6 +180,25 @@ function fixture(t, { agents = false, active = true, both = false, agentCount = 
         clickEdge(label) { descendants(root, n => n.type === 'wa-button' && n.props['aria-label'] === label)[0].props.onClick() },
         // The props the panel gives to a view's scroller ('sessions' | 'agents').
         scrollerProps(name) { return scrollers.find(s => s.attrs['data-view'] === name)?.props },
+        // The API a view's scroller exposes.
+        scrollerApi(name) { return scrollers.find(s => s.attrs['data-view'] === name)?.api },
+        // The edge button with this label ('Scroll to bottom' | 'Scroll to top'), with the view of its list.
+        edgeButtons(label) {
+            return descendants(root, n => n.type === 'wa-button' && n.props['aria-label'] === label).map(button => {
+                let list = button
+                while (list && !list.props?.['data-view']) list = list.parent
+                return { button, view: list?.props['data-view'] }
+            })
+        },
+        // The rows a view's scroller lists.
+        listItems(name) { return this.scrollerProps(name).items },
+        // The panel's width changes to ``width`` px.
+        resize(width) { for (const callback of resizeCallbacks) callback([{ contentRect: { width } }]) },
+        // The mounted headers that are not a row of a list (not inside a scroller).
+        headersOutsideLists() {
+            const inScroller = element => !!element && (String(element.props?.class ?? '').split(' ').includes('virtual-scroller') || inScroller(element.parent))
+            return [...headers].filter(header => !inScroller(header.subTree.el))
+        },
         // One subagent card mounted alone, with the fixture's store and a context whose view is ``active`` or not.
         mountAgentCard(id, { active: cardActive = true } = {}) {
             const tree = links.buildAgentTree(local, 'root')
@@ -554,4 +591,54 @@ test('scroll to bottom settles on the real bottom of the shown list; scroll to t
     // The top sits at 0 whatever the heights: a smooth scroll lands there.
     f.clickEdge('Scroll to top')
     assert.deepEqual(f.edgeCalls.map(c => [c.view, c.method, c.args]), [['agents', 'scrollToTop', [{ behavior: 'smooth' }]]])
+})
+
+test('narrow: the header is the first row of the shown list and not above it', async t => {
+    const f = fixture(t, { agents: true, agentCount: 60 }); await f.paint()
+    f.resize(400); await flush()
+    assert.equal(f.listItems('agents')[0].type, 'header')
+    assert.equal(f.headersOutsideLists().length, 0)
+    const mounted = [...f.instances.values()].filter(i => !i.$.isUnmounted).length
+    assert.ok(mounted < 20)
+})
+
+test('narrow: the header stays while the shown view is not mounted yet', async t => {
+    const f = fixture(t, { agents: true, both: true }); await f.paint()
+    f.resize(400); await flush()
+    const group = descendants(f.root, n => n.type === 'wa-radio-group')[0]
+    group.value = 'agents'; group.props.onChange({ target: group, currentTarget: group })
+    await flush() // before the paint: the agents list is not mounted yet
+    // The sessions list keeps its (hidden, v-show) header row; the shown view needs its own header above the placeholder.
+    assert.equal(f.headersOutsideLists().length, 1)
+})
+
+test('wide: one header above the lists, no header row', async t => {
+    const f = fixture(t, { agents: true }); await f.paint()
+    f.resize(800); await flush()
+    assert.notEqual(f.listItems('agents')[0].type, 'header')
+    assert.equal(f.headersOutsideLists().length, 1)
+})
+
+test('narrow: the edge buttons show in the shown list, the top one under the header row', async t => {
+    const f = fixture(t, { agents: true, agentCount: 60 }); await f.paint()
+    f.resize(400); await flush()
+    const [top] = f.edgeButtons('Scroll to bottom')
+    assert.equal(top.view, 'agents')
+    assert.equal(f.edgeButtons('Scroll to top').length, 1)
+    // 0 until the header row is measured, then its height.
+    assert.equal(top.button.props.style['--orch-header-row-height'], '0px')
+    f.scrollerApi('agents').seedItemHeight('header', 90); await flush()
+    assert.equal(f.edgeButtons('Scroll to bottom')[0].button.props.style['--orch-header-row-height'], '90px')
+    // Wide: no header row, no offset (the measured height stays in the cache).
+    f.resize(800); await flush()
+    assert.equal(f.edgeButtons('Scroll to bottom')[0].button.props.style['--orch-header-row-height'], '0px')
+})
+
+test('each view has its own edge button ids', async t => {
+    const f = fixture(t, { agents: true, both: true, agentCount: 10 }); await f.paint()
+    const ids = () => ['Scroll to bottom', 'Scroll to top'].map(label => f.edgeButtons(label)[0].button.props.id)
+    const sessions = ids()
+    await f.switchView('agents')
+    const agents = ids()
+    assert.equal(new Set([...sessions, ...agents]).size, 4)
 })

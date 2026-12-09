@@ -342,8 +342,8 @@ test('the two segmented controls use SegmentedControl', () => {
     assert.ok(!task.includes('wa-radio'), 'no wa-radio-group left')
     assert.ok(!task.includes('onFavorChange'))
 
-    const orch = read('../components/orchestration/OrchestrationPanel.vue')
-    assert.match(templateOf(orch), /<SegmentedControl\s+v-if="canSwitchView"\s+class="orch-view-switch"\s+:label="\$t\('session\.orchestration\.treeLabel'\)"\s+:model-value="view"\s+:options="VIEW_OPTIONS"\s+@update:model-value="selectedView = \$event"\s*>/)
+    const orch = read('../components/orchestration/OrchestrationHeader.vue')
+    assert.match(templateOf(orch), /<SegmentedControl\s+v-if="canSwitchView"\s+class="orch-view-switch"\s+:label="\$t\('session\.orchestration\.treeLabel'\)"\s+:model-value="view"\s+:options="VIEW_OPTIONS"\s+@update:model-value="emit\('update:view', \$event\)"\s*>/)
     assert.match(scriptOf(orch), /import SegmentedControl from '\.\.\/ui\/SegmentedControl\.vue'/)
     assert.ok(!orch.includes('wa-button-group'), 'no wa-button-group left')
 })
