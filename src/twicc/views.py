@@ -4996,24 +4996,26 @@ async def artifact_serve(request, bookmark_id, asset=""):
     )
     from twicc.artifacts.data_store import remap_widget_data_path, widget_document_dir
     from twicc.core.services.artifact_bookmark_mutation import confined_artifact_path
+    from twicc.paths import get_session_artifacts_dir
 
     abs_root = confined_artifact_path(bookmark.session_id, bookmark.relative_path)
 
     def confined_asset_path() -> str | None:
         # The asset, resolved relative to the bookmark's dir and confined to the
         # session's artifacts dir. ``<dir>/twicc_widgets/data/…`` maps to
-        # ``<dir>/data/…`` (design 2026-12-09), on the absolute path only (a
-        # bookmark at the artifacts root has a relative dir of ""). The mapped
-        # path is confined again: a symlinked ``<dir>/data`` must not escape.
-        path = confined_artifact_path(
-            bookmark.session_id, os.path.join(os.path.dirname(bookmark.relative_path), asset)
+        # ``<dir>/data/…`` (design 2026-12-09). The remap is lexical, on the
+        # absolute path (a bookmark at the artifacts root has a relative dir of
+        # ""), and runs BEFORE the confinement: a symlinked ``twicc_widgets`` or
+        # ``twicc_widgets/data`` is never followed, and the confinement's
+        # realpath still catches a symlinked ``<dir>/data`` escaping the dir.
+        lexical = os.path.normpath(
+            os.path.join(
+                get_session_artifacts_dir(bookmark.session_id),
+                os.path.dirname(bookmark.relative_path),
+                asset,
+            )
         )
-        if path is None:
-            return None
-        remapped = remap_widget_data_path(path)
-        if remapped == path:
-            return path
-        return confined_artifact_path(bookmark.session_id, remapped)
+        return confined_artifact_path(bookmark.session_id, remap_widget_data_path(lexical))
 
     if request.method in ("PUT", "DELETE") or (
         request.method in ("GET", "HEAD") and request.headers.get("X-Twicc-Artifact-Doc")

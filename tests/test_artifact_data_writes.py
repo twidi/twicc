@@ -50,6 +50,19 @@ def _url(artifact, rel: str) -> str:
     return f"/api/file-raw/{_b64(str(artifact['root']))}{artifact['doc_dir']}/{rel}"
 
 
+def _body(resp) -> bytes:
+    """Response bytes, joined from the stream of a file response."""
+    if not resp.streaming:
+        return resp.content
+    if not resp.is_async:
+        return b"".join(resp.streaming_content)
+
+    async def collect():
+        return b"".join([chunk async for chunk in resp.streaming_content])
+
+    return _run(collect())
+
+
 def _doc(artifact) -> str:
     return f"/api/file-raw/{_b64(str(artifact['root']))}{artifact['doc_dir']}/index.html"
 
@@ -285,6 +298,7 @@ def test_standalone_plain_get_of_widget_data_reads_the_artifact_data(client, art
     url = f"/api/file-raw/{_b64(str(artifact['root']))}{artifact['doc_dir']}/twicc_widgets/data/y.png"
     resp = _run(client.get(url))
     assert resp.status_code == 200
+    assert _body(resp) == b"png"
 
 
 def test_project_route_widget_doc_writes_the_artifact_data(client, project):
@@ -368,3 +382,24 @@ def test_bookmark_route_widget_data_symlink_escape_stays_closed(client, bookmark
     assert resp.status_code == 404
     resp = _run(client.get(f"/artifacts/{bookmark.id}/twicc_widgets/data/secret.txt"))
     assert resp.status_code == 404
+
+
+@pytest.mark.parametrize("linked", ["twicc_widgets/data", "twicc_widgets"])
+def test_bookmark_route_never_reads_a_real_twicc_widgets_data(client, bookmark, artifacts_root, linked):
+    # A symlink INSIDE the artifacts dir: confinement accepts its target, so
+    # only a lexical remap keeps <dir>/data as the store (design: a real
+    # twicc_widgets/data/ is never read nor written).
+    session_dir = artifacts_root / bookmark.session_id
+    demo = session_dir / "demo"
+    (demo / "data").mkdir()
+    (demo / "data" / "x.json").write_bytes(b"artifact")
+    sibling = session_dir / "sibling"
+    (sibling / "data").mkdir(parents=True)
+    (sibling / "data" / "x.json").write_bytes(b"sibling")
+    (sibling / "x.json").write_bytes(b"sibling")
+    link = demo / linked
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(sibling / "data" if linked.endswith("data") else sibling, target_is_directory=True)
+    resp = _run(client.get(f"/artifacts/{bookmark.id}/twicc_widgets/data/x.json"))
+    assert resp.status_code == 200
+    assert _body(resp) == b"artifact"

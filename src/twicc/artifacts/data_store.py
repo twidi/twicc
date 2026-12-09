@@ -27,10 +27,12 @@ _WIDGET_DATA_INFIX = _WIDGET_DATA_SUFFIX + "/"
 def remap_widget_data_path(path: str) -> str:
     """Map ``<dir>/twicc_widgets/data[/…]`` to ``<dir>/data[/…]``.
 
-    ``path`` is a normalized absolute path. Only the first ``twicc_widgets/data``
-    segment pair is mapped, segment-exact (``twicc_widgets/database.json`` is
-    untouched). Any other path is returned unchanged. A real
-    ``twicc_widgets/data/`` folder is therefore never read nor written.
+    ``path`` is a normalized absolute path. The first ``twicc_widgets/data``
+    segment pair in the path is mapped; any later one stays as is. The match is
+    segment-exact (``twicc_widgets/database.json`` is untouched). Any other
+    path is returned unchanged. A real ``twicc_widgets/data/`` folder is
+    therefore never read nor written. The mapping is lexical: apply it before
+    any symlink resolution.
     """
     index = path.find(_WIDGET_DATA_INFIX)
     if index != -1:
