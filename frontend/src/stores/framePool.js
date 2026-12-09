@@ -42,10 +42,15 @@ export const useFramePoolStore = defineStore('framePool', {
         // }
         frames: {},
         // FrameHost presence — PersistentFrame falls back to an inline iframe
-        // (today's behavior) when no host is mounted. Written by PROJECTVIEW's
-        // setup/onUnmounted (not FrameHost): panes can mount before FrameHost's
-        // DOM on cold-load deep links, and the flag must already be true.
+        // (today's behavior) when no host is mounted. Written by the host
+        // owners' (ProjectView, HomeView) setup/onUnmounted (not FrameHost):
+        // panes can mount before FrameHost's DOM on cold-load deep links, and
+        // the flag must already be true.
         hostMounted: false,
+        // Number of owners holding the host. The owners are sibling routes: the
+        // arriving view's setup runs before the leaving view's onUnmounted, so a
+        // plain boolean would let the leaving view switch pooling off.
+        hostCount: 0,
         // Bumped by layout owners after mutations that can move a placeholder
         // without resizing it (dock retarget, overlay open/close, maximize):
         // ResizeObserver is blind to position-only changes.
@@ -120,7 +125,8 @@ export const useFramePoolStore = defineStore('framePool', {
         },
 
         setHostMounted(mounted) {
-            this.hostMounted = mounted
+            this.hostCount = Math.max(0, this.hostCount + (mounted ? 1 : -1))
+            this.hostMounted = this.hostCount > 0
         },
 
         bumpGeometry() {

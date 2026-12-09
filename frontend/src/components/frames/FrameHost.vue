@@ -10,9 +10,10 @@ import { useFramePoolStore } from '../../stores/framePool'
 import { frameClipPath, frameFlushCorners, visibleRect } from '../../utils/panelInsets'
 import { scaledFrameStyle } from './viewport'
 
-// NOTE: pool.hostMounted is owned by ProjectView (set in its setup, cleared in
-// its onUnmounted), NOT here — panes can mount before this component does on
-// cold-load deep links, and the flag must already be true for them.
+// NOTE: pool.hostMounted is owned by the pages that mount this host (ProjectView,
+// HomeView: set in their setup, cleared in their onUnmounted), NOT here — panes
+// can mount before this component does on cold-load deep links, and the flag
+// must already be true for them.
 const props = defineProps({
     // Standalone public viewers select tiers below their subagent drawers.
     // Private pane frames keep their existing default tiers.

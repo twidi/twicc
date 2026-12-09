@@ -102,3 +102,15 @@ test('clipping and fullscreen geometry preserve retained frame elements and navi
     assert.equal(frame.src, 'document')
     assert.equal(frame.remountKey, 0)
 })
+
+test('the frame host stays mounted while any owner holds it', () => {
+    setActivePinia(createPinia())
+    const pool = useFramePoolStore()
+    pool.setHostMounted(true)   // the leaving view
+    pool.setHostMounted(true)   // the arriving view, set up before the other unmounts
+    pool.setHostMounted(false)  // the leaving view unmounts
+    assert.equal(pool.hostMounted, true)
+    pool.setHostMounted(false)
+    pool.setHostMounted(false)
+    assert.equal(pool.hostMounted, false)
+})

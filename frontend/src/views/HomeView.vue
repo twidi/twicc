@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, provide, ref, shallowRef, watch, onMounted, onBeforeUnmount } from 'vue'
+import { computed, nextTick, provide, ref, shallowRef, watch, onMounted, onBeforeUnmount, onUnmounted } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { useRouter } from 'vue-router'
 import { useNewSessionCreation } from '../composables/useNewSessionCreation'
@@ -13,8 +13,12 @@ import { HOME_COMPOSER_DROP_TARGET } from '../utils/homeComposer.js'
 import ComposerDropOverlay from '../components/message/ComposerDropOverlay.vue'
 import { provideHomeCardCascade } from '../composables/useHomeCardCascade'
 import { useHomesStore } from '../stores/homes'
+import { useFramePoolStore } from '../stores/framePool'
+import { useArtifactWidgetsStore } from '../stores/artifactWidgets'
+import { provideWidgetPromptQueue } from '../composables/useWidgetPromptQueue'
 import { getHomeModuleType, HOME_MODULE_TYPES, homeModuleLabelKey } from '../homes/moduleRegistry.js'
-import { cleanMaxColumns } from '../homes/homeConfig.js'
+import { cleanMaxColumns, MAX_MODULES_PER_HOME, WIDGET_MODULE_TYPE, widgetIdentity } from '../homes/homeConfig.js'
+import { HOME_FRAME_CLIP } from '../homes/gridColumns.js'
 import HomeEditBar from '../components/home/HomeEditBar.vue'
 import HomeModuleGrid from '../components/home/HomeModuleGrid.vue'
 import HomeSwitcher from '../components/home/HomeSwitcher.vue'
@@ -25,6 +29,9 @@ import BrandLogo from '../components/ui/BrandLogo.vue'
 import StartupProgressCallout from '../components/app/StartupProgressCallout.vue'
 import ProjectEditDialog from '../components/project/ProjectEditDialog.vue'
 import WorkspaceManageDialog from '../components/workspace/WorkspaceManageDialog.vue'
+import FrameHost from '../components/frames/FrameHost.vue'
+import ArtifactBrokerPrompt from '../components/artifacts/ArtifactBrokerPrompt.vue'
+import ArtifactWidgetPickerDialog from '../components/artifacts/ArtifactWidgetPickerDialog.vue'
 
 const router = useRouter()
 const homesStore = useHomesStore()
@@ -79,8 +86,82 @@ const currentHome = computed(() => homesStore.currentHome)
 const maxColumns = computed(() => cleanMaxColumns(currentHome.value?.maxColumns))
 
 // Modules of a type this build does not know (a newer TwiCC, a removed module)
-// are not shown; they stay in the stored home.
-const shownModules = computed(() => (currentHome.value?.modules || []).filter((module) => getHomeModuleType(module.type)))
+// are not shown; they stay in the stored home. Nor are the widgets of a bookmark
+// absent from the data store (deleted, or the list not loaded yet): the home store
+// drops them at the next write, once the list is known.
+function isShownModule(module) {
+    if (!getHomeModuleType(module.type)) return false
+    return module.type !== WIDGET_MODULE_TYPE || !!store.artifactBookmarks[module.widget?.bookmarkId]
+}
+
+// The previous list while the same modules are shown: a bookmark update (a host
+// allowed "Forever", a rename) re-runs the filter, and must not re-place the grid.
+const shownModules = computed((previous) => {
+    const modules = (currentHome.value?.modules || []).filter(isShownModule)
+    const same = previous && previous.length === modules.length && modules.every((module, index) => module === previous[index])
+    return same ? previous : modules
+})
+
+// --- Widgets (docs/plans/2026-12-09-artifact-widgets-design.md) -------------
+// A widget's iframe is a pooled frame (PersistentFrame), painted by this page's
+// FrameHost: a move, a span or a height change never reloads it. The frames exist
+// only while the home is shown (they unregister when their modules unmount).
+const hasShownWidgets = computed(() => shownModules.value.some((module) => module.type === WIDGET_MODULE_TYPE))
+
+// The frame host is held from this setup on, before any module mounts (as
+// ProjectView). The pool counts its holders: the view leaving for this one
+// unmounts after this setup.
+const framePool = useFramePoolStore()
+framePool.setHostMounted(true)
+onUnmounted(() => framePool.setHostMounted(false))
+// The home scrolls the window: no inner scroll container to clip the frames to.
+provide(HOME_FRAME_CLIP, null)
+
+// One broker consent dialog at a time for all the widgets of the page.
+const widgetPromptQueue = provideWidgetPromptQueue()
+
+// Each time a home is shown, one forced discovery of the bookmarks of its widgets: a
+// widget file deleted or created since is seen without a tab reload. Before the
+// modules mount (`pre` flush): their own (unforced) request joins this one.
+const widgetsStore = useArtifactWidgetsStore()
+watch(() => currentHome.value?.id, () => {
+    const ids = new Set()
+    for (const module of shownModules.value) {
+        if (module.type === WIDGET_MODULE_TYPE) ids.add(module.widget.bookmarkId)
+    }
+    if (ids.size) widgetsStore.request([...ids], { force: true }).catch(() => {})
+}, { immediate: true })
+
+// The modules move when the block above them (header, startup progress) changes
+// height: the pooled frames follow. The edit bar needs nothing here: the grid
+// announces its frames' moves when the edit mode switches.
+const pageTopRef = ref(null)
+useResizeObserver(pageTopRef, () => {
+    if (hasShownWidgets.value) framePool.bumpGeometry()
+})
+
+const widgetPickerRef = ref(null)
+
+function openWidgetPicker() {
+    widgetPickerRef.value?.open({
+        bookmarks: Object.values(store.artifactBookmarks),
+        placed: new Set((currentHome.value?.modules || []).map(widgetIdentity).filter(Boolean)),
+    })
+}
+
+// The picker gives the widget's declared size; without one, the type's default (span 1,
+// default height level).
+function onWidgetAdd({ bookmarkId, path, span, height }) {
+    if (!currentHome.value) return
+    const grid = moduleGridRef.value
+    const widgetSpan = span ?? 1
+    homesStore.addWidgetModule(currentHome.value.id, { bookmarkId, path }, {
+        span: widgetSpan,
+        height: height ?? null,
+        column: grid?.newModuleColumn(WIDGET_MODULE_TYPE, widgetSpan) ?? null,
+        columns: grid?.shownColumns() ?? null,
+    })
+}
 
 const editing = ref(false)
 const nameDialogRef = ref(null)
@@ -132,15 +213,24 @@ function openHomeSettings() {
 watch(() => currentHome.value?.id, () => { editing.value = false })
 watch(() => currentHome.value?.official, (official) => { if (official) editing.value = false })
 
-// Module types the shown home does not have yet (each type appears once).
+// Module types the shown home does not have yet (each type appears once, but the
+// `multiple` ones, the widgets). Nothing once the home is full.
 const addableModuleTypes = computed(() => {
-    const present = new Set((currentHome.value?.modules || []).map((module) => module.type))
-    return HOME_MODULE_TYPES.filter((entry) => !present.has(entry.type))
+    const modules = currentHome.value?.modules || []
+    if (modules.length >= MAX_MODULES_PER_HOME) return []
+    const present = new Set(modules.map((module) => module.type))
+    return HOME_MODULE_TYPES.filter((entry) => entry.multiple || !present.has(entry.type))
 })
 
 function onAddModule(event) {
     const type = event.detail?.item?.value
     if (!type || !currentHome.value) return
+    // A widget needs a target: the picker adds it (never the generic addModule, whose
+    // target-less widget would be dropped at once).
+    if (type === WIDGET_MODULE_TYPE) {
+        openWidgetPicker()
+        return
+    }
     const grid = moduleGridRef.value
     homesStore.addModule(currentHome.value.id, type, {
         column: grid?.newModuleColumn(type) ?? null,
@@ -152,7 +242,8 @@ function onAddModule(event) {
 const moduleGridRef = ref(null)
 
 function onModuleArrange(entries) {
-    homesStore.arrangeModules(currentHome.value.id, entries)
+    // The same predicate as the page: the hidden modules keep their stored index.
+    homesStore.arrangeModules(currentHome.value.id, entries, isShownModule)
 }
 
 function onModuleRemove(key, columns = null) {
@@ -238,111 +329,125 @@ onBeforeUnmount(() => {
             @palette="openPalette"
             @inbox="openPeerInbox"
         />
-        <div class="home-view" :style="{ '--home-max-columns': maxColumns }">
-            <header class="home-header">
-                <div
-                    class="home-header-title-row"
-                    :style="titleEmWidth ? { '--home-title-em-width': titleEmWidth } : null"
+        <!-- Containing block of the frame host: the whole page content. -->
+        <div class="home-stage">
+            <div class="home-view" :style="{ '--home-max-columns': maxColumns }">
+                <div ref="pageTopRef" class="home-top">
+                    <header class="home-header">
+                        <div
+                            class="home-header-title-row"
+                            :style="titleEmWidth ? { '--home-title-em-width': titleEmWidth } : null"
+                        >
+                            <div class="home-header-brand">
+                                <BrandLogo :size="36" animated />
+                                <h1 ref="headerTitleRef">{{ $t('home.welcome') }}</h1>
+                            </div>
+                            <div class="home-header-switcher">
+                                <HomeSwitcher
+                                    @edit="startEditing"
+                                    @create="nameDialogRef?.openCreate()"
+                                    @copy="(id) => nameDialogRef?.openCopy(id)"
+                                    @rename="(id) => nameDialogRef?.openRename(id)"
+                                    @manage="openHomeSettings"
+                                />
+                            </div>
+                        </div>
+                        <nav class="home-header-links">
+                            <router-link v-if="totalSessionsCount > 0" :to="{ name: 'projects-all' }" class="home-header-link">
+                                {{ $t('home.allSessions', { count: totalSessionsCount }, totalSessionsCount) }}<wa-icon name="arrow-right"></wa-icon>
+                            </router-link>
+                            <router-link :to="{ name: 'projects-artifacts' }" class="home-header-link">
+                                {{ $t('navigation.artifacts') }}<wa-icon name="arrow-right"></wa-icon>
+                            </router-link>
+                        </nav>
+                    </header>
+
+                    <!-- Startup progress (initial sync / background compute) -->
+                    <StartupProgressCallout />
+                </div>
+
+                <!-- Edit mode toolbar -->
+                <HomeEditBar
+                    v-if="editing && currentHome"
+                    ref="editBarRef"
+                    :title="$t('home.edit.editing', { name: currentHome.name })"
+                    :max-columns="maxColumns"
+                    @update:max-columns="homesStore.setHomeMaxColumns(currentHome.id, $event)"
+                    @done="stopEditing"
                 >
-                    <div class="home-header-brand">
-                        <BrandLogo :size="36" animated />
-                        <h1 ref="headerTitleRef">{{ $t('home.welcome') }}</h1>
+                    <template #add>
+                        <wa-dropdown @wa-select="onAddModule">
+                            <wa-button slot="trigger" size="small" appearance="outlined" variant="neutral" with-caret :disabled="!addableModuleTypes.length">
+                                <wa-icon slot="start" name="plus"></wa-icon>
+                                {{ $t('home.edit.addModule') }}
+                            </wa-button>
+                            <wa-dropdown-item v-for="entry in addableModuleTypes" :key="entry.type" :value="entry.type">
+                                <wa-icon slot="icon" :name="entry.icon"></wa-icon>
+                                {{ $t(homeModuleLabelKey(entry.type)) }}
+                            </wa-dropdown-item>
+                        </wa-dropdown>
+                    </template>
+                </HomeEditBar>
+
+                <main class="home-content">
+                    <!-- Error state -->
+                    <FetchErrorPanel
+                        v-if="hasError"
+                        :loading="isLoading"
+                        @retry="handleRetry"
+                    >
+                        {{ $t('home.projects.loadError') }}
+                    </FetchErrorPanel>
+
+                    <!-- Loading state -->
+                    <div v-else-if="isLoading" class="loading-state">
+                        <wa-spinner></wa-spinner>
+                        <span>{{ $t('home.projects.loading') }}</span>
                     </div>
-                    <div class="home-header-switcher">
-                        <HomeSwitcher
-                            @edit="startEditing"
-                            @create="nameDialogRef?.openCreate()"
-                            @copy="(id) => nameDialogRef?.openCopy(id)"
-                            @rename="(id) => nameDialogRef?.openRename(id)"
-                            @manage="openHomeSettings"
+
+                    <!-- Normal content -->
+                    <template v-else>
+                        <!-- Empty home -->
+                        <div v-if="!shownModules.length" class="home-empty">
+                            <wa-icon name="table-cells-large" class="home-empty-icon"></wa-icon>
+                            <p>{{ $t('home.empty.message') }}</p>
+                            <wa-button v-if="!editing" size="small" variant="brand" appearance="outlined" @click="startEditing">
+                                <wa-icon slot="start" name="pen"></wa-icon>
+                                {{ currentHome?.official ? $t('home.switcher.customize') : $t('home.switcher.edit') }}
+                            </wa-button>
+                        </div>
+
+                        <!-- The home's modules -->
+                        <HomeModuleGrid
+                            v-else
+                            ref="moduleGridRef"
+                            :key="currentHome.id"
+                            :home-id="currentHome.id"
+                            :modules="shownModules"
+                            :editing="editing"
+                            :max-columns="maxColumns"
+                            :page-inset-top="editBarBottom"
+                            @arrange="onModuleArrange"
+                            @remove="onModuleRemove"
+                            @span="onModuleSpan"
+                            @height="onModuleHeight"
                         />
-                    </div>
-                </div>
-                <nav class="home-header-links">
-                    <router-link v-if="totalSessionsCount > 0" :to="{ name: 'projects-all' }" class="home-header-link">
-                        {{ $t('home.allSessions', { count: totalSessionsCount }, totalSessionsCount) }}<wa-icon name="arrow-right"></wa-icon>
-                    </router-link>
-                    <router-link :to="{ name: 'projects-artifacts' }" class="home-header-link">
-                        {{ $t('navigation.artifacts') }}<wa-icon name="arrow-right"></wa-icon>
-                    </router-link>
-                </nav>
-            </header>
+                    </template>
+                </main>
 
-            <!-- Startup progress (initial sync / background compute) -->
-            <StartupProgressCallout />
-
-            <!-- Edit mode toolbar -->
-            <HomeEditBar
-                v-if="editing && currentHome"
-                ref="editBarRef"
-                :title="$t('home.edit.editing', { name: currentHome.name })"
-                :max-columns="maxColumns"
-                @update:max-columns="homesStore.setHomeMaxColumns(currentHome.id, $event)"
-                @done="stopEditing"
-            >
-                <template #add>
-                    <wa-dropdown @wa-select="onAddModule">
-                        <wa-button slot="trigger" size="small" appearance="outlined" variant="neutral" with-caret :disabled="!addableModuleTypes.length">
-                            <wa-icon slot="start" name="plus"></wa-icon>
-                            {{ $t('home.edit.addModule') }}
-                        </wa-button>
-                        <wa-dropdown-item v-for="entry in addableModuleTypes" :key="entry.type" :value="entry.type">
-                            <wa-icon slot="icon" :name="entry.icon"></wa-icon>
-                            {{ $t(homeModuleLabelKey(entry.type)) }}
-                        </wa-dropdown-item>
-                    </wa-dropdown>
-                </template>
-            </HomeEditBar>
-
-            <main class="home-content">
-                <!-- Error state -->
-                <FetchErrorPanel
-                    v-if="hasError"
-                    :loading="isLoading"
-                    @retry="handleRetry"
-                >
-                    {{ $t('home.projects.loadError') }}
-                </FetchErrorPanel>
-
-                <!-- Loading state -->
-                <div v-else-if="isLoading" class="loading-state">
-                    <wa-spinner></wa-spinner>
-                    <span>{{ $t('home.projects.loading') }}</span>
-                </div>
-
-                <!-- Normal content -->
-                <template v-else>
-                    <!-- Empty home -->
-                    <div v-if="!shownModules.length" class="home-empty">
-                        <wa-icon name="table-cells-large" class="home-empty-icon"></wa-icon>
-                        <p>{{ $t('home.empty.message') }}</p>
-                        <wa-button v-if="!editing" size="small" variant="brand" appearance="outlined" @click="startEditing">
-                            <wa-icon slot="start" name="pen"></wa-icon>
-                            {{ currentHome?.official ? $t('home.switcher.customize') : $t('home.switcher.edit') }}
-                        </wa-button>
-                    </div>
-
-                    <!-- The home's modules -->
-                    <HomeModuleGrid
-                        v-else
-                        ref="moduleGridRef"
-                        :key="currentHome.id"
-                        :home-id="currentHome.id"
-                        :modules="shownModules"
-                        :editing="editing"
-                        :max-columns="maxColumns"
-                        :page-inset-top="editBarBottom"
-                        @arrange="onModuleArrange"
-                        @remove="onModuleRemove"
-                        @span="onModuleSpan"
-                        @height="onModuleHeight"
-                    />
-                </template>
-            </main>
-
-            <ProjectEditDialog ref="createDialogRef" @saved="handleProjectCreated" />
-            <WorkspaceManageDialog ref="manageDialogRef" />
-            <HomeNameDialog ref="nameDialogRef" @saved="handleHomeSaved" />
+                <ProjectEditDialog ref="createDialogRef" @saved="handleProjectCreated" />
+                <WorkspaceManageDialog ref="manageDialogRef" />
+                <HomeNameDialog ref="nameDialogRef" @saved="handleHomeSaved" />
+                <ArtifactWidgetPickerDialog v-if="editing" ref="widgetPickerRef" @add="onWidgetAdd" />
+                <ArtifactBrokerPrompt
+                    v-if="hasShownWidgets"
+                    :prompt="widgetPromptQueue.current.value?.prompt ?? null"
+                    :source="widgetPromptQueue.current.value?.source ?? null"
+                    @decision="widgetPromptQueue.current.value?.decide($event)"
+                />
+            </div>
+            <!-- After the content: the pooled widget frames paint above their modules. -->
+            <FrameHost v-if="hasShownWidgets" />
         </div>
     </div>
 </template>
@@ -358,6 +463,11 @@ onBeforeUnmount(() => {
     inset-block: 0;
     inset-inline-start: 0;
     height: 100dvh;
+}
+
+.home-stage {
+    /* The frame host (position: absolute; inset: 0) covers the whole content. */
+    position: relative;
 }
 
 .home-view {
@@ -376,6 +486,14 @@ onBeforeUnmount(() => {
     display: flex;
     flex-direction: column;
     min-height: 100dvh;
+}
+
+.home-top {
+    /* The header and the startup progress, as flex items of .home-view (no
+       margin collapsing between them): observed as one block. */
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
 }
 
 .home-header {

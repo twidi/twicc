@@ -50,10 +50,10 @@ const inlineFrameEl = ref(null)
 const inlineOverlayEl = ref(null)
 
 // Pooled unless no host exists — decided at mount time (a host appearing later
-// would re-home the iframe, i.e. reload it; not worth handling). ProjectView
-// sets hostMounted in its OWN setup, which runs before any of its children —
-// so this snapshot is reliable even on cold-load deep links where panes mount
-// before FrameHost's DOM does.
+// would re-home the iframe, i.e. reload it; not worth handling). The host's
+// page (ProjectView, HomeView) sets hostMounted in its OWN setup, which runs
+// before any of its children — so this snapshot is reliable even on cold-load
+// deep links where panes mount before FrameHost's DOM does.
 const pooled = pool.hostMounted
 
 const zTier = computed(() => (props.fullscreen ? 'fullscreen' : props.elevated ? 'overlay' : 'base'))
