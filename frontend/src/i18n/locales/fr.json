@@ -4040,7 +4040,7 @@
     "usage.auth.recheck": "Vérifier à nouveau",
     "usage.auth.runCommand": "Exécutez {command}.",
     "usage.extra.credits": "{count} crédit | {count} crédits",
-    "usage.extra.label": "Supplémentaire",
+    "usage.extra.label": "Extra",
     "usage.extra.monthlyLimit": "Limite mensuelle",
     "usage.extra.remaining": "Restant",
     "usage.extra.reset": "Réinitialisation",
