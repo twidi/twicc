@@ -179,6 +179,26 @@ test('dangling widgets are dropped only with a known bookmark set', () => {
     const modules = [{ key: 'a', type: 'widget', span: 1, widget: { bookmarkId: 1, path: 'twicc_widget.html' } },
         { key: 't', type: 'timeline', span: 1 }]
     assert.equal(dropDanglingWidgets(modules, null), modules)
+    assert.equal(dropDanglingWidgets(modules, undefined), modules)
     assert.deepEqual(dropDanglingWidgets(modules, new Set(['2'])).map((m) => m.key), ['t'])
     assert.deepEqual(dropDanglingWidgets(modules, new Set(['1'])).map((m) => m.key), ['a', 't'])
+})
+
+test('widget targets follow the backend rules, and a dropped repeat does not reserve its key', () => {
+    const w = (key, bookmarkId, path) => ({ key, type: 'widget', span: 1, widget: { bookmarkId, path } })
+    const invalid = [
+        w('a', 1, 'twicc_widgets/a\\b.html'), w('b', 1, 'twicc_widgets/a..b.html'), w('c', 1, 'twicc_widgets/a.HTML'),
+        w('d', 1, 'twicc_widgets/.html'), w('e', true, 'twicc_widget.html'), w('f', 1.5, 'twicc_widget.html'),
+    ]
+    assert.deepEqual(cloneModules(invalid), [])
+    const modules = cloneModules([w('a', 1, 'twicc_widget.html'), w('b', 1, 'twicc_widget.html'), w('b', 2, 'twicc_widgets/y.html')])
+    assert.deepEqual(modules.map((m) => [m.key, m.widget.bookmarkId]), [['a', 1], ['b', 2]])
+})
+
+test('the artifacts board is never a visible home nor the default home', () => {
+    const board = { id: ARTIFACTS_BOARD_HOME_ID, name: 'Artifacts', hidden: false }
+    const homes = [board, ...listHomes(emptyHomesConfig(), translate)]
+    assert.equal(visibleHomes(homes, ARTIFACTS_BOARD_HOME_ID).some((home) => home.id === ARTIFACTS_BOARD_HOME_ID), false)
+    const config = { ...emptyHomesConfig(), defaultHomeId: ARTIFACTS_BOARD_HOME_ID }
+    assert.equal(resolveDefaultHomeId(config, homes), homes[1].id)
 })

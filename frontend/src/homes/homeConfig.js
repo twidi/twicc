@@ -125,11 +125,11 @@ export function cloneModules(modules) {
  * Drop the widget modules whose bookmark no longer exists.
  *
  * @param {Array} modules - A clean module list.
- * @param {Set<string>|null} knownBookmarkIds - The ids (as strings) of the existing bookmarks;
- *   null while they are not known yet: `modules` is then returned unchanged.
+ * @param {Set<string>|null|undefined} knownBookmarkIds - The ids (as strings) of the existing
+ *   bookmarks; null or undefined while they are not known yet: `modules` is then returned unchanged.
  */
 export function dropDanglingWidgets(modules, knownBookmarkIds) {
-    if (knownBookmarkIds === null) return modules
+    if (knownBookmarkIds == null) return modules
     return modules.filter((module) => module.type !== WIDGET_MODULE_TYPE || knownBookmarkIds.has(String(module.widget?.bookmarkId)))
 }
 
