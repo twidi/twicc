@@ -7,6 +7,7 @@ import { computed } from 'vue'
 // With `seedWhenHidden`, a computed that has never run its getter runs it once
 // even while hidden, so a component that mounts while its view is suspended
 // shows current data. After that first run it freezes like the default.
+// Seed mode takes no `initial` value: a second argument is ignored.
 export function useVisibleComputed(active, { seedWhenHidden = false } = {}) {
     if (!seedWhenHidden) {
         return (getter, initial) => computed(previous => {
@@ -20,8 +21,10 @@ export function useVisibleComputed(active, { seedWhenHidden = false } = {}) {
         let seeded = false
         return computed(previous => {
             if (active.value || !seeded) {
+                // Set after the getter returns, so a throwing run retries on the next read.
+                const value = getter(previous)
                 seeded = true
-                return getter(previous)
+                return value
             }
             return previous
         })

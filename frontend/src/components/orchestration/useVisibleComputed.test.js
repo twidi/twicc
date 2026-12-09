@@ -17,6 +17,7 @@ test('seedWhenHidden: hidden on first read computes once, then freezes until act
     const source = ref(1)
     const value = useVisibleComputed(active, { seedWhenHidden: true })(() => { reads++; return source.value })
     assert.equal(value.value, 1)
+    assert.equal(reads, 1)
     source.value = 2
     await nextTick()
     assert.equal(value.value, 1)
@@ -27,4 +28,22 @@ test('seedWhenHidden: hidden on first read computes once, then freezes until act
     active.value = true
     assert.equal(value.value, 3)
     assert.equal(reads, frozenReads + 1)
+})
+
+test('seedWhenHidden: after an active run, hiding again freezes without re-running the getter', async () => {
+    let reads = 0
+    const active = ref(true)
+    const source = ref(1)
+    const value = useVisibleComputed(active, { seedWhenHidden: true })(() => { reads++; return source.value })
+    assert.equal(value.value, 1)
+    assert.equal(reads, 1)
+    active.value = false
+    assert.equal(value.value, 1)
+    source.value = 2
+    await nextTick()
+    assert.equal(value.value, 1)
+    assert.equal(reads, 1)
+    active.value = true
+    assert.equal(value.value, 2)
+    assert.equal(reads, 2)
 })
