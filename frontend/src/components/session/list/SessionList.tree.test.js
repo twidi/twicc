@@ -150,12 +150,15 @@ function sidebarFixture(natural = []) {
     return { list, props, root, source, sessions, requests, updates, notifications }
 }
 
-test('search leaves the interactive list in chat-only drag mode', () => {
+test('search keeps the sidebar drag (rows open on hover) but turns grouping off', () => {
     const { props, list, root } = sidebarFixture()
     assert.equal(list.sidebarDrop.value.root, root)
+    assert.equal(list.sidebarDrop.value.grouping, true)
     assert.equal(list.sidebarDrop.value.eligibility('source', 'target'), 'eligible')
     props.searchQuery = ' source '
-    assert.equal(list.sidebarDrop.value, null)
+    assert.equal(list.sidebarDrop.value.root, root)
+    assert.equal(list.sidebarDrop.value.grouping, false)
+    assert.equal(list.sidebarDrop.value.eligibility('source', 'target'), 'invalid')
     // The sidebar's list is a link source with the drop; an embedded list (a home module) has neither.
     assert.match(sfc, /<SessionListItem\s+[^>]*:link-source="!embedded"[^>]*:sidebar-drop="embedded \? null : sidebarDrop"/)
 })

@@ -13,6 +13,9 @@ const source = readFileSync(new URL('./ProjectView.vue', import.meta.url), 'utf8
 const sidebarScript = source.slice(source.indexOf('function syncSidebarState()'), source.indexOf('async function handleRailToggle()'))
 // A browser window: the drag schedules its auto-scroll on animation frames.
 const win = Object.assign(new EventTarget(), { requestAnimationFrame: () => 1, cancelAnimationFrame() {} })
+// The spring-loaded hover ring (utils/dragHoverIndicator.js) animates on global frames.
+globalThis.requestAnimationFrame = () => 1
+globalThis.cancelAnimationFrame = () => {}
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
 function fixture(t, { composerId = 'chat', insert = async () => true, narrow = true, chatHit = true } = {}) {
@@ -35,6 +38,8 @@ function fixture(t, { composerId = 'chat', insert = async () => true, narrow = t
     const rowHit = { closest: selector => selector === '[data-sidebar-session-drop]' ? row : null }
     const composerHit = { closest: selector => selector === '[data-session-link-drop]'
         ? { getAttribute: () => composerId } : null }
+    // The floating reopen button, left of the closed drawer's place.
+    const reopenHit = { closest: selector => selector === '[data-session-drag-reopen]' ? {} : null }
     const unregister = composerId && registerSessionLinkComposer(composerId, {
         async insert(...args) { linksInserted.push(args); return insert() },
     })
@@ -42,16 +47,19 @@ function fixture(t, { composerId = 'chat', insert = async () => true, narrow = t
         getElementById: id => id === 'sidebar-toggle-state' ? checkbox : null,
         elementFromPoint: (x, y) => {
             if (renderedOpen) return x <= bounds.right && y >= 70 && y <= 110 ? rowHit : null
+            if (x < bounds.left) return reopenHit
             return chatHit ? composerHit : null
         },
-        body: { style: {}, classList: { add() {}, remove() {} } },
+        body: { style: {}, classList: { add() {}, remove() {} }, appendChild() {} },
+        createElement: () => ({ style: { setProperty() {} }, remove() {} }),
     }
     globalThis.window = win
     globalThis.document = doc
     const cleanup = []
-    const { exitToChat, syncSidebarState } = runInNewContext(`${sidebarScript};
+    const { exitToChat, reopen, syncSidebarState } = runInNewContext(`${sidebarScript};
         if (typeof sidebarDrawerRef !== 'undefined') sidebarDrawerRef.value = drawer;
-        ({ exitToChat: typeof exitSidebarDragToChat === 'function' ? exitSidebarDragToChat : undefined, syncSidebarState })`, {
+        ({ exitToChat: typeof exitSidebarDragToChat === 'function' ? exitSidebarDragToChat : undefined,
+            reopen: typeof reopenSidebarDrag === 'function' ? reopenSidebarDrag : undefined, syncSidebarState })`, {
         ref, watch, useSessionLinkTarget, sessionLinkDrag,
         route: { params: { sessionId: composerId } },
         drawer: { getBoundingClientRect: () => bounds },
@@ -70,7 +78,7 @@ function fixture(t, { composerId = 'chat', insert = async () => true, narrow = t
             startSessionLinkDrag({ id: 'source', markdown: '[source](/session/source)' }, {
                 pointerId: 7, pointerType: 'mouse', x, y,
                 sidebarDrop: grouping ? {
-                    root, exitToChat, eligibility: () => 'eligible',
+                    root, exitToChat, reopen, eligibility: () => 'eligible',
                     async move(...args) { rowsGrouped.push(args); return true },
                 } : null,
             })
@@ -198,7 +206,7 @@ test('a missing composer or the source composer leaves the drawer open beyond it
     }
 })
 
-test('a flat or search drag still closes the narrow drawer at the start', async t => {
+test('a drag without the sidebar adapter closes the narrow drawer at the start', async t => {
     const f = fixture(t, { chatHit: false })
     f.start({ grouping: false })
     assert.equal(f.isOpen(), false)
@@ -206,4 +214,41 @@ test('a flat or search drag still closes the narrow drawer at the start', async 
     f.pointer('pointerup', 330, 50)
     await flush()
     assert.equal(f.isOpen(), true)
+})
+
+test('resting on the reopen button reopens the drawer this drag closed, then the edge closes it again', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const f = fixture(t)
+    f.start()
+    f.pointer('pointermove', 330, 50)
+    assert.equal(f.isOpen(), false)
+    await flush()
+    f.pointer('pointermove', 20, 50)
+    t.mock.timers.tick(999)
+    assert.equal(f.isOpen(), false)
+    t.mock.timers.tick(1)
+    assert.equal(f.isOpen(), true)
+    assert.equal(f.closes(), 1)
+    await flush()
+    f.pointer('pointermove', 330, 50)
+    assert.equal(f.isOpen(), false)
+    assert.equal(f.closes(), 2)
+    await flush()
+    f.pointer('pointerup', 330, 50)
+    await flush()
+    assert.equal(f.linksInserted.length, 1)
+    assert.equal(f.isOpen(), false, 'a link inserted after the second exit keeps the drawer closed')
+})
+
+test('the reopen button cannot reopen a drawer this drag did not close', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const f = fixture(t)
+    f.start()
+    f.pointer('pointermove', 330, 50)
+    await flush()
+    f.setDrawerState(true)
+    f.setDrawerState(false)
+    f.pointer('pointermove', 20, 50)
+    t.mock.timers.tick(1000)
+    assert.equal(f.isOpen(), false, 'the user closed it by hand since')
 })

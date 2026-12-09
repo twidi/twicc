@@ -432,14 +432,20 @@ const TOUCH_DRAG_DISTANCE = 9
 const sessionLinkTarget = useSessionLinkTarget()
 const isLinkable = computed(() => !props.session.draft)
 const isGroupingSession = computed(() => isSidebarGroupingSession(props.session))
-// Cross-filter rows can accept a drop even when they have no tree row metadata.
+// Every sidebar row is a drag target: a drag that rests on it opens its session,
+// a release on it groups (tree only, eligibility decides). Cross-filter rows can
+// accept a drop even when they have no tree row metadata.
 const sidebarDropId = computed(() =>
-    props.linkSource && props.selectionEnabled && props.sidebarDrop && isGroupingSession.value ? props.session.id : null)
+    props.linkSource && props.selectionEnabled && props.sidebarDrop ? props.session.id : null)
 const sidebarDropActive = computed(() =>
     sidebarDropId.value !== null && sessionLinkDrag.overSidebarSessionId === sidebarDropId.value)
+// The row can be dragged when it has somewhere to go: a chat (a link, maybe after
+// opening another session on the way) or another row of the tree (grouping).
+const canDragFromSidebar = computed(() =>
+    sidebarDropId.value !== null && (isLinkable.value || (props.sidebarDrop.grouping && isGroupingSession.value)))
 
 function canStartLinkDrag() {
-    return !selectionStore.active && (sidebarDropId.value !== null || showInsertLinkEntry.value)
+    return !selectionStore.active && (canDragFromSidebar.value || showInsertLinkEntry.value)
 }
 
 // The long press armed a touch drag: the row already looks selected (as the
@@ -493,13 +499,14 @@ function onMouseGestureMove(event) {
     linkDragStarted = true
     startSessionLinkDrag(linkSessionSnapshot(), {
         pointerId: gesture.pointerId, pointerType: 'mouse', x: event.clientX, y: event.clientY,
-        sidebarDrop: sidebarDropId.value ? props.sidebarDrop : null,
+        sidebarDrop: canDragFromSidebar.value ? props.sidebarDrop : null,
     })
 }
 
 // Pin the list after the long press (see utils/scrollLock.js): the browser may
 // still pan it under the finger. The drag scrolls it on purpose near its edges.
-// Restore its scrolling when the gesture ends or hands off to the chat.
+// Restore its scrolling when the gesture ends (a handoff to the chat keeps the
+// pin: the drag can reopen the drawer).
 let touchScroller = null
 let scrollPin = null
 
@@ -525,7 +532,7 @@ function beginTouchLinkDrag(touch) {
     touchOrigin = null
     cancelOwnedTouchDrag = startSessionLinkDrag(linkSessionSnapshot(), {
         pointerType: 'touch', touchId: touch.identifier, x: touch.clientX, y: touch.clientY,
-        sidebarDrop: sidebarDropId.value ? props.sidebarDrop : null,
+        sidebarDrop: canDragFromSidebar.value ? props.sidebarDrop : null,
         releaseScrollPin: pin ? () => unpinListScroll(pin) : undefined,
         scrollListBy: pin ? (element, dy) => pin.scrollBy(element, 0, dy) : undefined,
     })

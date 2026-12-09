@@ -178,9 +178,24 @@ test('a reused row shows drop feedback only for the current session ID', t => {
     assert.equal(f.row.sidebarDropActive.value, false)
     f.dragState.overSidebarSessionId = 'next'
     assert.equal(f.row.sidebarDropActive.value, true)
+    // A row that can never be a parent stays a target: a resting drag opens it.
+    // The drag gives it no grouping feedback (its eligibility is `invalid`).
     f.props.session = { ...f.props.session, parent_session_id: 'agent-parent' }
-    assert.equal(f.row.sidebarDropId.value, null)
-    assert.equal(f.row.sidebarDropActive.value, false)
+    assert.equal(f.row.sidebarDropId.value, 'next')
+})
+
+test('outside the tree, a link-less row cannot drag; a linkable one drags to open rows and reach a chat', t => {
+    const sidebarDrop = { root: {}, grouping: false }
+    const f = fixture(t, { target: null, props: { sidebarDrop, session: { id: 'draft', project_id: 'p', draft: true } } })
+    f.row.handlePointerDown(pointer('pointerdown', 10, 10, 'mouse'))
+    f.win.dispatchEvent(pointer('pointermove', 10, 30, 'mouse'))
+    assert.equal(f.drags.length, 0)
+    assert.equal(f.row.sidebarDropId.value, 'draft', 'a resting drag can still open it')
+    f.props.session = { id: 'first', project_id: 'p', title: 'First' }
+    f.row.handlePointerDown(pointer('pointerdown', 10, 10, 'mouse'))
+    f.win.dispatchEvent(pointer('pointermove', 10, 30, 'mouse'))
+    assert.equal(f.drags.length, 1)
+    assert.equal(f.drags[0].pointer.sidebarDrop, sidebarDrop)
 })
 
 test('placement menu offers manual removal and preserves explicit detach and reattach', t => {

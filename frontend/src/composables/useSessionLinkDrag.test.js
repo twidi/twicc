@@ -28,10 +28,21 @@ function runAnimationFrame() {
 
 let zoneAt = () => null
 globalThis.window = win
+// The spring-loaded hover ring (utils/dragHoverIndicator.js): the mounted rings.
+const rings = new Set()
 globalThis.document = {
     elementFromPoint: (x, y) => zoneAt(x, y),
-    body: { style: { userSelect: '' }, classList: { add() {}, remove() {} } },
+    body: {
+        style: { userSelect: '' }, classList: { add() {}, remove() {} },
+        appendChild: element => rings.add(element),
+    },
+    createElement: () => {
+        const ring = { style: { setProperty() {} }, remove: () => rings.delete(ring) }
+        return ring
+    },
 }
+globalThis.requestAnimationFrame = () => 0
+globalThis.cancelAnimationFrame = () => {}
 
 setActivePinia(createPinia())
 
@@ -67,6 +78,8 @@ function sidebarFixture({ eligibility = () => 'eligible', write = async () => tr
             return { closest: selector => selector === '[data-sidebar-session-drop]'
                 ? row : chatId ? chat(chatId).closest(selector) : null }
         },
+        // The rail or the floating button that reopens the narrow drawer.
+        reopenButton: { closest: selector => selector === '[data-session-drag-reopen]' ? {} : null },
         sidebarDrop: {
             root, eligibility,
             move: (source, target) => { moves.push([source, target]); return write() },
@@ -111,7 +124,7 @@ test('a release over another chat after 10 px of travel inserts the link', async
     win.dispatchEvent(touchEvent('touchend', [], [[6, 12]]))
     await flush()
     assert.deepEqual(inserted, [[session.markdown, { input: 'touch' }]])
-    assert.equal(starts[0].sidebarGrouping, false)
+    assert.equal(starts[0].keepsSidebar, false)
     assert.deepEqual(ends, [{ dragId: starts[0].dragId, inserted: true, grouped: false }])
     assert.equal(isSessionLinkDragActive(), false)
     assert.equal(sessionLinkDrag.session, null)
@@ -152,7 +165,7 @@ test('mouse and touch releases group a session without any composer', async t =>
     await flush()
     assert.deepEqual(moves, [['src', 'parent'], ['src', 'parent']])
     assert.equal(starts.length, 2)
-    assert.ok(starts.every(start => start.sidebarGrouping && typeof start.dragId === 'number'))
+    assert.ok(starts.every(start => start.keepsSidebar && typeof start.dragId === 'number'))
     assert.notEqual(starts[0].dragId, starts[1].dragId)
     assert.deepEqual(ends, starts.map(({ dragId }) => ({ dragId, inserted: false, grouped: true })))
     assert.equal(sessionLinkDrag.overSidebarSessionId, null)
@@ -173,7 +186,7 @@ test('a grouping drag can still insert a link into a chat', async t => {
     assert.deepEqual(ends, [{ dragId: starts[0].dragId, inserted: true, grouped: false }])
 })
 
-test('a sidebar handoff respects the travel threshold and releases the scroll pin once', async t => {
+test('a sidebar handoff respects the travel threshold and keeps the scroll pin until the end', async t => {
     const { sidebarDrop } = sidebarFixture()
     const { starts, ends, stop } = recordDragEvents()
     t.after(() => { stop(); cancelSessionLinkDrag() })
@@ -188,7 +201,7 @@ test('a sidebar handoff respects the travel threshold and releases the scroll pi
     assert.equal(pinsReleased, 0)
     win.dispatchEvent(touchEvent('touchmove', [[110, 30]]))
     assert.deepEqual(exits, [[starts[0].dragId, 110, 30]])
-    assert.equal(pinsReleased, 1)
+    assert.equal(pinsReleased, 0, 'the drag can still reopen the drawer')
     win.dispatchEvent(touchEvent('touchmove', [[125, 30]]))
     win.dispatchEvent(touchEvent('touchend', [], [[125, 30]]))
     await flush()
@@ -540,4 +553,116 @@ test('a touch grouping drag scrolls through the pin, and stops after a handoff t
     win.dispatchEvent(touchEvent('touchmove', [[150, 695]]))
     while (animationFrames.size) runAnimationFrame()
     assert.equal(scrolls.length, 1, 'once handed off to the chat, the list stays still')
+})
+
+// Spring-loaded hover: the native drag's delay (utils/dragHoverIndicator.js).
+const SPRING_DELAY = 1000
+
+test('a drag that rests on a row opens its session after the delay, with the ring', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const { row, sidebarDrop, moves } = sidebarFixture()
+    const opened = []
+    Object.assign(sidebarDrop, { canOpen: id => id !== 'current', open: id => opened.push(id) })
+    t.after(cancelSessionLinkDrag)
+    const rows = { 10: row('src'), 20: row('current'), 30: row('first'), 40: row('second') }
+    zoneAt = (x, y) => rows[y] ?? null
+    startSessionLinkDrag(session, { pointerId: 7, pointerType: 'mouse', x: 0, y: 10, sidebarDrop })
+
+    win.dispatchEvent(move('pointermove', 0, 30))
+    assert.equal(rings.size, 1)
+    t.mock.timers.tick(SPRING_DELAY - 1)
+    win.dispatchEvent(move('pointermove', 2, 30))
+    win.dispatchEvent(move('pointermove', 0, 40))
+    t.mock.timers.tick(SPRING_DELAY - 1)
+    assert.deepEqual(opened, [], 'a move within a row keeps its timer, a new row restarts it')
+    t.mock.timers.tick(1)
+    assert.deepEqual(opened, ['second'])
+    assert.equal(rings.size, 0)
+    t.mock.timers.tick(SPRING_DELAY * 2)
+    assert.deepEqual(opened, ['second'], 'resting on the opened row opens it once')
+
+    for (const y of [10, 20]) {
+        win.dispatchEvent(move('pointermove', 0, y))
+        t.mock.timers.tick(SPRING_DELAY)
+    }
+    assert.deepEqual(opened, ['second'], 'neither the dragged session nor the open one')
+    assert.equal(rings.size, 0)
+
+    win.dispatchEvent(move('pointermove', 0, 30))
+    win.dispatchEvent(move('pointerup', 0, 30))
+    t.mock.timers.tick(SPRING_DELAY)
+    await flush()
+    assert.deepEqual(opened, ['second'], 'a release before the delay groups instead')
+    assert.deepEqual(moves, [['src', 'first']])
+    assert.equal(rings.size, 0)
+})
+
+test('Escape and a release on the chat stop a pending opening', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const { row, sidebarDrop } = sidebarFixture()
+    const opened = []
+    sidebarDrop.open = id => opened.push(id)
+    t.after(cancelSessionLinkDrag)
+    zoneAt = () => row('first')
+    startSessionLinkDrag(session, { pointerId: 7, pointerType: 'mouse', x: 0, y: 0, sidebarDrop })
+    win.dispatchEvent(move('pointermove', 0, 20))
+    win.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }))
+    t.mock.timers.tick(SPRING_DELAY)
+    assert.deepEqual(opened, [])
+    assert.equal(rings.size, 0)
+})
+
+test('after the handoff to the chat, resting on the rail reopens the drawer, and the next exit closes it again', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const { row, sidebarDrop, reopenButton } = sidebarFixture()
+    const opened = []
+    const exits = []
+    const reopens = []
+    let drawerOpen = true
+    Object.assign(sidebarDrop, {
+        open: id => opened.push(id),
+        exitToChat: (dragId, x) => {
+            if (!drawerOpen || x < 300) return false
+            exits.push(dragId)
+            drawerOpen = false
+            return true
+        },
+        reopen: dragId => { reopens.push(dragId); drawerOpen = true; return true },
+    })
+    t.after(cancelSessionLinkDrag)
+    let releases = 0
+    zoneAt = x => (x < 50 ? (drawerOpen ? row('first') : reopenButton) : null)
+    startSessionLinkDrag(session, { pointerType: 'touch', touchId: 1, x: 100, y: 0, sidebarDrop,
+        releaseScrollPin: () => { releases++ } })
+
+    win.dispatchEvent(touchEvent('touchmove', [[320, 0]]))
+    assert.equal(exits.length, 1)
+    await flush()
+    win.dispatchEvent(touchEvent('touchmove', [[20, 0]]))
+    assert.equal(rings.size, 1, 'the floating button counts while the drawer is closed')
+    t.mock.timers.tick(SPRING_DELAY)
+    assert.equal(reopens.length, 1)
+    assert.deepEqual(opened, [], 'the reopen is not a row opening')
+    await flush()
+    assert.equal(rings.size, 1, 'the row now under the finger starts its own timer')
+    win.dispatchEvent(touchEvent('touchmove', [[320, 0]]))
+    assert.equal(exits.length, 2)
+    assert.equal(releases, 0)
+    win.dispatchEvent(touchEvent('touchend', [], [[320, 0]]))
+    await flush()
+    assert.equal(releases, 1)
+})
+
+test('with the drawer open, the rail never reopens anything', t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const { sidebarDrop, reopenButton } = sidebarFixture()
+    const reopens = []
+    sidebarDrop.reopen = () => { reopens.push(true); return true }
+    t.after(cancelSessionLinkDrag)
+    zoneAt = () => reopenButton
+    startSessionLinkDrag(session, { pointerId: 7, pointerType: 'mouse', x: 0, y: 0, sidebarDrop })
+    win.dispatchEvent(move('pointermove', 0, 20))
+    t.mock.timers.tick(SPRING_DELAY)
+    assert.deepEqual(reopens, [])
+    assert.equal(rings.size, 0)
 })

@@ -193,6 +193,7 @@ function sidebarHarness({ mobile, open, artifacts = false, bookmarkId, bookmarks
     const context = {
         computed, ref, watch, route, isArtifactsMode, store,
         router: { rootNavigation: false }, isRailScopeRootNavigation: () => context.router.rootNavigation,
+        sessionDragActive: false, isSessionLinkDragActive: () => context.sessionDragActive,
         sessionId: computed(() => route.params.sessionId),
         isNarrowViewport: narrow,
         sidebarState: { open, width: 320 },
@@ -225,6 +226,7 @@ ${entryWatcher}
     })
     return { ...result, route, isArtifactsMode, narrow, checkbox, saved,
         rootNavigation: value => { context.router.rootNavigation = value },
+        sessionDrag: value => { context.sessionDragActive = value },
         store, toggle: () => runInNewContext('handleSidebarToggle()', context),
         collapseByDrag: () => runInNewContext('const panel = { positionInPixels: 30 }; handleSplitReposition({ target: panel, currentTarget: panel })', context),
         stop: () => scope.stop() }
@@ -374,6 +376,22 @@ test('a rail scope navigation leaves the mobile drawer closed', async () => {
     assert.equal(h.sidebarOpen.value, false)
     h.rootNavigation(true)
     h.route.params.sessionId = undefined
+    await nextTick()
+    assert.equal(h.sidebarOpen.value, false)
+    h.stop()
+})
+
+test('a session drag that opens a row leaves the mobile drawer open', async () => {
+    const h = sidebarHarness({ mobile: true, open: true })
+    h.route.params.sessionId = undefined
+    await nextTick()
+    assert.equal(h.sidebarOpen.value, true)
+    h.sessionDrag(true)
+    h.route.params.sessionId = 'opened-by-drag'
+    await nextTick()
+    assert.equal(h.sidebarOpen.value, true)
+    h.sessionDrag(false)
+    h.route.params.sessionId = 'next-session'
     await nextTick()
     assert.equal(h.sidebarOpen.value, false)
     h.stop()

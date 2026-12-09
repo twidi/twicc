@@ -81,7 +81,14 @@ const props = defineProps({
         type: Boolean,
         default: false
     },
+    // Narrow layout: the drawer handoff of a session drag. `exitSidebarDragToChat`
+    // closes the drawer when the drag crosses its edge toward the chat;
+    // `reopenSidebarDrag` reopens it when the drag rests on the rail.
     exitSidebarDragToChat: {
+        type: Function,
+        default: null
+    },
+    reopenSidebarDrag: {
         type: Function,
         default: null
     },
@@ -450,12 +457,24 @@ function sidebarDropEligibilityAt(sourceId, targetId) {
     return sidebarDropEligibility(store.sessions[sourceId], store.sessions[targetId], id => store.sessions[id])
 }
 
-const sidebarDrop = computed(() => treeActive.value && scrollerEl.value ? {
+// A drag that rests on a row opens its session (not the open one, which it already shows).
+function openSessionFromDrag(sessionId) {
+    const session = store.sessions[sessionId]
+    if (session) emit('select', session)
+}
+
+// Every drag from this list gets it. Grouping applies to the tree only:
+// `sidebarDropEligibilityAt` answers `invalid` outside it.
+const sidebarDrop = computed(() => scrollerEl.value ? {
     root: scrollerEl.value,
+    grouping: treeActive.value,
     eligibility: sidebarDropEligibilityAt,
     move: commitSidebarDrop,
     rejectCycle: () => toast.error(localUiMessage('backend.sessions.sidebar_placement_cycle')),
+    canOpen: sessionId => sessionId !== props.sessionId && !!store.sessions[sessionId],
+    open: openSessionFromDrag,
     exitToChat: props.exitSidebarDragToChat,
+    reopen: props.reopenSidebarDrag,
 } : null)
 
 async function handleSidebarPlacementAction(sourceId, action) {

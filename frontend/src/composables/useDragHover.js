@@ -1,5 +1,7 @@
-import { i18n } from '../i18n/index.js'
 import { ref } from 'vue'
+import {
+    DRAG_HOVER_DELAY, hideDragHoverIndicator, moveDragHoverIndicator, showDragHoverIndicator,
+} from '../utils/dragHoverIndicator.js'
 
 /**
  * Check if a drag event carries files or text content.
@@ -12,65 +14,12 @@ function isDragEligible(event) {
     return types.includes('Files') || types.includes('text/plain')
 }
 
-// ─── Floating cursor indicator ───────────────────────────────────────────────
-// A wa-progress-ring element that follows the cursor during drag-hover,
-// filling from 0 to 100% over the delay. Only one can be active at a time.
-
-let indicatorEl = null
-let animationFrame = null
-let animationStart = null
-let animationDelay = 0
-
-function createIndicator(x, y, delay) {
-    removeIndicator()
-    const el = document.createElement('wa-progress-ring')
-    el.value = 0
-    el.label = i18n.global.t('navigation.dragHover.switching')
-    el.className = 'drag-hover-indicator'
-    el.style.setProperty('--x', x)
-    el.style.setProperty('--y', y)
-    document.body.appendChild(el)
-    indicatorEl = el
-
-    // Animate value from 0 to 100 over the delay using requestAnimationFrame
-    animationStart = performance.now()
-    animationDelay = delay
-    function tick(now) {
-        if (!indicatorEl) return
-        const elapsed = now - animationStart
-        const progress = Math.min(100, (elapsed / animationDelay) * 100)
-        indicatorEl.value = progress
-        if (progress < 100) {
-            animationFrame = requestAnimationFrame(tick)
-        }
-    }
-    animationFrame = requestAnimationFrame(tick)
-}
-
-function updateIndicatorPosition(x, y) {
-    if (!indicatorEl) return
-    indicatorEl.style.setProperty('--x', x)
-    indicatorEl.style.setProperty('--y', y)
-}
-
-function removeIndicator() {
-    if (animationFrame) {
-        cancelAnimationFrame(animationFrame)
-        animationFrame = null
-    }
-    animationStart = null
-    if (indicatorEl) {
-        indicatorEl.remove()
-        indicatorEl = null
-    }
-}
-
 // ─── Composable ──────────────────────────────────────────────────────────────
 
 /**
  * Spring-loaded folder composable: after hovering with a drag for `delay` ms,
- * calls `onActivate`. Shows a floating wa-progress-ring near the cursor
- * that fills up during the delay.
+ * calls `onActivate`. Shows the shared progress ring near the cursor
+ * (utils/dragHoverIndicator.js) that fills up during the delay.
  *
  * No nested-element counter here (unlike SessionItemsList's drop overlay):
  * each useDragHover instance tracks a single element. dragenter starts the
@@ -78,12 +27,12 @@ function removeIndicator() {
  *
  * @param {Object} options
  * @param {Function} options.onActivate - Callback fired when the hover delay expires
- * @param {number} [options.delay=1000] - Hover duration in ms before activation
+ * @param {number} [options.delay=DRAG_HOVER_DELAY] - Hover duration in ms before activation
  * @param {Function} [options.shouldActivate] - Guard: return false to skip (e.g. already on this tab)
  * @param {Function} [options.onDropData] - Callback receiving { files: File[], text: string|null } when a drop occurs on this element. Called after extracting data from the native event (dataTransfer is only available synchronously).
  * @returns {{ onDragenter: Function, onDragleave: Function, onDragover: Function, onDrop: Function, isPending: import('vue').Ref<boolean>, cancel: Function }}
  */
-export function useDragHover({ onActivate, delay = 1000, shouldActivate = null, onDropData = null }) {
+export function useDragHover({ onActivate, delay = DRAG_HOVER_DELAY, shouldActivate = null, onDropData = null }) {
     const isPending = ref(false)
     let timer = null
     let activated = false  // true after the timer completed and onActivate was called
@@ -91,12 +40,12 @@ export function useDragHover({ onActivate, delay = 1000, shouldActivate = null, 
     function startTimer(x, y) {
         cancelTimer()
         isPending.value = true
-        createIndicator(x, y, delay)
+        showDragHoverIndicator(x, y, delay)
         timer = setTimeout(() => {
             isPending.value = false
             timer = null
             activated = true
-            removeIndicator()
+            hideDragHoverIndicator()
             document.removeEventListener('dragend', cancel, true)
             onActivate()
         }, delay)
@@ -111,7 +60,7 @@ export function useDragHover({ onActivate, delay = 1000, shouldActivate = null, 
         }
         isPending.value = false
         activated = false
-        removeIndicator()
+        hideDragHoverIndicator()
         document.removeEventListener('dragend', cancel, true)
     }
 
@@ -136,7 +85,7 @@ export function useDragHover({ onActivate, delay = 1000, shouldActivate = null, 
         event.preventDefault()
         // Update floating indicator position to follow the cursor
         if (isPending.value) {
-            updateIndicatorPosition(event.clientX, event.clientY)
+            moveDragHoverIndicator(event.clientX, event.clientY)
         }
     }
 

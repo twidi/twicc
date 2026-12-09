@@ -27,7 +27,9 @@ import { getRegisteredProviders, getProviderHelpers, getProviderStore, getProvid
 import { toWorkspaceProjectId } from '../utils/workspaceIds'
 import SessionList from '../components/session/list/SessionList.vue'
 import SessionLinkDragGhost from '../components/session/list/SessionLinkDragGhost.vue'
-import { sessionLinkDrag, useSessionLinkTarget } from '../composables/useSessionLinkDrag.js'
+import {
+    SESSION_DRAG_REOPEN_ATTR, isSessionLinkDragActive, sessionLinkDrag, useSessionLinkTarget,
+} from '../composables/useSessionLinkDrag.js'
 import { buildSessionLinkMarkdown } from '../utils/sessionLink.js'
 import SessionsSidebarControls from '../components/session/SessionsSidebarControls.vue'
 import ArtifactBookmarksSidebarControls from '../components/artifacts/ArtifactBookmarksSidebarControls.vue'
@@ -1120,9 +1122,10 @@ watch(
 )
 
 // On mobile, session selection closes the drawer; the Sessions root opens it.
-// A rail scope navigation (Timeline button) leaves the drawer as it is.
+// A rail scope navigation (Timeline button) leaves the drawer as it is, and so
+// does a session drag that opens a row on its way (it hands off to the chat itself).
 watch([sessionId, isArtifactsMode], ([newSessionId]) => {
-    if (!isMobile() || isArtifactsMode.value || isRailScopeRootNavigation(router, route)) return
+    if (!isMobile() || isArtifactsMode.value || isRailScopeRootNavigation(router, route) || isSessionLinkDragActive()) return
     const checkbox = document.getElementById('sidebar-toggle-state')
     if (checkbox) checkbox.checked = !newSessionId
     syncSidebarState()
@@ -1362,8 +1365,10 @@ function syncSidebarState() {
     if (checkbox) checked.value = checkbox.checked
 }
 
-// A chat-only drag closes the narrow drawer at the start. A grouping drag
-// keeps it open until the pointer crosses the edge toward an eligible chat.
+// A drag from the sidebar list keeps the narrow drawer open (its rows can be
+// opened or grouped) until the pointer crosses the edge toward an eligible chat.
+// A drag that then rests on the rail or the floating button reopens it. Any
+// other drag closes it at the start.
 const sidebarDrawerRef = ref(null)
 const drawerClosedBySessionLinkDrag = ref(null)
 let currentSessionLinkDragId = null
@@ -1396,11 +1401,20 @@ function exitSidebarDragToChat(dragId, x, y) {
     return closeDrawerForSessionLinkDrag(dragId)
 }
 
+function reopenSidebarDrag(dragId) {
+    if (dragId !== currentSessionLinkDragId || drawerClosedBySessionLinkDrag.value !== dragId) return false
+    const checkbox = document.getElementById('sidebar-toggle-state')
+    if (!isMobile() || !checkbox || checkbox.checked) return false
+    checkbox.checked = true
+    syncSidebarState()
+    return true
+}
+
 function onSessionLinkDragStart(event) {
-    const { dragId, sidebarGrouping } = event.detail
+    const { dragId, keepsSidebar } = event.detail
     currentSessionLinkDragId = dragId
     drawerClosedBySessionLinkDrag.value = null
-    if (!sidebarGrouping) closeDrawerForSessionLinkDrag(dragId)
+    if (!keepsSidebar) closeDrawerForSessionLinkDrag(dragId)
 }
 
 function onSessionLinkDragEnd(event) {
@@ -1472,6 +1486,7 @@ function openPeerInbox() {
         <SessionLinkDragGhost />
 
         <SidebarRail
+            :[SESSION_DRAG_REOPEN_ATTR]="''"
             :mode="isArtifactsMode ? 'artifacts' : 'sessions'"
             :sidebar-open="sidebarOpen"
             :peer-configured="peerSystemConfigured"
@@ -1485,7 +1500,7 @@ function openPeerInbox() {
             @inbox="openPeerInbox"
             @toggle-sidebar="handleRailToggle"
         />
-        <button id="sidebar-toggle-button" ref="floatingToggleEl" type="button"
+        <button id="sidebar-toggle-button" ref="floatingToggleEl" type="button" :[SESSION_DRAG_REOPEN_ATTR]="''"
                 class="sidebar-toggle rail-button" :aria-label="$t(OPEN_SIDEBAR_LABEL_KEY)" @click="handleFloatingToggle">
             <wa-icon name="angles-right"></wa-icon>
             <PeerInboxBadge v-if="peersStore.inboxCount > 0" :count="peersStore.inboxCount" />
@@ -1838,6 +1853,7 @@ function openPeerInbox() {
                         :show-provider-icons="showProviderIcons"
                         :show-active-across-filters="showActiveAcrossFilters"
                         :exit-sidebar-drag-to-chat="isNarrowViewport ? exitSidebarDragToChat : null"
+                        :reopen-sidebar-drag="isNarrowViewport ? reopenSidebarDrag : null"
                         @select="handleSessionSelect"
                         @drop-data="handleDropOnSession"
                         @insert-link="handleInsertSessionLink"
