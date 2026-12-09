@@ -118,6 +118,8 @@ const props = defineProps({
      * When true, a change of the items' key order while the list is scrolled keeps the
      * first visible row (or the nearest earlier surviving one) at its place on screen.
      * At the top, the list stays at its top. See useVirtualScroll.
+     * For top-anchored lists only: set `followBottom: false` (with it on, native bottom
+     * anchoring and this correction would both act on the same change).
      *
      * NOTE: Captured at mount time. Changes after mount are not observed.
      */

@@ -207,3 +207,64 @@ test('without scrollBy, the correction writes the position', async () => {
     await nextTick()
     assert.deepEqual(container.writes, [360 + 72])
 })
+
+test('a suspension before the flush drops the pending correction: the resume restore owns the position', async () => {
+    const { vs, container, items } = setup({ keepAnchorOnItemsChange: true })
+    placeAt(vs, container, 360)
+    const corrections = vs.anchorCorrectionSeq.value
+    items.value = [{ id: 'n0' }, { id: 'n1' }, ...items.value]
+    // Suspended and resumed before the post flush: only the restore writes.
+    vs.suspend()
+    vs.resume()
+    await nextTick()
+    assert.equal(container.scrollTop, 360)
+    assert.equal(vs.anchorCorrectionSeq.value, corrections)
+})
+
+test('while a resume restore still retries, a key change records nothing', async () => {
+    const { vs, container, items } = setup({ keepAnchorOnItemsChange: true })
+    placeAt(vs, container, 360)
+    vs.suspend()
+    // The reattached DOM is still short: the restore write is clamped to 200 and retries.
+    container.contentHeight = () => 200 + CLIENT_HEIGHT - 2 * PADDING
+    vs.resume()
+    assert.deepEqual(container.writes, [200])
+    const corrections = vs.anchorCorrectionSeq.value
+    items.value = [{ id: 'n0' }, { id: 'n1' }, ...items.value]
+    await nextTick()
+    assert.deepEqual(container.writes, [200])
+    assert.equal(vs.anchorCorrectionSeq.value, corrections)
+    // The DOM grows back: the next retry restores row s10, now 2 rows lower.
+    container.contentHeight = () => vs.totalHeight.value
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(container.scrollTop, 360 + 72)
+    assert.equal(vs.anchorCorrectionSeq.value, corrections)
+})
+
+test('a programmatic smooth scroll in flight drops the pending correction without writing', async () => {
+    const { vs, container, items } = setup({ keepAnchorOnItemsChange: true })
+    container.scrollTo = () => {} // the animation has not moved yet
+    placeAt(vs, container, 360)
+    vs.scrollToTop({ behavior: 'smooth' })
+    const corrections = vs.anchorCorrectionSeq.value
+    items.value = [{ id: 'n0' }, { id: 'n1' }, ...items.value]
+    await nextTick()
+    assert.deepEqual(container.writes, [])
+    assert.equal(vs.anchorCorrectionSeq.value, corrections)
+    // An instant scroll ends the smooth one; no stale correction waits for a later flush.
+    vs.scrollToTop()
+    placeAt(vs, container, 400)
+    grow(vs, 0, 0, 46) // only the height compensation applies
+    await nextTick()
+    assert.equal(container.scrollTop, 410)
+})
+
+test('no surviving row at or before the anchor: nothing is written', async () => {
+    const { vs, container, items } = setup({ keepAnchorOnItemsChange: true })
+    placeAt(vs, container, 370) // row s10 at the top
+    const corrections = vs.anchorCorrectionSeq.value
+    items.value = items.value.slice(11)
+    await nextTick()
+    assert.deepEqual(container.writes, [])
+    assert.equal(vs.anchorCorrectionSeq.value, corrections)
+})
