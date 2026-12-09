@@ -8,6 +8,7 @@ export const SUPPORTED_LOCALES = Object.freeze([
     { value: 'es', label: 'Español' },
     { value: 'fr', label: 'Français' },
     { value: 'pt-BR', label: 'Português (Brasil)' },
+    { value: 'ko', label: '한국어' },
 ])
 
 export function isSupportedLocale(value) {
@@ -58,6 +59,14 @@ const localeLoaders = {
             import('./locales/pt-BR.js'),
             import('dayjs/locale/pt-br.js'),
             typeof window === 'undefined' ? null : import('@awesome.me/webawesome/dist/translations/pt.js'),
+        ])
+        return messages.default
+    },
+    // Web Awesome ships no Korean translation, so only the catalog and the Day.js locale load here.
+    ko: async () => {
+        const [messages] = await Promise.all([
+            import('./locales/ko.js'),
+            import('dayjs/locale/ko.js'),
         ])
         return messages.default
     },
