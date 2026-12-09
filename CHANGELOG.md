@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Configurable home page** — In edit mode, choose how tall each module can grow, from compact to extra large. Past that height, the module scrolls.
+
 ### Fixed
 
 - **Orchestration tab** — Opens and scrolls much faster when there are many sessions or subagents.
