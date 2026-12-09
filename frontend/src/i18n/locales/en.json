@@ -238,6 +238,7 @@
     "artifacts.broker.warning.lan.domain": "{hostname} resolves to an address on the local network of the machine TwiCC runs on — TwiCC's server makes the request from there, not your browser.",
     "artifacts.broker.warning.loopback.address": "This is the machine TwiCC runs on (localhost) — TwiCC's server makes the request from there, not your browser.",
     "artifacts.broker.warning.loopback.domain": "{hostname} resolves to the machine TwiCC runs on (localhost) — TwiCC's server makes the request from there, not your browser.",
+    "artifacts.broker.widgetSource": "Widget “{widget}” of “{bookmark}” asks:",
     "artifacts.browser.backToBookmarks": "Back to bookmarks",
     "artifacts.browser.bookmarkMissing": "This bookmark no longer exists.",
     "artifacts.browser.editBookmark": "Edit artifact bookmark",

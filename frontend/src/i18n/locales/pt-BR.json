@@ -238,6 +238,7 @@
     "artifacts.broker.warning.lan.domain": "{hostname} aponta para um endereço na rede local da máquina onde o TwiCC está em execução — o servidor do TwiCC faz a solicitação a partir dela, não do seu navegador.",
     "artifacts.broker.warning.loopback.address": "Esta é a máquina onde o TwiCC está em execução (localhost) — o servidor do TwiCC faz a solicitação a partir dela, não do seu navegador.",
     "artifacts.broker.warning.loopback.domain": "{hostname} aponta para a máquina onde o TwiCC está em execução (localhost) — o servidor do TwiCC faz a solicitação a partir dela, não do seu navegador.",
+    "artifacts.broker.widgetSource": "O widget “{widget}” de “{bookmark}” pergunta:",
     "artifacts.browser.backToBookmarks": "Voltar para os favoritos",
     "artifacts.browser.bookmarkMissing": "Este favorito não existe mais.",
     "artifacts.browser.editBookmark": "Editar favorito do artefato",

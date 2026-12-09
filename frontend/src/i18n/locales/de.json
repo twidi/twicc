@@ -238,6 +238,7 @@
     "artifacts.broker.warning.lan.domain": "{hostname} wird zu einer Adresse im lokalen Netzwerk des Rechners aufgelöst, auf dem TwiCC läuft – der Server von TwiCC sendet die Anfrage von dort, nicht dein Browser.",
     "artifacts.broker.warning.loopback.address": "Das ist der Rechner, auf dem TwiCC läuft (localhost) – der Server von TwiCC sendet die Anfrage von dort, nicht dein Browser.",
     "artifacts.broker.warning.loopback.domain": "{hostname} wird zum Rechner aufgelöst, auf dem TwiCC läuft (localhost) – der Server von TwiCC sendet die Anfrage von dort, nicht dein Browser.",
+    "artifacts.broker.widgetSource": "Das Widget „{widget}“ von „{bookmark}“ fragt:",
     "artifacts.browser.backToBookmarks": "Zurück zu den Lesezeichen",
     "artifacts.browser.bookmarkMissing": "Dieses Lesezeichen existiert nicht mehr.",
     "artifacts.browser.editBookmark": "Artefakt-Lesezeichen bearbeiten",

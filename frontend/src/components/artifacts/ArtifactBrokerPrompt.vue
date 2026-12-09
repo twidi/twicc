@@ -15,6 +15,9 @@ const props = defineProps({
     // | { type: 'data-write', path }
     // | null
     prompt: { type: Object, default: null },
+    // { bookmarkName, widgetName } when a widget asks, else null: "Forever"
+    // persists on that bookmark, so the dialog names who is asking.
+    source: { type: Object, default: null },
     // Passive owner hiding preserves the pending broker decision.
     visible: { type: Boolean, default: true },
 })
@@ -117,6 +120,9 @@ const calloutText = computed(() => {
         @wa-hide.self="onDialogHide"
         @wa-after-hide.self="onDialogAfterHide"
     >
+        <p v-if="prompt && source" class="broker-prompt-source">
+            {{ $t('artifacts.broker.widgetSource', { widget: source.widgetName, bookmark: source.bookmarkName }) }}
+        </p>
         <div v-if="prompt && isDataWrite" class="broker-prompt">
             <p>{{ $t('artifacts.broker.storeLocation') }}</p>
             <p class="broker-prompt-host"><strong>{{ prompt.path }}</strong></p>
@@ -174,6 +180,11 @@ const calloutText = computed(() => {
    nothing clickable at all. Opt back in explicitly — a no-op everywhere else. */
 wa-dialog {
     pointer-events: auto;
+}
+.broker-prompt-source {
+    margin-top: 0;
+    font-weight: 600;
+    word-break: break-word;
 }
 .broker-prompt-host {
     word-break: break-all;
