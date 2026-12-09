@@ -18,7 +18,7 @@
 **[Artificial Analysis](https://artificialanalysis.ai/)**가 공개한 평가를 바탕으로 만듭니다. 이 사이트는
 각 모델을 추론 강도별로 여러 평가에서 측정하며, 작업마다 **비용**과 **시간**도 함께 봅니다.
 
-TwiCC는 **2026-11-18**에 Intelligence Index 버전 5.0.1 기준으로 수집한
+TwiCC는 **2026-12-12**에 Intelligence Index 버전 5.0.2 기준으로 수집한
 결과 스냅샷을 함께 제공합니다. 자동으로 갱신되지는 않습니다.
 
 ## 조절 항목
@@ -55,15 +55,15 @@ TwiCC는 **2026-11-18**에 Intelligence Index 버전 5.0.1 기준으로 수집�
   점수는 최신 모델을 비교하므로 100은 항상 보이는 셀에 있습니다.
   이미 선택한 이전 모델은 계속 보이고 최신 모델과 비교해 점수가 매겨지지만(최대 100),
   **링**이나 **최적 자동 선택**의 대상이 되지는 않습니다.
-- Intelligence Index 버전 5.0.1은 일부 이전 모델만, 그것도 대개 최고 추론 강도에서만
+- Intelligence Index 버전 5.0.2은 일부 이전 모델만, 그것도 대개 최고 추론 강도에서만
   측정합니다. 그 밖의 셀에는 **?**가 표시됩니다.
 
 ## 작업 유형
 
 | 작업 유형 | 기반 |
 |---|---|
-| 일반 | Intelligence Index(Artificial Analysis의 전체 점수), Terminal-Bench 4.0의 비용과 시간 |
-| 코딩 및 터미널 | Terminal-Bench 4.0(터미널에서의 에이전트 코딩), FrontierCode 2.0(코딩) |
+| 일반 | Intelligence Index(Artificial Analysis의 전체 점수), Terminal-Bench 4.1의 비용과 시간 |
+| 코딩 및 터미널 | Terminal-Bench 4.1(터미널에서의 에이전트 코딩), FrontierCode 2.0(코딩) |
 | 오피스 및 지식 작업 | AA-Briefcase(지식 작업 산출물), GDP.pdf(문서 추론) |
 | 자동화 및 도구 | AutomationBench-AA(도구를 쓰는 SaaS 워크플로) |
 | 과학 및 추론 | HLE Diamond(어려운 추론), CritPt v2 Hard(물리), Terminal-Bench-Science(터미널에서의 과학 작업) |
