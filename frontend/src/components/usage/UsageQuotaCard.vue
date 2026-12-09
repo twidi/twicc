@@ -151,7 +151,7 @@ function timeLaneWidth(period) {
                 </span>
             </div>
         </div>
-        <AppTooltip v-if="fiveHour" :for="ids.fiveHour" hoist force interactive class="quota-tooltip-wide" :placement="tooltipPlacement" :trigger="tooltipTrigger" @wa-show="resetTooltipPeriod($event, 'five-hour')">
+        <AppTooltip v-if="fiveHour" :for="ids.fiveHour" hoist force interactive :keep-open-on="ids.provider" class="quota-tooltip-wide" :placement="tooltipPlacement" :trigger="tooltipTrigger" @wa-show="resetTooltipPeriod($event, 'five-hour')">
             <QuotaTooltipContent
                 v-bind="fiveHourTooltipData"
                 :provider="provider"
@@ -187,7 +187,7 @@ function timeLaneWidth(period) {
                 </span>
             </div>
         </div>
-        <AppTooltip v-if="sevenDay" :for="ids.sevenDay" hoist force interactive class="quota-tooltip-wide" :placement="tooltipPlacement" :trigger="tooltipTrigger" @wa-show="resetTooltipPeriod($event, 'seven-day')">
+        <AppTooltip v-if="sevenDay" :for="ids.sevenDay" hoist force interactive :keep-open-on="ids.provider" class="quota-tooltip-wide" :placement="tooltipPlacement" :trigger="tooltipTrigger" @wa-show="resetTooltipPeriod($event, 'seven-day')">
             <QuotaTooltipContent
                 v-bind="sevenDayTooltipData"
                 :provider="provider"

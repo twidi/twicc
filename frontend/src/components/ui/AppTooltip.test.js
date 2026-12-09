@@ -6,7 +6,7 @@ import { parse, compileScript, compileTemplate } from '@vue/compiler-sfc'
 
 const source = readFileSync(new URL('./AppTooltip.vue', import.meta.url), 'utf8')
 
-function fixture(trigger = 'manual', runtime = null) {
+function fixture(trigger = 'manual', runtime = null, keepOpenOn = null) {
     const document = new EventTarget()
     const element = new EventTarget()
     element.trigger = trigger
@@ -26,7 +26,7 @@ function fixture(trigger = 'manual', runtime = null) {
     const createApi = runtime?.createApi || runInNewContext(`${script}\n(function() { ${setup}\n;return {tooltipEl, hideAllTooltips, onTooltipDismissal, show, hide, setTrigger, isOpen: typeof isOpen === 'function' ? isOpen : undefined} })`, {
         // Native lifecycle serialization has its own integration tests.
         document, clearTimeout, Set, serializeTooltipTransitions: () => {},
-        defineProps: () => ({ force: true, interactive: true }), defineExpose: () => {},
+        defineProps: () => ({ force: true, interactive: true, keepOpenOn }), defineExpose: () => {},
         useSettingsStore: () => ({ isTouchDevice: true }), computed: fn => ({ get value() { return fn() } }),
         ref: () => ({ value: null }), watch: (_, callback) => { watcher = callback },
         onBeforeUnmount: callback => { cleanup = callback },
@@ -58,6 +58,14 @@ test('manual and click tooltips dismiss outside while their anchor and content s
     }
     const f = fixture('hover focus')
     f.api.show(); f.press([{}]); assert.equal(f.element.hiddenCount, 0)
+    f.cleanup()
+})
+
+test('a press on the keepOpenOn element does not dismiss a click tooltip', () => {
+    const f = fixture('click', null, 'switch')
+    f.api.show()
+    f.press([{ id: 'switch' }, {}]); assert.equal(f.element.hiddenCount, 0)
+    f.press([{ id: 'other' }]); assert.equal(f.element.hiddenCount, 1)
     f.cleanup()
 })
 

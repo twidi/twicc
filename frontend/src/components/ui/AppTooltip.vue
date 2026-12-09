@@ -76,6 +76,9 @@ function unregisterDeferredAnchor(id, mount) {
  *   - interactive: When true, the tooltip holds controls the pointer must be
  *     able to reach (buttons, links). Adds a grace period before it closes,
  *     cancelled as soon as the pointer lands on it. See cancelPendingHide.
+ *   - keepOpenOn: Id of an element whose pointer press does not dismiss a
+ *     click-triggered tooltip (see handleOutsidePointerDown). For a control
+ *     that changes what the tooltip shows, like the quota provider switch.
  *   - lazy: Mount the slot on show and remove it after the hide animation.
  *   - deferred: Mount the wa-tooltip itself on the first hover or focus of its
  *     anchor, then keep it. For rows a list mounts by the dozen. Supports the
@@ -130,6 +133,10 @@ const props = defineProps({
     interactive: {
         type: Boolean,
         default: false,
+    },
+    keepOpenOn: {
+        type: String,
+        default: null,
     },
     lazy: {
         type: Boolean,
@@ -254,6 +261,7 @@ function cancelPendingHide() {
  *   - the anchor, because its pointerdown precedes the click that toggles the
  *     tooltip: closing here would let that click re-open it, so the second tap
  *     would never close anything;
+ *   - the `keepOpenOn` element, which changes what the tooltip shows;
  *   - the tooltip itself, because it can hold controls the user must reach
  *     (buttons, links) — see the `interactive` prop.
  *
@@ -267,6 +275,9 @@ function handleOutsidePointerDown(event) {
     }
     const path = event.composedPath()
     if (path.includes(el) || (el.anchor && path.includes(el.anchor))) {
+        return
+    }
+    if (props.keepOpenOn && path.some(node => node.id === props.keepOpenOn)) {
         return
     }
     clearPendingTimer(el)
