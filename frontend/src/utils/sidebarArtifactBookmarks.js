@@ -5,6 +5,7 @@
 import { ALL_PROJECTS_ID } from '../stores/data'
 import { isWorkspaceProjectId } from './workspaceIds'
 import { getArtifactBookmarkVisibilitySource } from './sessionArtifactBookmarks'
+import { sharedComputed } from './sharedComputed.js'
 
 /**
  * Filter + sort the bookmarks visible in the current sidebar scope.
@@ -53,4 +54,32 @@ export function computeArtifactBookmarkList({
     })
     return list.sort((a, b) =>
         a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0) // recency desc
+}
+
+// One computation per scope (project, workspace, "Show all") for every consumer:
+// the sidebar list and the widget board are mounted together in the Artifacts mode.
+const useSharedArtifactBookmarkList = sharedComputed(
+    ({ effectiveProjectId, activeWorkspaceId, showAll }) =>
+        JSON.stringify([effectiveProjectId ?? null, activeWorkspaceId ?? null, !!showAll]),
+    ({ dataStore, workspacesStore, effectiveProjectId, activeWorkspaceId, showAll }) => computeArtifactBookmarkList({
+        bookmarks: dataStore.artifactBookmarks,
+        workspaces: workspacesStore,
+        effectiveProjectId,
+        activeWorkspaceId,
+        mainProjectId: dataStore.getMainRepoProjectId(effectiveProjectId),
+        showAll: !!showAll,
+    }),
+)
+
+/**
+ * The bookmarks of a sidebar scope (`computeArtifactBookmarkList`), as a computed
+ * shared by every consumer with the same scope (see `sharedComputed`). Call it in a
+ * component's setup. The list is shared: never mutate it.
+ *
+ * @param {() => {dataStore: Object, workspacesStore: Object, effectiveProjectId: string, activeWorkspaceId: ?string, showAll: boolean}} getInputs
+ *   Reactive. The stores are the app's singletons: they are not part of the scope's identity.
+ * @returns {import('vue').ComputedRef<Array>}
+ */
+export function useScopedArtifactBookmarks(getInputs) {
+    return useSharedArtifactBookmarkList(getInputs)
 }

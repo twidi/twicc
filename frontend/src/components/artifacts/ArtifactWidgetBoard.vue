@@ -21,7 +21,7 @@ import { useFramePoolStore } from '../../stores/framePool'
 import { useArtifactWidgetsStore } from '../../stores/artifactWidgets'
 import { provideWidgetPromptQueue } from '../../composables/useWidgetPromptQueue'
 import { useHomeWidgetPage } from '../../composables/useHomeWidgetPage'
-import { computeArtifactBookmarkList } from '../../utils/sidebarArtifactBookmarks'
+import { useScopedArtifactBookmarks } from '../../utils/sidebarArtifactBookmarks'
 import { ARTIFACT_ICON } from '../../utils/artifactBookmark'
 import { cleanMaxColumns, MAX_MODULES_PER_HOME, widgetIdentity } from '../../homes/homeConfig.js'
 import { ARTIFACTS_BOARD_HOME_ID } from '../../homes/officialHomes.js'
@@ -47,13 +47,13 @@ const homesStore = useHomesStore()
 const framePool = useFramePoolStore()
 
 // --- Board filter ---------------------------------------------------------------
-// The sidebar list's inputs (ArtifactBookmarkList), without its search text.
-const filteredBookmarks = computed(() => computeArtifactBookmarkList({
-    bookmarks: dataStore.artifactBookmarks,
-    workspaces: workspacesStore,
+// The sidebar list's inputs (ArtifactBookmarkList), without its search text: the
+// same shared computation as the sidebar list.
+const filteredBookmarks = useScopedArtifactBookmarks(() => ({
+    dataStore,
+    workspacesStore,
     effectiveProjectId: props.effectiveProjectId,
     activeWorkspaceId: props.activeWorkspaceId,
-    mainProjectId: dataStore.getMainRepoProjectId(props.effectiveProjectId),
     showAll: settingsStore.isShowAllArtifacts,
 }))
 const filteredIds = computed(() => boardBookmarkIds(filteredBookmarks.value))

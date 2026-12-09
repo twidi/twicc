@@ -3,7 +3,8 @@
 // artifacts-mode counterpart of SessionList: a flat, recency-sorted list of
 // bookmarked artifacts visible in the current sidebar scope (project /
 // workspace / all), resolved by computeArtifactBookmarkList (worktree-aware,
-// mirroring session pins) and
+// mirroring session pins; one computation per scope for every consumer, see
+// useScopedArtifactBookmarks) and
 // filtered by the shared matchQuery util on name + relative_path.
 //
 // Embedded (`embedded`, the home's "Bookmarked artifacts" module): the list
@@ -31,7 +32,7 @@ import { useListExit } from '../../composables/useListExit'
 import { useGlideInk } from '../../composables/useGlideInk'
 import { useSidebarScrollbar } from '../../composables/useSidebarScrollbar'
 import { visibleIndexRange } from '../../utils/listCascade'
-import { computeArtifactBookmarkList } from '../../utils/sidebarArtifactBookmarks'
+import { useScopedArtifactBookmarks } from '../../utils/sidebarArtifactBookmarks'
 import { matchQuery } from '../../utils/textFilter'
 import { artifactBookmarkRouteLocation, artifactTypeIcon } from '../../utils/artifactBookmark'
 import { activeRowBase, entranceOffset, entryReveal, revealBands } from '../../utils/sidebarRows'
@@ -79,12 +80,12 @@ const route = useRoute()
 const router = useRouter()
 
 // The bookmarks of the sidebar scope (every bookmark with `bookmarkGroups`)...
-const inScope = computed(() => computeArtifactBookmarkList({
-    bookmarks: dataStore.artifactBookmarks,
-    workspaces: workspacesStore,
+// Shared with the widget board (same scope, one computation).
+const inScope = useScopedArtifactBookmarks(() => ({
+    dataStore,
+    workspacesStore,
     effectiveProjectId: props.effectiveProjectId,
     activeWorkspaceId: props.activeWorkspaceId,
-    mainProjectId: dataStore.getMainRepoProjectId(props.effectiveProjectId),
     showAll: props.showAllArtifacts || !!props.bookmarkGroups,
 }))
 

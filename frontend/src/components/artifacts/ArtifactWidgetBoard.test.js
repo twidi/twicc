@@ -44,10 +44,11 @@ function setup({ bookmarks = {}, modules = null, showAll = false, inScope = () =
         useFramePoolStore: () => framePool,
         useArtifactWidgetsStore: () => ({ request(...args) { widgetRequests.push(args); return Promise.reject(new Error('offline')) } }),
         provideWidgetPromptQueue: () => ({ current: ref(null), register() {} }),
-        computeArtifactBookmarkList: (args) => {
+        useScopedArtifactBookmarks: getInputs => computed(() => {
+            const args = getInputs()
             listCalls.push(args)
-            return Object.values(args.bookmarks).filter(inScope)
-        },
+            return Object.values(args.dataStore.artifactBookmarks).filter(inScope)
+        }),
         cleanMaxColumns, MAX_MODULES_PER_HOME, widgetIdentity, ARTIFACTS_BOARD_HOME_ID, HOME_FRAME_CLIP,
         boardBookmarkIds, isShownBoardModule, useHomeWidgetPage,
     })
@@ -58,14 +59,14 @@ function setup({ bookmarks = {}, modules = null, showAll = false, inScope = () =
 }
 
 test('the board filters with the sidebar inputs, without search text', () => {
-    const { state, listCalls, settings } = setup({ bookmarks: { 1: { id: 1 } }, showAll: true })
+    const { state, listCalls, settings, data } = setup({ bookmarks: { 1: { id: 1 } }, showAll: true })
     assert.equal(state.filteredBookmarks.value.length, 1)
     const args = listCalls.at(-1)
     assert.equal(args.effectiveProjectId, 'proj')
     assert.equal(args.activeWorkspaceId, 'ws')
-    assert.equal(args.mainProjectId, 'main:proj')
     assert.equal(args.showAll, true)
-    assert.deepEqual(args.workspaces, { name: 'workspaces' })
+    assert.equal(args.dataStore, data)
+    assert.deepEqual(args.workspacesStore, { name: 'workspaces' })
     assert.equal('searchQuery' in args, false)
     settings.isShowAllArtifacts = false
     assert.equal(state.filteredBookmarks.value.length, 1)
