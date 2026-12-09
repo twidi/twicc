@@ -18,7 +18,8 @@ const CLIENT_HEIGHT = 400
 /**
  * A fake scroll container: clientHeight, a scrollHeight computed from the current
  * positions plus the padding, a scrollTop the browser clamps to the real range (every
- * accepted write is recorded), and EventTarget-like listeners.
+ * accepted write is recorded, scrollBy included), and EventTarget-like listeners.
+ * scrollBy is there by default, like in a browser: the corrections take that path.
  */
 function makeContainer() {
     const listeners = new Map()
@@ -34,6 +35,7 @@ function makeContainer() {
             top = clamp(value, this)
             this.writes.push(top)
         },
+        scrollBy({ top: delta }) { this.scrollTop = top + delta },
         addEventListener(type, handler) {
             if (!listeners.has(type)) listeners.set(type, new Set())
             listeners.get(type).add(handler)
@@ -46,9 +48,10 @@ function makeContainer() {
 }
 
 /** A scroller over `count` rows of `height` px, all measured, wired like VirtualScroller. */
-function setup({ count = 40, height = 36, keepAnchorOnItemsChange = undefined } = {}) {
+function setup({ count = 40, height = 36, keepAnchorOnItemsChange = undefined, scrollBy = true } = {}) {
     const items = ref(Array.from({ length: count }, (_, i) => ({ id: `s${i}` })))
     const container = makeContainer()
+    if (!scrollBy) delete container.scrollBy
     // shallowRef: like a template ref to a DOM element, the value is the element itself.
     const containerRef = shallowRef(container)
     // Outside a component, onUnmounted only warns: keep the output readable.
@@ -153,4 +156,54 @@ test('keys reverted within the tick leave no pending correction behind', async (
     grow(vs, 0, 0, 46) // only the height compensation applies
     await nextTick()
     assert.equal(container.scrollTop, 410)
+})
+
+test('an insert then a height compensation in the same tick: the row still keeps its place', async () => {
+    const { vs, container, items } = setup({ keepAnchorOnItemsChange: true })
+    placeAt(vs, container, 360) // row s10 at the top
+    items.value = [{ id: 'n0' }, { id: 'n1' }, ...items.value]
+    grow(vs, 0, 0, 46) // compensated against the new keys: the DOM moves to 370
+    await nextTick()
+    assert.equal(container.scrollTop, 72 + 360 + 10)
+})
+
+test('an explicit scroll after the change in the same tick wins: scrollToTop', async () => {
+    const { vs, container, items } = setup({ keepAnchorOnItemsChange: true })
+    placeAt(vs, container, 360)
+    items.value = [{ id: 'n0' }, { id: 'n1' }, ...items.value]
+    vs.scrollToTop()
+    await nextTick()
+    assert.equal(container.scrollTop, 0)
+})
+
+test('an explicit scroll after the change in the same tick wins: setScrollTop', async () => {
+    const { vs, container, items } = setup({ keepAnchorOnItemsChange: true })
+    placeAt(vs, container, 360)
+    items.value = [{ id: 'n0' }, { id: 'n1' }, ...items.value]
+    vs.setScrollTop(100)
+    await nextTick()
+    assert.equal(container.scrollTop, 100)
+})
+
+test('the correction is a delta, not an explicit scroll', async () => {
+    const { vs, container, items } = setup({ keepAnchorOnItemsChange: true })
+    placeAt(vs, container, 360)
+    const scrollBys = []
+    const scrollBy = container.scrollBy
+    container.scrollBy = (options) => { scrollBys.push(options); scrollBy.call(container, options) }
+    const revision = vs.getScrollRevision()
+    const corrections = vs.anchorCorrectionSeq.value
+    items.value = [{ id: 'n0' }, { id: 'n1' }, ...items.value]
+    await nextTick()
+    assert.deepEqual(scrollBys, [{ top: 72, behavior: 'instant' }])
+    assert.equal(vs.getScrollRevision(), revision)
+    assert.equal(vs.anchorCorrectionSeq.value, corrections + 1)
+})
+
+test('without scrollBy, the correction writes the position', async () => {
+    const { vs, container, items } = setup({ keepAnchorOnItemsChange: true, scrollBy: false })
+    placeAt(vs, container, 360)
+    items.value = [{ id: 'n0' }, { id: 'n1' }, ...items.value]
+    await nextTick()
+    assert.deepEqual(container.writes, [360 + 72])
 })

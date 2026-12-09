@@ -239,7 +239,7 @@ export function useVirtualScroll(options) {
      * keepAnchorOnItemsChange only (see the "Keep the anchor on items change" section).
      * - `committedPositions`: the positions the container's current scroll position refers to:
      *   the last ones a post flush saw, or the ones a height compensation just wrote against.
-     * - `pendingItemsAnchor`: { scrollTop, positions } recorded at the first key order change
+     * - `pendingItemsAnchor`: { scrollTop, positions, explicitScrollSeq } recorded at the first key order change
      *   since the last post flush, consumed by the positions watcher once the DOM holds the
      *   new rows. Null otherwise.
      */
@@ -674,24 +674,35 @@ export function useVirtualScroll(options) {
         const newAnchorItem = newPosArray.find(p => p.key === anchorKey)
 
         if (newAnchorItem) {
-            const heightDelta = newAnchorItem.top - anchorOriginalTop
-            if (Number.isFinite(heightDelta) && Math.abs(heightDelta) > 0.5) {
-                // Firefox's compositor can already be farther into a touch gesture
-                // than the main-thread scrollTop. An absolute write discards that
-                // movement. Apply only the height delta to the browser's position.
-                anchorCorrectionSeq.value++
-                if (typeof container.scrollBy === 'function') {
-                    container.scrollBy({ top: heightDelta, behavior: 'instant' })
-                } else {
-                    const maxScrollTop = Math.max(0, scrollableHeight.value - viewportHeight.value)
-                    container.scrollTop = Math.max(0, Math.min(currentScrollTop + heightDelta, maxScrollTop))
-                }
-                // The browser can clamp the correction at a scroll boundary.
-                scrollTop.value = container.scrollTop
-            }
+            applyAnchorDelta(container, newAnchorItem.top - anchorOriginalTop)
         }
 
         return results
+    }
+
+    /**
+     * Move the scroll position by `delta` px to keep an anchor row in place: the height
+     * compensation above and the items-change anchor (keepAnchorOnItemsChange). No-op for a
+     * non-finite delta or one of at most 0.5px. Not an explicit scroll: explicitScrollSeq is
+     * not bumped; anchorCorrectionSeq is.
+     *
+     * @param {HTMLElement} container - The scroll container
+     * @param {number} delta - px, positive moves the content up
+     */
+    function applyAnchorDelta(container, delta) {
+        if (!Number.isFinite(delta) || Math.abs(delta) <= 0.5) return
+        // Firefox's compositor can already be farther into a touch gesture
+        // than the main-thread scrollTop. An absolute write discards that
+        // movement. Apply only the delta to the browser's position.
+        anchorCorrectionSeq.value++
+        if (typeof container.scrollBy === 'function') {
+            container.scrollBy({ top: delta, behavior: 'instant' })
+        } else {
+            const maxScrollTop = Math.max(0, scrollableHeight.value - viewportHeight.value)
+            container.scrollTop = Math.max(0, Math.min(container.scrollTop + delta, maxScrollTop))
+        }
+        // The browser can clamp the correction at a scroll boundary.
+        scrollTop.value = container.scrollTop
     }
 
     /**
@@ -1898,9 +1909,14 @@ export function useVirtualScroll(options) {
      * Resolve a pending key order change once the positions are recomputed: the row at the top
      * of the viewport before the change (or, if its key is gone, the nearest earlier row of the
      * old order that still exists) keeps its on-screen offset. No write when no earlier row
-     * survives, or while a programmatic smooth scroll runs (the edge buttons' scrollToTop /
-     * scrollToBottom, a smooth reveal): a write would cancel it, and batchUpdateItemHeights
-     * skips its compensation under the same guard.
+     * survives, when an explicit scroll landed since the change (a newer intent), or while a
+     * programmatic smooth scroll runs (the edge buttons' scrollToTop / scrollToBottom, a smooth
+     * reveal): a write would cancel it, and batchUpdateItemHeights skips its compensation under
+     * the same guard.
+     *
+     * The correction is a delta, like the height compensation (see applyAnchorDelta): the row's
+     * move, minus what the main-thread position already moved since the change was recorded
+     * (a height compensation in the same tick, computed against the new keys).
      *
      * @param {Array} newPositions - The recomputed positions
      */
@@ -1908,6 +1924,9 @@ export function useVirtualScroll(options) {
         const pending = pendingItemsAnchor
         pendingItemsAnchor = null
         if (isProgrammaticScroll || suspended.value || disposed || savedAnchors) return
+        if (explicitScrollSeq !== pending.explicitScrollSeq) return
+        const container = containerRef.value
+        if (!container) return
         const oldPositions = pending.positions
         if (!oldPositions || oldPositions.length === 0 || newPositions.length === 0) return
 
@@ -1922,7 +1941,8 @@ export function useVirtualScroll(options) {
             const old = oldPositions[i]
             const now = newByKey.get(old.key)
             if (!now) continue
-            setScrollTop(now.top + pending.scrollTop - old.top)
+            endSmooth()
+            applyAnchorDelta(container, now.top - old.top + pending.scrollTop - container.scrollTop)
             return
         }
     }
@@ -1950,7 +1970,7 @@ export function useVirtualScroll(options) {
             const domScrollTop = container.scrollTop
             // At the top, the list stays at its top: new rows before the first one show.
             if (!(domScrollTop > 0.5)) return
-            pendingItemsAnchor = { scrollTop: domScrollTop, positions: committedPositions }
+            pendingItemsAnchor = { scrollTop: domScrollTop, positions: committedPositions, explicitScrollSeq }
         }, { flush: 'sync' })
 
         // Post: the DOM already holds the new rows and spacers, so the browser does not clamp
