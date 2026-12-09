@@ -12,7 +12,8 @@ the user's side only:
   optional ``"column": {"index", "of"}`` (the position the user chose: column
   ``index`` of a grid of ``of`` columns; absent = placed automatically) and an
   optional ``"height"`` (the name of a maximum-height level; absent = the
-  default level, never stored). A module of type ``"widget"`` also stores
+  default level, never stored; for a ``"widget"`` module the level is a fixed
+  height, not a maximum). A module of type ``"widget"`` also stores
   ``"widget": {"bookmarkId", "path"}``: the bookmarked artifact (a positive
   integer id) and the widget file in its directory (``twicc_widget.html`` or
   ``twicc_widgets/<name>.html``). A widget module without a valid target is

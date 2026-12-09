@@ -165,6 +165,7 @@ def test_widget_modules_keep_a_valid_target_and_drop_otherwise():
         _widget("w5", path="other.html"), _widget("w6", path="twicc_widgets/a/b.html"),
         _widget("w7", path="twicc_widgets/../x.html"), _widget("w8", path="twicc_widgets\\x.html"),
         _widget("w9", path="twicc_widgets/x.htm"),
+        _widget("w10", path="twicc_widgets/a..b.html"), _widget("w11", path="twicc_widgets/a\\b.html"),
     ]
     good = [_widget("g1"), _widget("g2", bid=2, path="twicc_widgets/sales.html")]
     config = {"homes": [{"id": "custom-a", "name": "A", "modules": bad + good}]}
@@ -190,3 +191,11 @@ def test_the_board_does_not_count_toward_the_home_limit():
     ids = [h["id"] for h in homes.sanitize_homes_config({"homes": [*custom, board]})["homes"]]
     assert homes.ARTIFACTS_BOARD_HOME_ID in ids
     assert len(ids) == homes.MAX_HOMES + 1
+    extras = [{"id": f"extra-{i}", "name": "N", "modules": []} for i in range(3)]
+    custom_ids = [h["id"] for h in custom]
+    # The board after more than MAX_HOMES custom homes: the extras are dropped, the board is kept.
+    ids = [h["id"] for h in homes.sanitize_homes_config({"homes": [*custom, *extras, board]})["homes"]]
+    assert ids == [*custom_ids, homes.ARTIFACTS_BOARD_HOME_ID]
+    # The board first: it takes no slot, MAX_HOMES custom homes are still kept.
+    ids = [h["id"] for h in homes.sanitize_homes_config({"homes": [board, *custom, *extras]})["homes"]]
+    assert ids == [homes.ARTIFACTS_BOARD_HOME_ID, *custom_ids]
