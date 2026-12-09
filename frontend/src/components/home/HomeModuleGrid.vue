@@ -488,6 +488,7 @@ watch(() => props.editing, (editing) => {
                 ><wa-icon name="grip-vertical" family="classic" variant="solid"></wa-icon></button>
                 <wa-icon class="home-module-icon" :name="getHomeModuleType(module.type)?.icon"></wa-icon>
                 <span class="home-module-name">{{ $t(homeModuleLabelKey(module.type)) }}</span>
+                <div class="home-module-sizes">
                 <wa-dropdown data-home-no-drag class="home-module-span" @wa-select="onSpanSelect($event, module)">
                     <wa-button slot="trigger" size="small" appearance="plain" variant="neutral" with-caret>
                         <wa-icon slot="start" name="arrows-left-right"></wa-icon>
@@ -514,6 +515,7 @@ watch(() => props.editing, (editing) => {
                         :value="level.name"
                     >{{ $t(heightLevelLabelKey(level.name)) }}</wa-dropdown-item>
                 </wa-dropdown>
+                </div>
                 <wa-button
                     data-home-no-drag
                     size="small"
@@ -581,6 +583,7 @@ watch(() => props.editing, (editing) => {
    mode takes room: the frame is drawn over the module, the toolbar lies over its top.
    Only a module that renders nothing grows, to the toolbar's height: something to grab. */
 .is-editing .home-module {
+    container: home-module / inline-size;
     min-height: 36px;
     cursor: grab;
     -webkit-user-select: none;
@@ -645,6 +648,12 @@ watch(() => props.editing, (editing) => {
     color: var(--wa-color-text-quiet);
 }
 
+/* The size dropdowns (columns, height): part of the toolbar's row; on a narrow module, a row of their own
+   (see the container query below). */
+.home-module-sizes {
+    display: contents;
+}
+
 .home-module-name {
     flex: 1;
     min-width: 0;
@@ -687,6 +696,45 @@ watch(() => props.editing, (editing) => {
 .home-module-remove {
     flex: none;
     cursor: default;
+}
+
+/* A narrow module (a phone, a narrow column): the toolbar has two rows, so the module's name stays readable.
+   Row 1: handle, icon, name, remove button. Row 2: the size dropdowns, under the name. A module that renders
+   nothing grows to the two rows. */
+@container home-module (width < 32rem) {
+    .home-module-toolbar {
+        flex-wrap: wrap;
+    }
+
+    /* Compact rows: the buttons take a smaller height (a form control's own is a touch target's, and on a
+       phone it is larger still), so the two rows are not far apart. */
+    .home-module-toolbar {
+        --wa-form-control-height: 1.75rem;
+        row-gap: 0;
+    }
+
+    .home-module-handle {
+        min-height: 32px;
+        height: 32px;
+    }
+
+    .home-module-remove {
+        order: 2;
+    }
+
+    .home-module-sizes {
+        order: 3;
+        display: flex;
+        flex: 1 0 100%;
+        flex-wrap: wrap;
+        gap: 0;
+        padding-inline: 0;
+        padding-block-end: var(--wa-space-2xs);
+    }
+
+    .is-editing .home-module-body {
+        min-height: 68px;
+    }
 }
 
 /* As wide as the grid, as the gap between two modules, or as a column at least (see the script): no height, nothing shown. */
