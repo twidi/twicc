@@ -152,3 +152,41 @@ def test_module_heights_are_kept_only_for_stored_level_names():
     assert [module.get("height") for module in result["homes"][0]["modules"]] == [
         "compact", "xlarge", None, None, None, None, "large",
     ]
+
+
+def _widget(key, bid=1, path="twicc_widget.html", **extra):
+    return {"key": key, "type": "widget", "span": 1, "widget": {"bookmarkId": bid, "path": path}, **extra}
+
+
+def test_widget_modules_keep_a_valid_target_and_drop_otherwise():
+    bad = [
+        {"key": "w1", "type": "widget", "span": 1},
+        _widget("w2", bid=0), _widget("w3", bid=True), _widget("w4", bid="1"),
+        _widget("w5", path="other.html"), _widget("w6", path="twicc_widgets/a/b.html"),
+        _widget("w7", path="twicc_widgets/../x.html"), _widget("w8", path="twicc_widgets\\x.html"),
+        _widget("w9", path="twicc_widgets/x.htm"),
+    ]
+    good = [_widget("g1"), _widget("g2", bid=2, path="twicc_widgets/sales.html")]
+    config = {"homes": [{"id": "custom-a", "name": "A", "modules": bad + good}]}
+    modules = homes.sanitize_homes_config(config)["homes"][0]["modules"]
+    assert [m["key"] for m in modules] == ["g1", "g2"]
+    assert modules[1]["widget"] == {"bookmarkId": 2, "path": "twicc_widgets/sales.html"}
+
+
+def test_a_widget_appears_once_per_home():
+    config = {"homes": [{"id": "custom-a", "name": "A", "modules": [_widget("a"), _widget("b")]}]}
+    assert [m["key"] for m in homes.sanitize_homes_config(config)["homes"][0]["modules"]] == ["a"]
+
+
+def test_widget_field_is_ignored_on_other_types():
+    config = {"homes": [{"id": "custom-a", "name": "A", "modules": [
+        {"key": "t", "type": "timeline", "span": 1, "widget": {"bookmarkId": 1, "path": "twicc_widget.html"}}]}]}
+    assert "widget" not in homes.sanitize_homes_config(config)["homes"][0]["modules"][0]
+
+
+def test_the_board_does_not_count_toward_the_home_limit():
+    custom = [{"id": f"custom-{i}", "name": "N", "modules": []} for i in range(homes.MAX_HOMES)]
+    board = {"id": homes.ARTIFACTS_BOARD_HOME_ID, "name": "Artifacts", "modules": []}
+    ids = [h["id"] for h in homes.sanitize_homes_config({"homes": [*custom, board]})["homes"]]
+    assert homes.ARTIFACTS_BOARD_HOME_ID in ids
+    assert len(ids) == homes.MAX_HOMES + 1

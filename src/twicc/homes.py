@@ -12,7 +12,13 @@ the user's side only:
   optional ``"column": {"index", "of"}`` (the position the user chose: column
   ``index`` of a grid of ``of`` columns; absent = placed automatically) and an
   optional ``"height"`` (the name of a maximum-height level; absent = the
-  default level, never stored);
+  default level, never stored). A module of type ``"widget"`` also stores
+  ``"widget": {"bookmarkId", "path"}``: the bookmarked artifact (a positive
+  integer id) and the widget file in its directory (``twicc_widget.html`` or
+  ``twicc_widgets/<name>.html``). A widget module without a valid target is
+  dropped, and each widget appears at most once per home. The board of the
+  Artifacts page is the reserved home ``ARTIFACTS_BOARD_HOME_ID``: it is stored
+  with the custom homes but does not count toward ``MAX_HOMES``;
 - ``defaultHomeId``: the home shown when the home page opens (an official or a
   custom id, ``None`` = the frontend's built-in default);
 - ``hiddenHomeIds``: homes left out of the home switcher;
@@ -23,13 +29,16 @@ The configuration is user-global config (like ``layouts.json``), synced across
 devices over the websocket and written WHOLE-BLOB from the frontend (see
 ``UpdatesConsumer._handle_update_homes``). The backend does not know the module
 types: an unknown type is kept, so a newer frontend's module survives a round
-trip through an older one. Only the shape is checked.
+trip through an older one. Only the shape is checked, plus the target of the
+``widget`` type.
 
-Design: docs/plans/2026-12-06-home-modules-design.md.
+Design: docs/plans/2026-12-06-home-modules-design.md and
+docs/plans/2026-12-09-artifact-widgets-design.md.
 """
 
 import orjson
 
+from twicc.artifacts.data_store import WIDGETS_DIR_NAME
 from twicc.paths import get_homes_path
 
 MAX_HOMES = 50
@@ -41,6 +50,12 @@ MAX_SPAN = 6
 MAX_COLUMNS = 6
 # The named maximum-height levels a module can store. The default level ("normal") is never stored.
 HEIGHT_LEVELS = frozenset({"compact", "small", "large", "xlarge"})
+# The reserved home that holds the board of the Artifacts page. Never shown in a home list.
+ARTIFACTS_BOARD_HOME_ID = "twicc-artifacts-board"
+WIDGET_MODULE_TYPE = "widget"
+SINGLE_WIDGET_PATH = "twicc_widget.html"
+WIDGETS_DIR_PREFIX = f"{WIDGETS_DIR_NAME}/"
+WIDGET_SUFFIX = ".html"
 
 
 def _clean_id(value: object) -> str | None:
@@ -79,6 +94,33 @@ def _clean_column(value: object) -> dict | None:
     return {"index": index, "of": of}
 
 
+def _is_widget_path(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    if value == SINGLE_WIDGET_PATH:
+        return True
+    if not value.startswith(WIDGETS_DIR_PREFIX):
+        return False
+    name = value[len(WIDGETS_DIR_PREFIX):]
+    return (
+        "/" not in name
+        and "\\" not in name
+        and ".." not in name
+        and name.endswith(WIDGET_SUFFIX)
+        and len(name) > len(WIDGET_SUFFIX)
+    )
+
+
+def _clean_widget(value: object) -> dict | None:
+    """Return the ``{"bookmarkId", "path"}`` target of a widget module, or None if invalid."""
+    if not isinstance(value, dict):
+        return None
+    bookmark_id, path = value.get("bookmarkId"), value.get("path")
+    if not (_is_int(bookmark_id) and bookmark_id > 0 and _is_widget_path(path)):
+        return None
+    return {"bookmarkId": bookmark_id, "path": path}
+
+
 def _clean_module(module: object) -> dict | None:
     if not isinstance(module, dict):
         return None
@@ -86,6 +128,11 @@ def _clean_module(module: object) -> dict | None:
     module_type = _clean_id(module.get("type"))
     if key is None or module_type is None:
         return None
+    widget = None
+    if module_type == WIDGET_MODULE_TYPE:
+        widget = _clean_widget(module.get("widget"))
+        if widget is None:
+            return None
     cleaned = {"key": key, "type": module_type, "span": _clean_span(module.get("span"))}
     column = _clean_column(module.get("column"))
     if column is not None:
@@ -93,6 +140,8 @@ def _clean_module(module: object) -> dict | None:
     height = _clean_height(module.get("height"))
     if height is not None:
         cleaned["height"] = height
+    if widget is not None:
+        cleaned["widget"] = widget
     return cleaned
 
 
@@ -105,11 +154,18 @@ def _clean_home(home: object) -> dict | None:
         return None
     modules: list[dict] = []
     seen_keys: set[str] = set()
+    seen_widgets: set[tuple[int, str]] = set()
     raw_modules = home.get("modules")
     for raw in raw_modules if isinstance(raw_modules, list) else []:
         module = _clean_module(raw)
         if module is None or module["key"] in seen_keys:
             continue
+        widget = module.get("widget")
+        if widget is not None:
+            target = (widget["bookmarkId"], widget["path"])
+            if target in seen_widgets:
+                continue
+            seen_widgets.add(target)
         seen_keys.add(module["key"])
         modules.append(module)
         if len(modules) >= MAX_MODULES_PER_HOME:
@@ -136,21 +192,29 @@ def sanitize_homes_config(config: object) -> dict:
     """Return a well-formed copy of a homes configuration.
 
     Invalid entries are dropped one by one (a bad module does not drop its
-    home, a bad home does not drop the others). Duplicate home ids and module
-    keys keep their first occurrence.
+    home, a bad home does not drop the others). Duplicate home ids, module
+    keys and widgets of a home keep their first occurrence. The artifacts
+    board does not count toward ``MAX_HOMES``.
     """
     data = config if isinstance(config, dict) else {}
     homes: list[dict] = []
     seen_ids: set[str] = set()
+    custom_count = 0
     raw_homes = data.get("homes")
     for raw in raw_homes if isinstance(raw_homes, list) else []:
+        if custom_count >= MAX_HOMES:
+            if ARTIFACTS_BOARD_HOME_ID in seen_ids:
+                break
+            # The custom homes are full: only the board can still be kept.
+            if not isinstance(raw, dict) or _clean_id(raw.get("id")) != ARTIFACTS_BOARD_HOME_ID:
+                continue
         home = _clean_home(raw)
         if home is None or home["id"] in seen_ids:
             continue
         seen_ids.add(home["id"])
         homes.append(home)
-        if len(homes) >= MAX_HOMES:
-            break
+        if home["id"] != ARTIFACTS_BOARD_HOME_ID:
+            custom_count += 1
     return {
         "homes": homes,
         "defaultHomeId": _clean_id(data.get("defaultHomeId")),
