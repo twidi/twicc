@@ -301,6 +301,7 @@
     "artifacts.widgets.reload": "Reload the widget",
     "artifacts.widgets.add": "Add",
     "artifacts.widgets.added": "Added",
+    "artifacts.widgets.addRefused": "This widget could not be added.",
     "artifacts.widgets.addTitle": "Add a widget",
     "artifacts.widgets.loadError": "The widgets could not be loaded.",
     "artifacts.widgets.none": "No widget found in your bookmarked artifacts.",

@@ -3,7 +3,9 @@
 // Lists the widgets of the bookmarks the page passes to open(), and emits `add`
 // for the chosen one. Discovery is forced at each open. The dialog stays open
 // after an add (the row turns "Added") so the user can add several widgets;
-// the page may still close it.
+// the page may still close it. The page answers each `add` through its `done`
+// callback: the row turns "Added" only when the page accepted the widget, else
+// the dialog says it could not be added.
 import { ref, computed, onBeforeUnmount } from 'vue'
 import { useArtifactWidgetsStore } from '../../stores/artifactWidgets'
 import { widgetPickerBookmarks, widgetPickerGroups } from '../../homes/widgetPicker.js'
@@ -19,6 +21,8 @@ const status = ref('loading')
 const bookmarks = ref([])
 // Widget identities already on the page, plus the ones added since open().
 const placed = ref(new Set())
+// True after the page refused the last add (a full home, a bookmark deleted meanwhile).
+const addRefused = ref(false)
 
 // Bumped at each open and hide: a discovery answer for an older open is ignored.
 let opening = 0
@@ -35,6 +39,7 @@ const groups = computed(() => (status.value === 'ready'
 function open({ bookmarks: pageBookmarks = [], placed: pagePlaced = new Set() } = {}) {
     bookmarks.value = widgetPickerBookmarks(pageBookmarks)
     placed.value = new Set(pagePlaced)
+    addRefused.value = false
     load()
     if (dialogRef.value) dialogRef.value.open = true
 }
@@ -61,8 +66,15 @@ function handleDialogHide(event) {
 
 function addWidget(group, widget) {
     if (placed.value.has(widget.identity)) return
-    placed.value.add(widget.identity)
-    emit('add', { bookmarkId: group.bookmarkId, path: widget.path, span: widget.span, height: widget.height })
+    addRefused.value = false
+    // An answer for an older open (the dialog closed or opened again since) is ignored.
+    const token = opening
+    const done = (accepted) => {
+        if (token !== opening) return
+        if (accepted) placed.value.add(widget.identity)
+        else addRefused.value = true
+    }
+    emit('add', { bookmarkId: group.bookmarkId, path: widget.path, span: widget.span, height: widget.height, done })
 }
 
 defineExpose({ open, close })
@@ -91,6 +103,9 @@ defineExpose({ open, close })
             </div>
 
             <template v-else>
+                <wa-callout v-if="addRefused" variant="danger" size="small">
+                    {{ $t('artifacts.widgets.addRefused') }}
+                </wa-callout>
                 <section v-for="group in groups" :key="group.bookmarkId" class="picker-group">
                     <h3 class="group-name">{{ group.name }}</h3>
                     <ul class="widget-list">

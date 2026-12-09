@@ -112,6 +112,7 @@ const hasShownWidgets = computed(() => shownModules.value.some((module) => modul
 // ProjectView). The pool counts its holders: the view leaving for this one
 // unmounts after this setup.
 const framePool = useFramePoolStore()
+// Home renders FrameHost only while it shows a widget: a future pooled frame on Home must render it too.
 framePool.setHostMounted(true)
 onUnmounted(() => framePool.setHostMounted(false))
 // The home scrolls the window: no inner scroll container to clip the frames to.
@@ -150,17 +151,22 @@ function openWidgetPicker() {
 }
 
 // The picker gives the widget's declared size; without one, the type's default (span 1,
-// default height level).
-function onWidgetAdd({ bookmarkId, path, span, height }) {
-    if (!currentHome.value) return
+// default height level). `done` tells the picker whether the home took the widget (the
+// store refuses it for a full home or a bookmark deleted meanwhile).
+function onWidgetAdd({ bookmarkId, path, span, height, done }) {
+    if (!currentHome.value) {
+        done?.(false)
+        return
+    }
     const grid = moduleGridRef.value
     const widgetSpan = span ?? 1
-    homesStore.addWidgetModule(currentHome.value.id, { bookmarkId, path }, {
+    const key = homesStore.addWidgetModule(currentHome.value.id, { bookmarkId, path }, {
         span: widgetSpan,
         height: height ?? null,
         column: grid?.newModuleColumn(WIDGET_MODULE_TYPE, widgetSpan) ?? null,
         columns: grid?.shownColumns() ?? null,
     })
+    done?.(key !== null)
 }
 
 const editing = ref(false)

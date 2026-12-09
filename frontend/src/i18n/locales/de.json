@@ -301,6 +301,7 @@
     "artifacts.widgets.reload": "Widget neu laden",
     "artifacts.widgets.add": "Hinzufügen",
     "artifacts.widgets.added": "Hinzugefügt",
+    "artifacts.widgets.addRefused": "Dieses Widget konnte nicht hinzugefügt werden.",
     "artifacts.widgets.addTitle": "Widget hinzufügen",
     "artifacts.widgets.loadError": "Die Widgets konnten nicht geladen werden.",
     "artifacts.widgets.none": "In deinen Artefakten mit Lesezeichen wurde kein Widget gefunden.",

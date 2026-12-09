@@ -168,7 +168,7 @@ test('Editing an official home asks for a copy; a custom home enters the edit mo
     assert.deepEqual(copies, ['classic'])
     assert.equal(official.state.editing.value, false)
 
-    const custom = setup({}, { currentHome: { id: 'custom-a', official: false, maxColumns: 6, modules: [] } })
+    const custom = setup({ artifactBookmarks: { 7: { id: 7 } } }, { currentHome: { id: 'custom-a', official: false, maxColumns: 6, modules: [] } })
     custom.state.startEditing()
     assert.equal(custom.state.editing.value, true)
     const column = { index: 1, of: 3 }
@@ -181,6 +181,11 @@ test('Editing an official home asks for a copy; a custom home enters the edit mo
     const [arrange, ...others] = custom.homes.calls
     assert.deepEqual(JSON.parse(JSON.stringify(arrange.slice(0, 3))), ['arrangeModules', 'custom-a', [{ key: 'p', column }]])
     assert.equal(typeof arrange[3], 'function')
+    const widget = bookmarkId => ({ key: `w${bookmarkId}`, type: 'widget', span: 1, widget: { bookmarkId, path: 'twicc_widget.html' } })
+    assert.equal(arrange[3](widget(9)), false, 'a widget of a bookmark absent from the store')
+    assert.equal(arrange[3](widget(7)), true, 'a widget of a known bookmark')
+    assert.equal(arrange[3]({ key: 'p', type: 'projects', span: 1 }), true, 'a module of a known type')
+    assert.equal(arrange[3]({ key: 'f', type: 'future-module', span: 1 }), false, 'a module of an unknown type')
     // The harness runs the component in its own context: compare plain copies.
     assert.deepEqual(JSON.parse(JSON.stringify(others)), [
         ['removeModule', 'custom-a', 'p', { t: column }],
@@ -236,9 +241,15 @@ test('Widget in the add menu opens the picker; its add places the widget', () =>
     assert.deepEqual(JSON.parse(JSON.stringify([...opens[0].placed])), ['7:twicc_widget.html'])
     assert.deepEqual(homes.calls, [], 'never through the generic addModule')
 
-    state.onWidgetAdd({ bookmarkId: 8, path: 'twicc_widgets/b.html', span: 2, height: 'small' })
-    state.onWidgetAdd({ bookmarkId: 8, path: 'twicc_widget.html', span: null, height: null })
-    assert.deepEqual(spans, [['widget', 2], ['widget', 1]])
+    const answers = []
+    const done = accepted => answers.push(accepted)
+    state.onWidgetAdd({ bookmarkId: 8, path: 'twicc_widgets/b.html', span: 2, height: 'small', done })
+    state.onWidgetAdd({ bookmarkId: 8, path: 'twicc_widget.html', span: null, height: null, done })
+    homes.addWidgetModule = (...args) => { homes.calls.push(['refused', ...args]); return null }
+    state.onWidgetAdd({ bookmarkId: 8, path: 'twicc_widgets/c.html', span: 1, height: null, done })
+    assert.deepEqual(answers, [true, true, false], 'the picker learns whether the home took the widget')
+    homes.calls.pop()
+    assert.deepEqual(spans, [['widget', 2], ['widget', 1], ['widget', 1]])
     assert.deepEqual(JSON.parse(JSON.stringify(homes.calls)), [
         ['addWidgetModule', 'custom-a', { bookmarkId: 8, path: 'twicc_widgets/b.html' },
             { span: 2, height: 'small', column, columns: { 'widget-1': column } }],

@@ -301,6 +301,7 @@
     "artifacts.widgets.reload": "Recharger le widget",
     "artifacts.widgets.add": "Ajouter",
     "artifacts.widgets.added": "Ajouté",
+    "artifacts.widgets.addRefused": "Ce widget n'a pas pu être ajouté.",
     "artifacts.widgets.addTitle": "Ajouter un widget",
     "artifacts.widgets.loadError": "Impossible de charger les widgets.",
     "artifacts.widgets.none": "Aucun widget trouvé dans vos artefacts en favori.",
