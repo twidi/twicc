@@ -76,7 +76,7 @@ Prefer the MCP `peer_send` tool, with one message with large files per tool call
 
 Every server-side failure surfaces as `rejected` (exit 3); the distinction is in the error `code`.
 
-**Exit 5, exit 4, and exit 3 with `unreachable` or `send_failed` do not prove that the message was not sent.** Every output of a submitted send (exit 0, 3, 4, 5) carries the `message_id`: run `$TWICC peer-message <message_id>` before you send again. If the TwiCC backend restarts during a send, the message stays `pending`, and that status does not prove the send completed. Exit 7 (`--remote`), or a CLI killed by its shell, gives no id: check the Peers outbox in the TwiCC UI, or report to your user; never send again blindly.
+**Exit 5, exit 4, and exit 3 with `unreachable` or `send_failed` do not prove that the message was not sent.** Every output of a submitted send (exit 0, 3, 4, 5) carries the `message_id`: run `$TWICC peer-message <message_id>` before you send again. If it shows `failed`, send it again with `$TWICC peer-retry <message_id>` (skill: `twicc-peer-retry`), never with a new `peer-send`: a new send makes a new message, and the peer can receive it twice. If the TwiCC backend restarts during a send, the message stays `pending`, and that status does not prove the send completed. Exit 7 (`--remote`), or a CLI killed by its shell, gives no id: check the Peers outbox in the TwiCC UI, or report to your user; never send again blindly.
 
 ## Output format
 
@@ -86,7 +86,7 @@ Every server-side failure surfaces as `rejected` (exit 3); the distinction is in
 {"status": "timeout", "received_seen": true, "message": "...", "request_uuid": "...", "message_id": "pm_1a2b3c4d5e6f7a8b", "peer_id": "peer_a1b2c3d4"}
 ```
 
-`peer_status` is the remote delivery state: it stays `pending` until the remote user delivers the message to an agent (`delivered`), deals with it themselves (`done`), or refuses it (`refused`).
+`peer_status` is the remote delivery state: it stays `pending` until the remote user delivers the message to an agent (`delivered`), deals with it themselves (`done`), or refuses it (`refused`). It can already hold that answer on success, when the peer answered before our send got its response.
 
 ### Exit codes
 
@@ -118,6 +118,7 @@ $TWICC peer-send David --reply-to pm_1a2b3c4d5e6f7a8b 'Follow-up on the API reca
 
 - `$TWICC peers` — resolve the peer's id or exact name first. Skill: `twicc-peers`.
 - `$TWICC peer-message <message_id>` — re-check an outbound message's status. Skill: `twicc-peer-message`.
+- `$TWICC peer-retry <message_id>` — send a failed message again. Skill: `twicc-peer-retry`.
 
 ## How to present results
 

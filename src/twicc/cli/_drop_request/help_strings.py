@@ -106,6 +106,13 @@ PEER_TIMEOUT_HELP = (
     "give the shell call a timeout above 8 minutes. A CLI killed by its shell, or exit 7 over --remote, "
     "gives no id: check the Peers outbox in the TwiCC UI or report to your user; do not send again blindly."
 )
+PEER_RETRY_TIMEOUT_HELP = (
+    f"Seconds to wait for the server's final status: 30 by default, {PEER_SEND_TIMEOUT_WITH_FILES} when "
+    f"the message carries files ({PEER_SEND_TIMEOUT_WITH_FILES} over --remote, which cannot see the "
+    "files). The request is not cancelled. Exit 5, exit 4, and exit 3 with code unreachable or "
+    "send_failed mean the message may still have reached the peer: run `peer-message <message_id>` "
+    "before you retry again."
+)
 
 
 def provider_label(name: str) -> str:

@@ -52,7 +52,7 @@ $TWICC peer-message <MESSAGE_ID>
  "created_at": "...", "resolved_at": null, "purged": false}
 ```
 
-- `status` — `pending` (awaiting the remote user), `delivered` (handed to one of their agents), `done` (the remote USER dealt with it themselves — no agent received it), `refused`, or `failed`. For `failed`, the sender received no confirmed acceptance; the peer may still have stored the message. See `error` for the local failure detail. The status records the remote user's FIRST decision; they may change it later without this side being told.
+- `status` — `pending` (awaiting the remote user), `delivered` (handed to one of their agents), `done` (the remote USER dealt with it themselves — no agent received it), `refused`, or `failed`. For `failed`, the sender received no confirmed acceptance; the peer may still have stored the message, and its answer then replaces `failed`. See `error` for the local failure detail. To send a `failed` message again, run `$TWICC peer-retry <message_id>` (skill: `twicc-peer-retry`): the same message goes out, never a duplicate. Never run a new `peer-send` for it. The status records the remote user's FIRST decision; they may change it later without this side being told.
 - `thread_id` — the local thread root id. Its complete local key includes `peer_id`; it never crosses the wire.
 - `reply_to` — the answered message id, or `""` for a root message.
 - `reply_to_ref` — summary of the resolved parent (`id`, `message_id`, `title`, `direction`, `status`, `author`), or `null`.
@@ -79,9 +79,10 @@ $TWICC peer-message pm_1a2b3c4d5e6f7a8b
 ## Related commands
 
 - `$TWICC peer-send <peer> '<title>' '<text>'` — send a titled message to a peer instance. Skill: `twicc-peer-send`.
+- `$TWICC peer-retry <message_id>` — send a failed message again. Skill: `twicc-peer-retry`.
 - `$TWICC peers` — list peer instances. Skill: `twicc-peers`.
 
 ## How to present results
 
-1. Translate the status for the user: `pending` = "their user hasn't reviewed it yet"; `delivered` = "handed to one of their agents — something may follow"; `done` = "their user dealt with it themselves, no agent received it — nothing more will come through this status; if they answered, the answer arrived as a peer message in your user's inbox"; `refused` = their decision; `failed` = "this sender received no confirmed acceptance, but the peer may still have stored it".
+1. Translate the status for the user: `pending` = "their user hasn't reviewed it yet"; `delivered` = "handed to one of their agents — something may follow"; `done` = "their user dealt with it themselves, no agent received it — nothing more will come through this status; if they answered, the answer arrived as a peer message in your user's inbox"; `refused` = their decision; `failed` = "this sender received no confirmed acceptance, but the peer may still have stored it" — offer to send it again with `peer-retry`.
 2. There is no push on resolution — re-run this command when the user asks again.

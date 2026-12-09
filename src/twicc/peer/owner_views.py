@@ -290,6 +290,25 @@ async def peer_message_done(request, pk):
     return JsonResponse({"ok": True})
 
 
+async def peer_message_retry(request, pk):
+    """POST /api/peer-messages/<pk>/retry/ — send a failed outbound message again.
+
+    The same row and the same body, by hand: there is no automatic retry. The
+    answer comes once the peer answered, like a first send; the row's new
+    status also reaches every client through ``peer_message_updated``.
+    """
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    # No `_load_message`: its summary query extracts the text out of the
+    # whole stored payload, and the service reads the row itself.
+    result = await peer_messages.retry_peer_message(pk)
+    if not result.success:
+        if result.errors and result.errors[0].field == "message" and result.errors[0].code == "not_found":
+            raise Http404("Peer message not found")
+        return _err_response(result.errors)
+    return JsonResponse({"message_id": result.message_id, **result.status_extra})
+
+
 async def peer_messages_list(request):
     """GET peer-message summaries, optionally filtered by peer, project and full text.
 

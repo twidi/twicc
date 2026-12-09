@@ -191,7 +191,14 @@ later; the sender is not told.
 
 An agent can check the current status of a message it sent. A failed status can
 be uncertain: the other instance might have stored the message before the
-connection failed.
+connection failed. In that case, the status changes when the receiving user
+decides.
+
+Open a failed message from the inbox to see why it failed. **Retry sending**
+sends the same message again. If the other instance already stored it, it does
+not receive it twice. The button is not available while the peer does not accept
+messages, or once the attachments of the message were purged. An agent can do
+the same with the `peer-retry` command.
 
 ### Redelivery and history
 

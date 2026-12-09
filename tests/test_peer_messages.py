@@ -893,6 +893,194 @@ def test_send_network_error(transactional_db, peer_host, monkeypatch):
     assert peer.state == PeerState.ACTIVE  # network errors do NOT break the peer
 
 
+# ── retry_peer_message ──────────────────────────────────────────────────────
+
+def _failed_out(peer, **kw):
+    defaults = {
+        "status": PeerMessageStatus.FAILED, "error": "ConnectError", "resolved_at": djtz.now(),
+        "title": "Recap", "reply_to": "",
+        "origin": {"sent_at": "2026-07-24T12:00:00+00:00", "author": "human"},
+    }
+    defaults.update(kw)
+    return _out_message(peer, **defaults)
+
+
+def _patch_post_reply(monkeypatch, status, reply=None, *, calls):
+    async def _fake(base_url, *, bearer, body):
+        calls.append(orjson.loads(body))
+        return status, reply or {}
+    monkeypatch.setattr("twicc.peer.outbound.post_message", _fake)
+
+
+def test_retry_resends_the_same_body_on_the_same_row(transactional_db, peer_host, broadcasts, monkeypatch):
+    peer = _active_peer()
+    message = _failed_out(peer, payload={"text": "hi", "attachments": [_entry()]},
+                          attachments_meta=[{"name": "shot.png", "media_type": "image/png", "bytes": 9}])
+    calls = []
+    _patch_post_reply(monkeypatch, 202, {"status": "pending"}, calls=calls)
+
+    result = _run(peer_messages.retry_peer_message(message.pk))
+
+    assert result.success and result.status_extra == {"peer_status": "pending"}
+    # Same id, same provenance, same files: the receiver dedupes on the id.
+    assert calls == [{
+        "message_id": message.message_id, "title": "Recap", "reply_to": "",
+        "payload": {"text": "hi", "attachments": [_entry()]},
+        "origin": {"sent_at": "2026-07-24T12:00:00+00:00", "author": "human"},
+    }]
+    message.refresh_from_db()
+    assert (message.status, message.error, message.error_ui_message, message.resolved_at) == (
+        PeerMessageStatus.PENDING, "", None, None,
+    )
+    assert PeerMessage.objects.count() == 1
+    statuses = [e["message"]["status"] for e in broadcasts if e["type"] == "peer_message_updated"]
+    assert statuses == ["pending", "pending"]
+
+
+def test_retry_takes_the_answer_the_receiver_already_holds(transactional_db, peer_host, broadcasts, monkeypatch):
+    peer = _active_peer()
+    message = _failed_out(peer)
+    _patch_post_reply(monkeypatch, 202, {"status": "delivered"}, calls=[])
+
+    result = _run(peer_messages.retry_peer_message(message.pk))
+
+    assert result.status_extra == {"peer_status": "delivered"}
+    message.refresh_from_db()
+    assert message.status == PeerMessageStatus.DELIVERED
+    assert message.resolved_at is not None
+
+
+def test_retry_that_fails_again_keeps_the_new_reason(transactional_db, peer_host, monkeypatch):
+    peer = _active_peer()
+    message = _failed_out(peer, error="ConnectError")
+    _patch_post_reply(monkeypatch, 500, calls=[])
+
+    result = _run(peer_messages.retry_peer_message(message.pk))
+
+    assert not result.success and result.errors[0].code == "send_failed"
+    message.refresh_from_db()
+    assert message.status == PeerMessageStatus.FAILED
+    assert message.error == "The remote instance rejected the message."
+
+
+@pytest.mark.parametrize("case, code", [
+    ("pending", "not_failed"),
+    ("inbound", "not_failed"),
+    ("purged", "attachments_purged"),
+    ("broken", "peer_broken"),
+])
+def test_retry_refusals_send_nothing(transactional_db, peer_host, monkeypatch, case, code):
+    peer = _active_peer(state=PeerState.BROKEN) if case == "broken" else _active_peer()
+    if case == "pending":
+        message = _out_message(peer)
+    elif case == "inbound":
+        message = _in_message(peer, status=PeerMessageStatus.FAILED)
+    elif case == "purged":
+        message = _failed_out(peer, purged_at=djtz.now(),
+                              attachments_meta=[{"name": "a.png", "media_type": "image/png", "bytes": 3}])
+    else:
+        message = _failed_out(peer)
+    before = (message.status, message.error)
+    calls = []
+    _patch_post_reply(monkeypatch, 202, calls=calls)
+
+    result = _run(peer_messages.retry_peer_message(message.pk))
+
+    assert not result.success and result.errors[0].code == code
+    assert calls == []
+    message.refresh_from_db()
+    assert (message.status, message.error) == before
+
+
+def test_owner_retry_endpoint(client, transactional_db, peer_host, monkeypatch):
+    peer = _active_peer()
+    message = _failed_out(peer)
+    _patch_post_reply(monkeypatch, 202, {"status": "pending"}, calls=[])
+
+    res = _post(client, f"/api/peer-messages/{message.pk}/retry/", {})
+    assert res.status_code == 200
+    assert orjson.loads(res.content) == {"message_id": message.message_id, "peer_status": "pending"}
+
+    res = _post(client, f"/api/peer-messages/{message.pk}/retry/", {})
+    assert res.status_code == 400
+    assert orjson.loads(res.content)["errors"][0]["code"] == "not_failed"
+
+
+def test_a_lost_response_never_overwrites_the_peers_answer(transactional_db, peer_host, monkeypatch):
+    """The body was out, the peer answered by callback, then our POST timed out."""
+    peer = _active_peer()
+    message = _failed_out(peer)
+
+    async def _answered_then_lost(base_url, *, bearer, body):
+        await peer_messages.apply_status_callback(peer, message.message_id, PeerMessageStatus.DELIVERED)
+        raise outbound.PeerOutboundError("ReadTimeout")
+
+    monkeypatch.setattr("twicc.peer.outbound.post_message", _answered_then_lost)
+
+    result = _run(peer_messages.retry_peer_message(message.pk))
+
+    # It reached the peer: a caller that reads a failure would send it again.
+    assert result.success and result.status_extra == {"peer_status": "delivered"}
+    message.refresh_from_db()
+    assert (message.status, message.error) == (PeerMessageStatus.DELIVERED, "")
+    from twicc.core.models import TimelineEvent, TimelineKind
+
+    kinds = set(TimelineEvent.objects.filter(data__message_pk=message.pk).values_list("kind", flat=True))
+    assert kinds == {TimelineKind.PEER_MESSAGE_SENT, TimelineKind.PEER_MESSAGE_RESOLVED}
+
+
+def test_a_malformed_remote_status_is_ignored(transactional_db, peer_host, monkeypatch):
+    _active_peer()
+    _patch_post_reply(monkeypatch, 202, {"status": ["delivered"]}, calls=[])
+
+    result = _run(peer_messages.send_peer_message_from_payload({"peer": "alice", "title": "T", "text": "x"}))
+
+    assert result.success and result.status_extra == {"peer_status": "pending"}
+    assert PeerMessage.objects.get().status == PeerMessageStatus.PENDING
+
+
+def test_a_cancelled_caller_does_not_stop_the_send(transactional_db, peer_host, monkeypatch):
+    """A client disconnect cancels the view: the row must still leave ``pending``."""
+    peer = _active_peer()
+    message = _failed_out(peer)
+
+    async def _scenario():
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def _slow(base_url, *, bearer, body):
+            started.set()
+            await release.wait()
+            raise outbound.PeerOutboundError("ReadTimeout")
+
+        monkeypatch.setattr("twicc.peer.outbound.post_message", _slow)
+        caller = asyncio.ensure_future(peer_messages.retry_peer_message(message.pk))
+        await started.wait()
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        release.set()
+        await asyncio.gather(*peer_messages._DETACHED_SENDS)
+
+    _run(_scenario())
+    message.refresh_from_db()
+    assert (message.status, message.error) == (PeerMessageStatus.FAILED, "ReadTimeout")
+
+
+def test_owner_retry_endpoint_unknown_message(client, transactional_db):
+    assert _post(client, "/api/peer-messages/999999/retry/", {}).status_code == 404
+
+
+def test_status_callback_replaces_our_failed_verdict(client, transactional_db, peer_host):
+    """A send that timed out after the body was out still reached the peer: its answer wins."""
+    peer = _active_peer()
+    message = _failed_out(peer)
+    res = _post(client, f"/peer/messages/{message.message_id}/status/",
+                {"status": "delivered"}, bearer=peer.token_ours)
+    assert res.status_code == 200
+    message.refresh_from_db()
+    assert (message.status, message.error) == (PeerMessageStatus.DELIVERED, "")
+
+
 def test_outbound_message_body_builds_exact_threading_wire():
     origin = {"sent_at": "2026-07-24T12:00:00+00:00"}
     payload = {"text": "body"}

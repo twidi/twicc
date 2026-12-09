@@ -187,7 +187,13 @@ depois. O remetente não é informado.
 
 Um agente pode verificar o status atual de uma mensagem que enviou. Um status de falha pode
 ser incerto: a outra instância pode ter armazenado a mensagem antes de a
-conexão falhar.
+conexão falhar. Nesse caso, o status muda quando o usuário que recebe decide.
+
+Abra uma mensagem com falha na caixa de entrada para ver o motivo. **Tentar enviar
+novamente** envia a mesma mensagem de novo. Se a outra instância já a armazenou, ela não a
+recebe duas vezes. O botão não fica disponível enquanto a instância parceira não aceitar
+mensagens, nem depois que os anexos da mensagem forem removidos. Um agente pode fazer o
+mesmo com o comando `peer-retry`.
 
 ### Nova entrega e histórico
 

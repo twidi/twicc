@@ -215,6 +215,11 @@ _KIND_HANDLERS: dict[str, tuple[str, str, str]] = {
         "send_peer_attachments_from_drop_payload",
         "sent",
     ),
+    "peer:retry": (
+        "twicc.core.services.peer_messages",
+        "retry_peer_message_from_drop_payload",
+        "sent",
+    ),
 }
 
 

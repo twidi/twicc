@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - **Configurable home page** — In edit mode, choose how tall each module can grow, from compact to extra large. Past that height, the module scrolls.
+- **Peer messages** — A message that could not reach a peer can now be sent again, from the inbox or by asking an agent.
 
 ### Fixed
 

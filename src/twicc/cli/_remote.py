@@ -448,6 +448,8 @@ def inline_attachments(argv: list[str], resolved: Resolved) -> list[str]:
 
 # The registry path whose files all travel inline to a peer, ``remote:`` files included.
 _PEER_SEND_PATH = "peer-send"
+# Re-sends a stored message, files included: this client cannot see whether it has any.
+_PEER_RETRY_PATH = "peer-retry"
 
 
 def _too_large_hint(resolved: Resolved) -> str:
@@ -482,13 +484,17 @@ def apply_peer_send_timeout(argv: list[str], resolved: Resolved) -> tuple[list[s
 
     The server-side command waits ``PEER_SEND_TIMEOUT_WITH_FILES`` for a message with files;
     passing it explicitly lets the read timeout of this call cover that wait, without
-    measuring any file (``remote:`` files included).
+    measuring any file (``remote:`` files included). A ``peer-retry`` always gets it: the
+    stored message lives on the server, so this client cannot tell whether it has files. The
+    wait still ends as soon as the send does.
     """
-    if (
-        resolved.path != _PEER_SEND_PATH
-        or not resolved.params.get(_ATTACH_PARAM_NAME)
-        or "timeout" in resolved.explicit
-    ):
+    if "timeout" in resolved.explicit:
+        return list(argv), resolved
+    if resolved.path == _PEER_SEND_PATH:
+        long_wait = bool(resolved.params.get(_ATTACH_PARAM_NAME))
+    else:
+        long_wait = resolved.path == _PEER_RETRY_PATH
+    if not long_wait:
         return list(argv), resolved
     timeout = inline.PEER_SEND_TIMEOUT_WITH_FILES
     return (

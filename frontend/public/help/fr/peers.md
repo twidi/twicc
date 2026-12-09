@@ -182,7 +182,13 @@ plus tard ; l'émetteur n'en est pas informé.
 
 Un agent peut vérifier l'état actuel d'un message qu'il a envoyé. Un état échoué peut être
 incertain : l'autre instance a peut-être stocké le message avant la coupure de la
-connexion.
+connexion. Dans ce cas, l'état change quand l'utilisateur destinataire décide.
+
+Ouvrez un message échoué depuis la boîte de réception pour voir la raison de l'échec.
+**Réessayer l'envoi** envoie de nouveau le même message. Si l'autre instance l'a déjà
+stocké, elle ne le reçoit pas deux fois. Le bouton n'est pas disponible tant que le pair
+n'accepte pas de messages, ni une fois les pièces jointes du message purgées. Un agent
+peut faire de même avec la commande `peer-retry`.
 
 ### Nouvelle remise et historique
 

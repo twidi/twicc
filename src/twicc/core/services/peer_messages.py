@@ -669,9 +669,8 @@ async def send_peer_message_from_payload(
     ``"agent"``, and only the owner REST composer passes ``"human"``.
     """
     from twicc.core.models import (
-        Peer, PeerBrokenReason, PeerMessage, PeerMessageDirection, PeerMessageStatus, Project, Session, TimelineKind,
+        Peer, PeerMessage, PeerMessageDirection, PeerMessageStatus, Project, Session,
     )
-    from twicc.core.services import timeline_peers
     from twicc.core.services.attachments import planner as attachment_planner
     from twicc.core.services.attachments.staging import AttachmentError
     from twicc.peer import outbound
@@ -814,6 +813,53 @@ async def send_peer_message_from_payload(
     if peer_error is not None:
         return PeerSendResult(False, None, peer.id if peer else None, [peer_error], {})
 
+    return await _run_detached(_post_outbound(message, peer, body, has_attachments=bool(attachments)))
+
+
+# Sends that outlive their request. Strong references: the event loop keeps
+# only weak ones, and a shielded task must not be collected mid-send.
+_DETACHED_SENDS: set[asyncio.Task] = set()
+
+
+async def _run_detached(coro):
+    """Run the POST and its outcome writes even when the caller is cancelled.
+
+    The row is already ``pending``: a client that disconnects (page reload, a
+    proxy cutting a long upload) cancels the view, and the row would stay
+    ``pending`` for good — no retry, no purge. The caller still gets the
+    result when it waits until the end.
+    """
+    task = asyncio.ensure_future(coro)
+    _DETACHED_SENDS.add(task)
+    task.add_done_callback(_detached_send_done)
+    return await asyncio.shield(task)
+
+
+def _detached_send_done(task: asyncio.Task) -> None:
+    _DETACHED_SENDS.discard(task)
+    # A cancelled caller never sees the error: ``shield`` marks it retrieved,
+    # so asyncio stays silent. Log it, or a row stuck ``pending`` has no trace.
+    if not task.cancelled() and task.exception() is not None:
+        logger.error("Detached peer send failed", exc_info=task.exception())
+
+
+# The answers a receiver can already hold for a message it stored earlier.
+_REMOTE_RESOLUTIONS = frozenset({"delivered", "done", "refused"})
+
+
+async def _post_outbound(message, peer, body: bytes, *, has_attachments: bool) -> PeerSendResult:
+    """POST a stored ``pending`` outbound row and record the outcome (first send and retry).
+
+    ``peer`` is the row read under the write lock that set ``pending``: its
+    credentials are the snapshot a concurrent revocation or reconnection is
+    compared with. ``message`` may have its payload deferred: only status
+    fields are written.
+    """
+    from twicc.core.models import Peer, PeerBrokenReason, PeerMessage, PeerMessageStatus, TimelineKind
+    from twicc.core.services import timeline_peers
+    from twicc.peer import outbound
+
+    message_id = message.message_id
     credential_snapshot = (
         peer.token_ours,
         peer.token_theirs,
@@ -837,64 +883,108 @@ async def send_peer_message_from_payload(
         http_status, detail = None, str(exc)
 
     now = _now()
+
+    def _mark_failed(error: str, error_ui_message) -> str | None:
+        """``None`` when the row is now ``failed``; else the peer's answer that won."""
+        # Only a row still ``pending``: the peer's status callback can land
+        # while the POST waits for its answer (the body was out, the response
+        # was lost), and its answer wins over our verdict.
+        updated = PeerMessage.objects.filter(pk=message.pk, status=PeerMessageStatus.PENDING).update(
+            status=PeerMessageStatus.FAILED, error=error, error_ui_message=error_ui_message, resolved_at=now,
+        ) == 1
+        if not updated:
+            stored = PeerMessage.objects.filter(pk=message.pk).values_list("status", flat=True).first()
+            # A row deleted meanwhile has no answer: report the failure.
+            return stored or None
+        message.status = PeerMessageStatus.FAILED
+        message.error = error
+        message.error_ui_message = error_ui_message
+        message.resolved_at = now
+        return None
+
+    async def _answered(status: str) -> PeerSendResult:
+        # The message reached the peer after all: a caller that reads a
+        # failure would send it again under a new id. The send row is true
+        # too — the peer's callback already wrote the ``resolved`` one.
+        await timeline_peers.record_peer_message_event(TimelineKind.PEER_MESSAGE_SENT, message, peer=peer)
+        return PeerSendResult(True, message_id, peer.id, None, {"peer_status": status})
+
     if http_status == 202:
+        # The receiver is idempotent by message id: a message it already
+        # stored (a retry after a send that timed out once the body was out)
+        # comes back with the answer it holds. The first answer wins, as for
+        # the status callback.
+        remote_status = response_body.get("status")
+        resolution = (
+            remote_status if isinstance(remote_status, str) and remote_status in _REMOTE_RESOLUTIONS else None
+        )
+
         def _touch():
             fresh_peer = Peer.objects.filter(pk=peer.pk).first()
             if fresh_peer is not None and _same_credentials(fresh_peer):
                 fresh_peer.last_contact_at = now
                 fresh_peer.save(update_fields=["last_contact_at"])
+            if resolution is None:
+                return False
+            return PeerMessage.objects.filter(
+                pk=message.pk, status=PeerMessageStatus.PENDING, resolved_at__isnull=True,
+            ).update(status=resolution, resolved_at=now) == 1
 
-        await run_under_db_write_lock(lambda: sync_to_async(_touch)())
+        resolved = await run_under_db_write_lock(lambda: sync_to_async(_touch)())
+        if resolved:
+            message.status = resolution
+            message.resolved_at = now
         await broadcast_peer_message_updated(message)
         # The send rows take the request origin: the sender (spec §6.2).
         await timeline_peers.record_peer_message_event(TimelineKind.PEER_MESSAGE_SENT, message, peer=peer)
-        return PeerSendResult(True, message_id, peer.id, None, {"peer_status": "pending"})
+        if resolved:
+            await timeline_peers.record_peer_message_event(
+                TimelineKind.PEER_MESSAGE_RESOLVED, message, peer=peer,
+                origin=timeline_peers.peer_origin(peer, timeline_peers.peer_label(peer)), status=resolution,
+            )
+        return PeerSendResult(True, message_id, peer.id, None, {"peer_status": resolution or "pending"})
 
     if http_status == 403:
         # Unknown token on their side = revoked/never accepted — this is where
         # "revoked ⇒ rejected immediately" materializes (design §7).
         def _fail_broken():
-            message.status = PeerMessageStatus.FAILED
-            message.error = "peer_rejected_token"
-            message.error_ui_message = ui_message("backend.peer_messages.peer_rejected_token")
-            message.resolved_at = now
-            message.save(update_fields=["status", "error", "error_ui_message", "resolved_at"])
+            answer = _mark_failed("peer_rejected_token", ui_message("backend.peer_messages.peer_rejected_token"))
             fresh_peer = Peer.objects.filter(pk=peer.pk).first()
             if fresh_peer is not None and _same_credentials(fresh_peer):
                 mark_peer_broken(fresh_peer)
-                return fresh_peer
-            return None
+                return answer, fresh_peer
+            return answer, None
 
-        broken_peer = await run_under_db_write_lock(lambda: sync_to_async(_fail_broken)())
+        answer, broken_peer = await run_under_db_write_lock(lambda: sync_to_async(_fail_broken)())
         if broken_peer is not None:
             from twicc.core.services.peer_mutation import broadcast_peer_updated
 
             await broadcast_peer_updated(broken_peer)
-        await broadcast_peer_message_updated(message)
-        await timeline_peers.record_peer_message_event(TimelineKind.PEER_MESSAGE_FAILED, message, peer=peer)
+        if answer is None:
+            await broadcast_peer_message_updated(message)
+            await timeline_peers.record_peer_message_event(TimelineKind.PEER_MESSAGE_FAILED, message, peer=peer)
         if broken_peer is not None:
             # A relation row: never the sending session, even when one revealed the breakage (spec §5.1).
             await timeline_peers.record_peer_event(
                 TimelineKind.PEER_BROKEN, broken_peer, label=timeline_peers.peer_label(broken_peer),
                 reason=PeerBrokenReason.REMOTE_CREDENTIAL_REJECTED,
             )
+        if answer is not None:
+            return await _answered(answer)
         return PeerSendResult(False, message_id, peer.id, [PeerError(
             "peer", "peer_broken",
             ui_message_text("This peer no longer accepts messages (revoked or unreachable). "
             "Ask your user to check the relationship in Settings › Peers.", 'backend.peer_messages.peer_rejected_token'),
         )], {})
 
-    error_detail = detail or _rejection_text(http_status, response_body, has_attachments=bool(attachments))
+    error_detail = detail or _rejection_text(http_status, response_body, has_attachments=has_attachments)
     error_code = "unreachable" if http_status is None else "send_failed"
 
-    def _fail():
-        message.status = PeerMessageStatus.FAILED
-        message.error = error_detail[:255]
-        message.error_ui_message = getattr(error_detail, "ui_message", None)
-        message.resolved_at = now
-        message.save(update_fields=["status", "error", "error_ui_message", "resolved_at"])
-
-    await run_under_db_write_lock(lambda: sync_to_async(_fail)())
+    answer = await run_under_db_write_lock(lambda: sync_to_async(_mark_failed)(
+        error_detail[:255], getattr(error_detail, "ui_message", None),
+    ))
+    if answer is not None:
+        return await _answered(answer)
     await broadcast_peer_message_updated(message)
     await timeline_peers.record_peer_message_event(TimelineKind.PEER_MESSAGE_FAILED, message, peer=peer)
     return PeerSendResult(False, message_id, peer.id, [PeerError(
@@ -903,6 +993,98 @@ async def send_peer_message_from_payload(
             if http_status is None else error_detail
         ),
     )], {})
+
+
+def _retry_body(pk: int) -> bytes | None:
+    """The wire body of a stored outbound row, rebuilt from its columns (blocking: a worker thread).
+
+    The row holds every field the first send put on the wire, the
+    attachment bytes included until the purge: the same body goes out again,
+    with the same ``message_id`` and the same ``sent_at``.
+    """
+    from django.db import close_old_connections
+
+    from twicc.core.models import PeerMessage
+    from twicc.peer import outbound
+
+    close_old_connections()
+    try:
+        row = (
+            PeerMessage.objects.filter(pk=pk)
+            .values("message_id", "title", "reply_to", "payload", "origin")
+            .first()
+        )
+    finally:
+        close_old_connections()
+    if row is None:
+        return None
+    return outbound.build_message_body(
+        message_id=row["message_id"], title=row["title"], reply_to=row["reply_to"],
+        payload=row["payload"] if isinstance(row["payload"], dict) else {},
+        origin=row["origin"] if isinstance(row["origin"], dict) else {},
+    )
+
+
+async def retry_peer_message(pk: int) -> PeerSendResult:
+    """Send a ``failed`` outbound message again, by hand (owner REST only).
+
+    The same row goes back to ``pending`` and the same body goes out again:
+    the receiver stores a message id once, so a first send that reached it
+    after all is never duplicated. Refused when the attachment bytes are
+    purged (the body would lose its files) and when the peer cannot be
+    written to. ``pk`` only: the caller never loads the payload, which can
+    hold about 67 MB of base64.
+    """
+    from twicc.core.models import Peer, PeerMessage, PeerMessageDirection, PeerMessageStatus
+
+    def _reopen():
+        fresh = PeerMessage.objects.filter(pk=pk).defer("payload").first()
+        if fresh is None:
+            return None, None, PeerError(
+                "message", "not_found", ui_message_text("Peer message not found.", 'backend.peer_messages.retry_not_found'),
+            )
+        if fresh.direction != PeerMessageDirection.OUT or fresh.status != PeerMessageStatus.FAILED:
+            return fresh, None, PeerError(
+                "message", "not_failed",
+                ui_message_text("Only a sent message that failed can be sent again.", 'backend.peer_messages.retry_not_failed'),
+            )
+        if fresh.purged_at is not None and fresh.attachments_meta:
+            return fresh, None, PeerError(
+                "attachments", "attachments_purged",
+                ui_message_text("The attachments of this message were removed. It cannot be sent again.", 'backend.peer_messages.retry_purged'),
+            )
+        fresh_peer = Peer.objects.filter(pk=fresh.peer_id).first()
+        if fresh_peer is None:
+            return fresh, None, PeerError("peer", "not_found", ui_message_text("Peer no longer exists.", 'backend.peer_messages.peer_missing'))
+        if peer_error := _peer_send_error(fresh_peer):
+            return fresh, fresh_peer, peer_error
+        fresh.status = PeerMessageStatus.PENDING
+        fresh.error = ""
+        fresh.error_ui_message = None
+        fresh.resolved_at = None
+        fresh.save(update_fields=["status", "error", "error_ui_message", "resolved_at"])
+        return fresh, fresh_peer, None
+
+    fresh, peer, error = await run_under_db_write_lock(lambda: sync_to_async(_reopen)())
+    if error is not None:
+        return PeerSendResult(
+            False, fresh.message_id if fresh else None, peer.id if peer else None, [error], {},
+        )
+
+    async def _send() -> PeerSendResult:
+        await broadcast_peer_message_updated(fresh)
+        # Off the event loop and off the shared thread: the payload can hold
+        # about 67 MB of base64. ``resolved_at`` is now null, so the purge
+        # task no longer selects the row.
+        body = await asyncio.to_thread(_retry_body, fresh.pk)
+        if body is None:
+            return PeerSendResult(False, fresh.message_id, peer.id, [PeerError(
+                "message", "not_found", ui_message_text("Peer message not found.", 'backend.peer_messages.retry_not_found'),
+            )], {})
+        return await _post_outbound(fresh, peer, body, has_attachments=bool(fresh.attachments_meta))
+
+    # Everything after the row went back to ``pending``: see ``_run_detached``.
+    return await _run_detached(_send())
 
 
 def _attachments_rejected(message: str) -> PeerSendResult:
@@ -945,6 +1127,53 @@ async def send_peer_attachments_from_drop_payload(payload: dict) -> PeerSendResu
         return await send_peer_message_from_payload(payload)
     finally:
         attachment_lifecycle.delivery_release(refs)()
+
+
+def find_outbound_message(message_id, peer_ref=None):
+    """``(row, error)``: the outbound row an agent names by its ``message_id`` (sync).
+
+    A message id is unique per peer only: ``peer_ref`` (a peer id or exact
+    local name) picks one when two peers hold the same id. ``row`` has its
+    payload deferred.
+    """
+    from twicc.core.models import Peer, PeerMessage, PeerMessageDirection
+
+    if not isinstance(message_id, str) or PEER_MESSAGE_ID_PATTERN.fullmatch(message_id) is None:
+        return None, PeerError(
+            "message_id", ERROR_INVALID_MESSAGE_ID,
+            ui_message_text("message_id must be a valid peer message id", 'backend.peer_messages.message_id_invalid'),
+        )
+    rows = PeerMessage.objects.filter(direction=PeerMessageDirection.OUT, message_id=message_id)
+    if peer_ref:
+        peer = Peer.objects.filter(id=peer_ref).first() or Peer.objects.filter(name=peer_ref).first()
+        if peer is None:
+            return None, PeerError("peer", "not_found", ui_message_text(
+                f"No peer matches {peer_ref!r} (by id or exact name).",
+                'backend.peer_messages.peer_not_found', {"peer": repr(peer_ref)},
+            ))
+        rows = rows.filter(peer=peer)
+    found = list(rows.defer("payload")[:2])
+    if not found:
+        return None, PeerError("message_id", "unknown_message", ui_message_text(
+            "No message you sent has this id.", 'backend.peer_messages.retry_unknown_message',
+        ))
+    if len(found) > 1:
+        return None, PeerError("message_id", "ambiguous_message", ui_message_text(
+            "Several peers hold this message id: name the peer.", 'backend.peer_messages.retry_ambiguous_message',
+        ))
+    return found[0], None
+
+
+async def retry_peer_message_from_drop_payload(payload: dict) -> PeerSendResult:
+    """Drop-request handler for ``kind="peer:retry"``: ``{message_id, peer?}``.
+
+    The agent surface of :func:`retry_peer_message`: the same row and the same
+    body go out again, under the same rules as the owner's Retry button.
+    """
+    row, error = await sync_to_async(find_outbound_message)(payload.get("message_id"), payload.get("peer") or None)
+    if error is not None:
+        return PeerSendResult(False, None, None, [error], {})
+    return await retry_peer_message(row.pk)
 
 
 # ── Receive (inbound endpoint) ──────────────────────────────────────────────
@@ -1074,11 +1303,16 @@ async def apply_status_callback(peer, message_id: str, status) -> tuple[int, dic
         ).defer("payload").first()
         if message is None:
             return "missing", None
-        if message.resolved_at is not None:
+        # ``failed`` is our own verdict, not the receiver's answer: a send
+        # that timed out after the body was out can still reach the peer,
+        # whose answer then replaces it.
+        if message.resolved_at is not None and message.status != PeerMessageStatus.FAILED:
             return "unchanged", message
         message.status = status
         message.resolved_at = now
-        message.save(update_fields=["status", "resolved_at"])
+        message.error = ""
+        message.error_ui_message = None
+        message.save(update_fields=["status", "resolved_at", "error", "error_ui_message"])
         return "updated", message
 
     outcome, message = await run_under_db_write_lock(lambda: sync_to_async(_resolve)())

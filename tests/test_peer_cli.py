@@ -413,3 +413,98 @@ def test_execute_drop_payload_peer_send(monkeypatch):
     assert status["peer_id"] == peer.id
     assert status["peer_status"] == "pending"
     assert "sent_at" in status
+
+
+# ── peer-retry ──────────────────────────────────────────────────────────────
+
+def _failed_out(peer, message_id="pm_" + "f" * 16, **kw):
+    defaults = {
+        "peer": peer, "direction": PeerMessageDirection.OUT, "message_id": message_id,
+        "thread_id": message_id, "title": "Recap", "payload": {"text": "hi"},
+        "origin": {"sent_at": "2026-07-24T12:00:00+00:00", "author": "agent"},
+        "status": PeerMessageStatus.FAILED, "error": "ConnectError",
+    }
+    defaults.update(kw)
+    return PeerMessage.objects.create(**defaults)
+
+
+def _invoke(argv):
+    async def scenario():
+        token = transport.backend_loop.set(asyncio.get_running_loop())
+        try:
+            return await asyncio.to_thread(invoke, argv)
+        finally:
+            transport.backend_loop.reset(token)
+
+    return asyncio.run(scenario())
+
+
+@pytest.mark.django_db(transaction=True)
+def test_peer_retry_end_to_end_in_process(monkeypatch):
+    peer = _active_peer()
+    message = _failed_out(peer)
+    sent = []
+
+    async def _fake_post(base_url, *, bearer, body):
+        sent.append(orjson.loads(body)["message_id"])
+        return 202, {"status": "pending"}
+
+    monkeypatch.setattr("twicc.peer.outbound.post_message", _fake_post)
+
+    res = _invoke(["peer-retry", message.message_id])
+
+    assert res.exit_code == 0, res.error
+    assert res.result["status"] == "sent"
+    assert (res.result["message_id"], res.result["peer_id"], res.result["peer_status"]) == (
+        message.message_id, peer.id, "pending",
+    )
+    assert sent == [message.message_id]
+    message.refresh_from_db()
+    assert message.status == PeerMessageStatus.PENDING
+    assert PeerMessage.objects.count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_peer_retry_prechecks(monkeypatch):
+    monkeypatch.setattr(transport, "ensure_server_available", lambda: None)
+    submitted = []
+    monkeypatch.setattr(transport, "submit", lambda *a, **kw: submitted.append(a))
+    alice = _active_peer()
+    bob = _active_peer(name="bob", base_url="https://bob.example.com", token_ours=mint_token())
+    _failed_out(alice, message_id="pm_shared")
+    _failed_out(bob, message_id="pm_shared")
+    _failed_out(alice, message_id="pm_pending", status=PeerMessageStatus.PENDING)
+    _failed_out(alice, message_id="pm_purged", purged_at="2026-07-30T00:00:00+00:00",
+                attachments_meta=[{"name": "a.png", "media_type": "image/png", "bytes": 3}])
+
+    cases = {
+        ("pm_unknown",): "unknown_message",
+        ("pm_shared",): "ambiguous_message",
+        ("pm_shared", "--peer", "ghost"): "not_found",
+        ("pm_pending",): "not_failed",
+        ("pm_purged",): "attachments_purged",
+        ("-bad",): "invalid_message_id",
+    }
+    for args, code in cases.items():
+        argv = ["peer-retry", args[0], *args[1:]] if not args[0].startswith("-") else ["peer-retry", "--", *args]
+        res = _invoke(argv)
+        assert res.exit_code == 1, (args, res.error)
+        assert code in orjson.dumps(res.result or res.error).decode(), (args, res.result, res.error)
+    assert submitted == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_execute_drop_payload_peer_retry(monkeypatch):
+    peer = _active_peer()
+    message = _failed_out(peer)
+
+    async def _fake_post(base_url, **kw):
+        return 202, {"status": "delivered"}
+
+    monkeypatch.setattr("twicc.peer.outbound.post_message", _fake_post)
+    status = asyncio.run(execute_drop_payload({"message_id": message.message_id, "peer": peer.id}, "peer:retry"))
+    assert (status["status"], status["message_id"], status["peer_status"]) == ("sent", message.message_id, "delivered")
+
+    status = asyncio.run(execute_drop_payload({"message_id": "pm_unknown"}, "peer:retry"))
+    assert status["status"] == "rejected"
+    assert status["errors"][0]["code"] == "unknown_message"

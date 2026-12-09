@@ -60,6 +60,7 @@ $TWICC peers
 
 - `$TWICC peer-send <peer> '<title>' '<text>'` — send a titled message to a peer instance. Skill: `twicc-peer-send`.
 - `$TWICC peer-message <message_id>` — re-check an outbound message's status. Skill: `twicc-peer-message`.
+- `$TWICC peer-retry <message_id>` — send a failed message again. Skill: `twicc-peer-retry`.
 
 ## How to present results
 

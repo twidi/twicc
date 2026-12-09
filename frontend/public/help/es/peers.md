@@ -177,7 +177,14 @@ El estado registra la primera decisión del usuario que recibe. Puede cambiarla 
 remitente no se le avisa.
 
 Un agente puede consultar el estado actual de un mensaje que envió. Un estado fallido puede ser
-incierto: la otra instancia pudo haber almacenado el mensaje antes de que fallara la conexión.
+incierto: la otra instancia pudo haber almacenado el mensaje antes de que fallara la conexión. En
+ese caso, el estado cambia cuando el usuario que recibe decide.
+
+Abre un mensaje fallido desde la bandeja de entrada para ver por qué falló. **Reintentar el
+envío** envía de nuevo el mismo mensaje. Si la otra instancia ya lo almacenó, no lo recibe dos
+veces. El botón no está disponible mientras el par no acepte mensajes, ni cuando los archivos
+adjuntos del mensaje ya se purgaron. Un agente puede hacer lo mismo con el comando
+`peer-retry`.
 
 ### Reentrega e historial
 

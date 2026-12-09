@@ -403,12 +403,16 @@ def test_resolution_callback_row(client):
     assert row.data["message_pk"] == message.pk and row.data["direction"] == "out"
 
 
-def test_resolution_callback_of_a_failed_message_writes_no_row(client):
+def test_resolution_callback_of_a_failed_message_writes_its_row(client):
+    """``failed`` is our verdict: the peer's answer proves the message arrived, and replaces it."""
     peer = _active_peer()
     message = _out_message(peer, status=PeerMessageStatus.FAILED, resolved_at=timezone.now())
     path = f"/peer/messages/{message.message_id}/status/"
     assert _post(client, path, {"status": "delivered"}, bearer=peer.token_ours).status_code == 200
-    assert _rows() == []
+    assert _post(client, path, {"status": "refused"}, bearer=peer.token_ours).status_code == 200
+    [row] = _rows()
+    assert row.kind == TimelineKind.PEER_MESSAGE_RESOLVED
+    assert row.data["status"] == "delivered"
 
 
 # ── Privacy ─────────────────────────────────────────────────────────────────

@@ -179,7 +179,14 @@ Absender erfährt davon nichts.
 
 Ein Agent kann den aktuellen Status einer von ihm gesendeten Nachricht prüfen. Der Status
 „fehlgeschlagen“ kann unsicher sein: Die andere Instanz hat die Nachricht möglicherweise gespeichert,
-bevor die Verbindung ausfiel.
+bevor die Verbindung ausfiel. In diesem Fall ändert sich der Status, sobald der empfangende Nutzer
+entscheidet.
+
+Öffne eine fehlgeschlagene Nachricht im Posteingang, um den Grund zu sehen. **Erneut senden**
+sendet dieselbe Nachricht noch einmal. Hat die andere Instanz sie schon gespeichert, erhält sie
+sie nicht zweimal. Die Schaltfläche ist nicht verfügbar, solange der Peer keine Nachrichten
+akzeptiert, oder sobald die Anhänge der Nachricht bereinigt wurden. Ein Agent kann dasselbe
+mit dem Befehl `peer-retry` tun.
 
 ### Erneute Zustellung und Verlauf
 

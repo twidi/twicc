@@ -136,6 +136,7 @@ MCP_TOOL_GROUPS: dict[str, str] = {
     "peers": "peer",
     "peer-send": "peer",
     "peer-message": "peer",
+    "peer-retry": "peer",
 }
 
 

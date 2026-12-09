@@ -166,5 +166,15 @@ def test_an_explicit_timeout_or_no_file_keeps_the_peer_send_argv(argv):
     assert resolved2 == resolved
 
 
+def test_a_peer_retry_always_gets_the_long_wait_unless_explicit():
+    argv = ["peer-retry", "pm_abc"]
+    argv2, resolved = _remote.apply_peer_send_timeout(argv, _remote.resolve_command(argv))
+    assert argv2 == ["peer-retry", f"--timeout={inline.PEER_SEND_TIMEOUT_WITH_FILES}", "pm_abc"]
+    assert _remote._request_timeout(resolved).read == inline.PEER_SEND_TIMEOUT_WITH_FILES + _remote._WAIT_TIMEOUT_MARGIN
+
+    explicit = ["peer-retry", "pm_abc", "--timeout", "40"]
+    assert _remote.apply_peer_send_timeout(explicit, _remote.resolve_command(explicit))[0] == explicit
+
+
 def test_the_forwarder_no_longer_imports_the_legacy_module():
     assert not hasattr(_remote, "_sniff_mime")

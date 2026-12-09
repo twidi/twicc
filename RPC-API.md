@@ -110,12 +110,13 @@ wait. Over HTTP this means:
 - any **intermediate proxy** (or the remote server itself) can drop a connection it
   considers idle before `--wait-timeout` is reached, interrupting the wait.
 
-A send (`send-message`, `send-messages`, `create-session`, `peer-send`) holds the
-response until its final status, up to its `--timeout`: it may wait in the
-session's queue behind another send, and a `peer-send` with files waits up to
-468 s by default. A client-side timeout (exit `7` for `--remote`) or an exit `5`
-does not prove that the send failed: check the session (for `peer-send`, the
-Peers outbox in the UI) before sending again.
+A send (`send-message`, `send-messages`, `create-session`, `peer-send`,
+`peer-retry`) holds the response until its final status, up to its `--timeout`:
+it may wait in the session's queue behind another send, and a `peer-send` with
+files, or a `peer-retry` of a stored message with files, waits up to 468 s by
+default. A client-side timeout (exit `7` for `--remote`) or an exit `5` does not
+prove that the send failed: check the session (for `peer-send` and `peer-retry`,
+`peer-message` or the Peers outbox in the UI) before sending again.
 
 Keep `--wait-timeout` modest and resume from the returned cursor, or raise the
 relevant client/proxy idle limits.

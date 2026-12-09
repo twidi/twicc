@@ -1,5 +1,5 @@
 <script setup>
-import { remoteUiErrors } from '../../i18n/remoteMessages.js'
+import { remoteUiErrors, remoteUiMessage } from '../../i18n/remoteMessages.js'
 import { localUiMessage, resolveUiMessage } from '../../i18n/uiMessages'
 import { useI18n } from 'vue-i18n'
 const { t } = useI18n()
@@ -13,7 +13,9 @@ const { t } = useI18n()
  *
  * Also the read-back surface for a resolved message (reopened from the inbox
  * history): an already-delivered one offers the delivery pickers again (wrong
- * target picked, draft cleared), a refused or outbound one is read-only.
+ * target picked, draft cleared), a refused one is read-only. An outbound one is
+ * read-only too, except a failed send, which shows its reason and can be sent
+ * again by hand (same row, same body: the receiver never stores it twice).
  *
  * The store summary paints the reading shell immediately. REST then loads the
  * full text without attachment bytes; attachment blocks have a separate,
@@ -125,6 +127,11 @@ const selectedSessionId = ref(null)
 // The mounted SessionPicker: scrolls a seeded reply target into view.
 const sessionPickerRef = ref(null)
 const markingDone = ref(false)
+// Retry of a failed outbound send. Not `busy`: a send with large attachments
+// can take minutes, and the dialog must stay closable meanwhile — the row's
+// new status arrives through the store anyway.
+const retrying = ref(false)
+const retryError = ref('')
 // The dialog stays mounted between openings (App.vue): a fresh action select
 // per opening guarantees it starts on the placeholder, whatever the previous
 // opening left in the element's own state.
@@ -174,6 +181,30 @@ const attachmentPrompt = computed(() => t('peer.review.attachmentPrompt', { coun
 const attachmentsLost = computed(() =>
     isResolved.value && detail.value?.purged && (detail.value?.attachments_meta?.length || 0) > 0
 )
+
+/** A failed outbound send: its reason, and whether it can go out again. The
+ *  backend applies the same rules (`retry_peer_message`); these only decide
+ *  what the dialog offers. */
+const isOutboundFailed = computed(() => detail.value?.direction === 'out' && detail.value?.status === 'failed')
+const failureReason = computed(() =>
+    detail.value?.error ? remoteUiMessage(detail.value, detail.value.error, 'error_ui_message') : null,
+)
+const retryBlockedText = computed(() => {
+    if (!isOutboundFailed.value) return ''
+    if (detail.value.purged && (detail.value.attachments_meta?.length || 0) > 0) return t('peer.review.retryPurged')
+    // Before the peer list arrives, nothing is known: the backend checks anyway.
+    if (peersStore.loaded && peersStore.getPeerById(detail.value.peer_id)?.state !== 'active') {
+        return t('peer.review.retryPeerInactive')
+    }
+    return ''
+})
+// A send failure leaves the row `failed` with its new reason, already shown
+// above the button: only the other refusals need their own callout.
+// `peer_broken` counts only when the peer rejected the send (the row then
+// carries `peer_rejected_token`): the check before the send returns it too,
+// and that refusal leaves the row unchanged.
+const SEND_FAILURE_CODES = new Set(['unreachable', 'send_failed'])
+const PEER_REJECTED_ERROR = 'peer_rejected_token'
 // Header and routing read exactly like an inbox row (PeerInboxRow.vue): same
 // arrow, same colours, same labelled "<verb> session “…” in <project>" line.
 // The two surfaces show the same facts; they must not describe them twice, in
@@ -525,6 +556,20 @@ function summaryForMessage(messageId) {
     return peersStore.messages.find(message => String(message.id) === String(messageId)) || null
 }
 
+// An outbound row changes under the open dialog — a retry, the peer's answer —
+// and only the store hears it (`peer_message_updated`). Its delivery fields
+// follow the summary; the loaded text and attachments stay.
+const liveOutboundSummary = computed(() => {
+    if (detail.value?.direction !== 'out') return null
+    return summaryForMessage(detail.value.id)
+})
+watch(liveOutboundSummary, (summary) => {
+    if (!summary || !detail.value || String(detail.value.id) !== String(summary.id)) return
+    const { status, error, error_ui_message, purged } = summary
+    if (status === detail.value.status && error === detail.value.error) return
+    detail.value = { ...detail.value, status, error, error_ui_message, purged }
+})
+
 function summaryShell(summary) {
     if (!summary) return null
     return {
@@ -713,6 +758,8 @@ watch(() => [props.open, props.messageId], async ([open, messageId]) => {
     attachmentsState.value = initialAttachmentsState(summary)
     note.value = ''
     actionError.value = ''
+    retryError.value = ''
+    retrying.value = false
     mode.value = null
     // Seeded from the store summary, which already carries the routing: the
     // pickers paint their suggestion at once. Read here rather than left to
@@ -1102,6 +1149,30 @@ async function markDone() {
     if (shouldClose) emit('close')
 }
 
+/** Send a failed outbound message again. No short deadline: the backend
+ *  answers once the peer did, and a large attachment takes its time. The
+ *  status shown follows the store meanwhile. */
+async function retrySend() {
+    const messageId = props.messageId
+    retryError.value = ''
+    retrying.value = true
+    try {
+        const response = await apiFetch(`/api/peer-messages/${messageId}/retry/`, { method: 'POST' })
+        if (response.ok || props.messageId !== messageId) return
+        const payload = await response.json().catch(() => null)
+        if (props.messageId !== messageId) return
+        const codes = (payload?.errors || []).map(error => error.code)
+        const shownAbove = (code) => SEND_FAILURE_CODES.has(code)
+            || (code === 'peer_broken' && detail.value?.error === PEER_REJECTED_ERROR)
+        if (codes.length && codes.every(shownAbove)) return
+        retryError.value = errorText(payload)
+    } catch {
+        if (props.messageId === messageId) retryError.value = localUiMessage('peer.review.errors.network')
+    } finally {
+        if (props.messageId === messageId) retrying.value = false
+    }
+}
+
 function onHide(event) {
     if (event.target !== dialogRef.value) return
     if (busy.value) {
@@ -1296,6 +1367,23 @@ function onHide(event) {
             <wa-callout v-if="attachmentsLost" variant="warning" size="small">
                 {{ $t('peer.review.lostAttachments', { count: detail.attachments_meta.length }, detail.attachments_meta.length) }}
             </wa-callout>
+
+            <!-- A failed send: why, and the way to send it again. -->
+            <template v-if="isOutboundFailed || retrying">
+                <wa-callout v-if="isOutboundFailed" variant="danger" size="small" class="pr-send-failed">
+                    <span class="pr-send-failed__line">{{ $t('peer.review.sendFailed', { peer: peerName }) }}</span>
+                    <span v-if="failureReason" class="pr-send-failed__line">{{ $t('peer.review.sendFailedReason', { reason: resolveUiMessage(failureReason) }) }}</span>
+                </wa-callout>
+                <p v-if="retryBlockedText" class="pr-explainer">{{ retryBlockedText }}</p>
+                <div v-else class="pr-retry">
+                    <wa-button size="small" variant="brand" :loading="retrying" :disabled="retrying" @click="retrySend">
+                        <wa-icon slot="start" name="rotate-right"></wa-icon>
+                        {{ $t('peer.review.retrySend') }}
+                    </wa-button>
+                    <span class="pr-retry__hint">{{ $t('peer.review.retryHint', { peer: peerName }) }}</span>
+                </div>
+                <wa-callout v-if="retryError" variant="danger" size="small" class="pr-action-error">{{ resolveUiMessage(retryError) }}</wa-callout>
+            </template>
 
             <!-- Actions -->
             <template v-if="canDeliver">
@@ -1671,6 +1759,16 @@ function onHide(event) {
 .pr-attach-project { flex: 0 1 18rem; min-width: 12rem; }
 
 .pr-purged { color: var(--wa-color-text-quiet); font-size: 0.85rem; }
+.pr-send-failed { margin: var(--wa-space-s) 0; }
+.pr-send-failed__line { display: block; }
+.pr-retry {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--wa-space-xs) var(--wa-space-s);
+    margin: var(--wa-space-s) 0;
+}
+.pr-retry__hint { color: var(--wa-color-text-quiet); font-size: 0.85rem; }
 /* Three kinds of text share this dialog and must not read alike: the routing
    line is metadata (quiet, small), this is a FORM LABEL (normal colour, at
    text size), and the explainer below is a side note (quiet, italic). */
