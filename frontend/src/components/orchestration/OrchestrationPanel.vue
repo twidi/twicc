@@ -16,9 +16,15 @@ const { t } = useI18n()
 //
 // Each time bar uses the direct parent's span at activation or refresh. A separate 30s clock
 // updates durations only while the panel is visible and a displayed node is working.
-import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, useId, provide } from 'vue'
-import { useResizeObserver } from '@vueuse/core'
+//
+// Each view renders its tree as a flat list of rows (``buildTreeRows``, utils/orchestrationRows.js), one card per
+// row, in its own VirtualScroller: only the rows near the viewport are mounted, whatever the tree size. The content
+// around the cards (the loading / empty states, the error banner, the "Spawned by" line, the hidden-session note,
+// the empty lines) is made of rows too, so the scroller measures it like the cards. The collapse state of the
+// cards lives here (a card unmounts when it scrolls away). Spec: docs/plans/2026-12-09-orchestration-virtual-scroller-design.md.
+import { ref, reactive, computed, watch, nextTick, onUnmounted, useId, provide } from 'vue'
 import { useRoute } from 'vue-router'
+import VirtualScroller from '../virtual-scroller/VirtualScroller.vue'
 import OrchestrationNode from './OrchestrationNode.vue'
 import AgentTreeNode from './AgentTreeNode.vue'
 import OrchestrationSummary from './OrchestrationSummary.vue'
@@ -32,6 +38,7 @@ import {
     bucketOfProcessState, computeTimeline, computeTreeGeometry, cumulativeSeconds, countBuckets, findSubtree, flattenTree, isoMs, parentOf, pruneTree,
     reuseUnchangedMap, reuseUnchangedNodes, reuseUnchangedTree,
 } from '../../utils/orchestrationView'
+import { buildTreeRows } from '../../utils/orchestrationRows.js'
 import { sessionRouteLocation } from '../../utils/sessionRoute'
 import { SESSION_TREE_CONTEXT, AGENT_TREE_CONTEXT } from './orchestrationKeys.js'
 import { useVisibleComputed } from './useVisibleComputed.js'
@@ -105,11 +112,12 @@ const agentComputed = useVisibleComputed(agentsActive)
 const agentTree = agentComputed(previous => store.getAgentTree(props.sessionId, previous), [])
 
 // ── Lazy mounting, kept alive ───────────────────────────────────────────────
-// Rendering a long list (100+ subagents, 250 sessions) is synchronous: done in the task of the click, it
-// would keep the browser from painting the switch's new selection until every card is rendered. So a view's
-// body is mounted the first time it is selected, AFTER the paint (a light placeholder stands in meanwhile),
-// then stays mounted and is only toggled with ``v-show``: going back is instant and the fresh data patches it.
-// The view shown when the panel opens is mounted at once: ``panelActive`` itself waits for the tab's paint.
+// Rendering the cards of a view is synchronous: done in the task of the click, it would keep the browser from
+// painting the switch's new selection until they are rendered. So a view's cards are listed (``mountedViews``)
+// the first time it is selected, AFTER the paint: until then its scroller holds a light placeholder row. The
+// scroller then stays mounted and is only toggled with ``v-show``: going back is instant, the fresh data patches
+// it, and the scroller restores its own position (it saves its anchor when hidden, see useVirtualScroll).
+// The view shown when the panel opens is listed at once: ``panelActive`` itself waits for the tab's paint.
 const mountedViews = reactive({ sessions: false, agents: false })
 let mountToken = 0
 watch([panelActive, view], async ([active, shown], previous) => {
@@ -198,6 +206,87 @@ const agentTotalCost = agentComputed(() => agentToolbarCost(store, props.session
 // Nothing to show yet: the ``/subagents/`` snapshot never landed and no agent is cached. Once it has, an empty
 // list means "No subagent.".
 const agentsPending = agentComputed(() => !agentNodes.value.length && !store.areSubagentsLoaded(props.sessionId))
+
+// ── Rows: what each view's scroller lists ───────────────────────────────────
+// Collapsed node ids, one set per view. Every node starts expanded; a node keeps its state while it is pruned
+// ("Show inactive"), hidden under a collapsed ancestor or scrolled away (its card unmounts), for as long as the
+// panel is mounted.
+const collapsed = { sessions: reactive(new Set()), agents: reactive(new Set()) }
+function toggleCollapsed(name, id) {
+    const set = collapsed[name]
+    if (set.has(id)) set.delete(id)
+    else set.add(id)
+}
+// The content around the cards, as constant rows (frozen: their identity never changes, so the scroller never
+// re-patches them for nothing). Each kind has its own key, so a measured height never stands for another kind.
+const stateRow = (key, state, icon, message) => Object.freeze({ key, type: 'state', state, icon, message })
+const emptyLineRow = (key, icon, message) => Object.freeze({ key, type: 'empty-line', icon, message })
+const ROWS = Object.freeze({
+    loadingTopology: stateRow('state:loading-topology', 'loading', null, 'session.orchestration.loadingTopology'),
+    noData: stateRow('state:no-data', 'empty', 'sitemap', 'session.orchestration.noData'),
+    loadingSubagents: stateRow('state:loading-subagents', 'loading', null, 'session.orchestration.loadingSubagents'),
+    noSubagent: stateRow('state:no-subagent', 'empty', 'robot', 'session.orchestration.noSubagent'),
+    parent: Object.freeze({ key: 'parent', type: 'parent' }),
+    note: Object.freeze({ key: 'note', type: 'note' }),
+    noSpawnedSessions: emptyLineRow('empty-line:no-spawned', 'diagram-project', 'session.orchestration.noSpawnedSessions'),
+    noLiveSessions: emptyLineRow('empty-line:no-live', 'diagram-project', 'session.orchestration.noLiveSessions'),
+    noRunningSubagent: emptyLineRow('empty-line:no-running', 'robot', 'session.orchestration.noRunningSubagent'),
+})
+// The error banner's row, one per message (``error`` holds an i18n key).
+const errorRows = new Map()
+function errorRow(message) {
+    if (!errorRows.has(message)) errorRows.set(message, Object.freeze({ key: 'error', type: 'error', message }))
+    return errorRows.get(message)
+}
+// The previous array when every row is the same object at the same place: the scroller then has nothing to do.
+const sameRows = (previous, rows) => !!previous && previous.length === rows.length && rows.every((row, i) => row === previous[i])
+const rowKey = item => item.key
+
+// The cards' rows, only once the view is listed. Unchanged rows keep their objects (``previous``).
+const sessionTreeRows = sessionComputed(previous => (mountedViews.sessions && shownSubtree.value
+    ? buildTreeRows([shownSubtree.value], { isCollapsed: id => collapsed.sessions.has(id), previous })
+    : []), [])
+const agentTreeRows = agentComputed(previous => (mountedViews.agents
+    ? buildTreeRows(shownAgentTree.value, { isCollapsed: id => collapsed.agents.has(id), previous })
+    : []), [])
+// Each view's list. Like the rest of the view's data, it stops updating while the view is hidden.
+const sessionListItems = sessionComputed((previous) => {
+    let rows
+    // Spinner until the first snapshot lands (not only while a request is in flight: the first read can start late).
+    if (!mountedViews.sessions || (!topology.value && !error.value)) rows = [ROWS.loadingTopology]
+    else {
+        const before = []
+        const after = []
+        // A failed read never replaces a tree already shown: the banner sits above it.
+        if (error.value) before.push(errorRow(error.value))
+        if (subtree.value) {
+            if (parentNode.value) before.push(ROWS.parent)
+            if (showHiddenNote.value) before.push(ROWS.note)
+            if (!subtree.value.children.length) after.push(ROWS.noSpawnedSessions)
+            else if (!shownSubtree.value.children.length) after.push(ROWS.noLiveSessions)
+        } else if (topology.value) after.push(ROWS.noData)
+        rows = before.length || after.length ? before.concat(sessionTreeRows.value, after) : sessionTreeRows.value
+    }
+    return sameRows(previous, rows) ? previous : rows
+}, [ROWS.loadingTopology])
+const agentListItems = agentComputed((previous) => {
+    let rows
+    if (!mountedViews.agents || agentsPending.value) rows = [ROWS.loadingSubagents]
+    else if (!agentNodes.value.length) rows = [ROWS.noSubagent]
+    else rows = agentTreeRows.value.length ? agentTreeRows.value : [ROWS.noRunningSubagent]
+    return sameRows(previous, rows) ? previous : rows
+}, [ROWS.loadingSubagents])
+// The look of a row's wrapper. Vertical spacing lives in the rows (the scroller lays them out from 0): the list's
+// padding in the first and last rows, and the gap above every other row. A card owns its gap (treeNode.css),
+// except the tree's first card, which follows the rows before it like any other row.
+function rowClass(item, index, items) {
+    return {
+        'orch-row--node': item.type === 'node',
+        'orch-row--first': index === 0,
+        'orch-row--last': index === items.length - 1,
+        'orch-row--spaced': index > 0 && (item.type !== 'node' || item.isFirst),
+    }
+}
 
 // ── Time bars: each node relative to its direct parent ──────────────────────
 // The current session's own span anchors the first level in BOTH views: it is the first card of the sessions
@@ -403,54 +492,22 @@ watch(hasAgents, (has, had) => {
 })
 
 // ── Scroll-to-edge buttons ──────────────────────────────────────────────────
-// Shown only when the list actually scrolls. The scrolling element is ``.orch-content`` in the wide layout
-// and ``.orch-frame`` in the narrow one (below 480px the header scrolls away with the body), so both are
-// checked; the one that does not scroll just reports no overflow. The trees are observed too: in the wide
-// layout the content box keeps its size while the tree inside grows, so it would never notify by itself.
-// Each view has its own tree ref. A hidden view (``display: none``) contributes no height to the scrollers
-// and its observer reports a 0 size: that only triggers a harmless re-check, which reads the (visible)
-// frame and content boxes, so the result always follows the shown view.
-const frameEl = ref(null)
-const contentEl = ref(null)
-const sessionsTreeEl = ref(null)
-const agentsTreeEl = ref(null)
-const hasOverflow = ref(false)
+// Shown only when the shown view's list actually scrolls. Each view has its own scroller, which keeps its own
+// position when hidden and shown again.
+const sessionsScrollerRef = ref(null)
+const agentsScrollerRef = ref(null)
 const scrollBottomButtonId = useId()
 const scrollTopButtonId = useId()
-
-function updateOverflow() {
-    if (!panelActive.value) return
-    hasOverflow.value = [frameEl.value, contentEl.value].some(
-        el => el && el.scrollHeight > el.clientHeight + 1,
-    )
-}
-useResizeObserver([frameEl, contentEl, sessionsTreeEl, agentsTreeEl], updateOverflow)
-// Data changes that alter the list's height without necessarily resizing an observed box.
-watch(
-    [panelActive, view, () => mountedViews.sessions, () => mountedViews.agents, loading, error, topology, () => sessionNodes.value.length, () => agentNodes.value.length],
-    () => nextTick(updateOverflow),
-    { flush: 'post' },
-)
-// Both views share the scrollers, so each view remembers its own scroll position: the position of the view
-// being left is saved before the switch renders, and the newly shown view gets back its own (the top the
-// first time).
-const scrollMemory = { sessions: { content: 0, frame: 0 }, agents: { content: 0, frame: 0 } }
-watch(view, (_shown, left) => {
-    if (!left || !scrollMemory[left]) return
-    scrollMemory[left].content = contentEl.value?.scrollTop ?? 0
-    scrollMemory[left].frame = frameEl.value?.scrollTop ?? 0
-}, { flush: 'pre' })
-watch(view, (shown) => {
-    const saved = scrollMemory[shown] ?? { content: 0, frame: 0 }
-    if (contentEl.value) contentEl.value.scrollTop = saved.content
-    if (frameEl.value) frameEl.value.scrollTop = saved.frame
-}, { flush: 'post' })
-onMounted(() => nextTick(updateOverflow))
+const shownScroller = () => (view.value === 'agents' ? agentsScrollerRef.value : sessionsScrollerRef.value)
+const hasOverflow = visibleComputed(() => {
+    const scroller = shownScroller()
+    return !!scroller && scroller.scrollableHeight > scroller.viewportHeight + 1
+}, false)
 
 function scrollListTo(toBottom) {
-    for (const el of [contentEl.value, frameEl.value]) {
-        el?.scrollTo({ top: toBottom ? el.scrollHeight : 0, behavior: 'smooth' })
-    }
+    const scroller = shownScroller()
+    if (toBottom) scroller?.scrollToBottom({ behavior: 'smooth' })
+    else scroller?.scrollToTop({ behavior: 'smooth' })
 }
 
 onUnmounted(() => {
@@ -466,7 +523,7 @@ onUnmounted(() => {
 
 <template>
     <div class="orchestration-panel">
-        <div ref="frameEl" class="orch-frame">
+        <div class="orch-frame">
             <div class="orch-header">
                 <div class="orch-toolbar">
                     <SegmentedControl
@@ -510,66 +567,154 @@ onUnmounted(() => {
                 <OrchestrationSummary v-if="summary" v-bind="summary" :show-costs="showCosts" />
             </div>
 
-            <div ref="contentEl" class="orch-content">
-                <!-- Edge-to-edge scroll buttons, only when the list scrolls: "down" opens the list,
-                     "up" closes it (its twin sits after the views). -->
-                <Transition name="orch-scroll-fade">
-                    <wa-button
-                        v-if="hasOverflow"
-                        :id="scrollBottomButtonId"
-                        class="orch-scroll-btn orch-scroll-btn--top floating-over-text"
-                        size="small"
-                        variant="neutral"
-                        appearance="filled"
-                        :aria-label="$t('session.orchestration.scrollBottom')"
-                        @click="scrollListTo(true)"
-                    >
-                        <wa-icon name="arrow-down"></wa-icon>
-                    </wa-button>
-                </Transition>
-                <AppTooltip
-                    v-if="hasOverflow"
-                    :for="scrollBottomButtonId"
-                    placement="left"
-                >{{ $t('session.orchestration.scrollBottom') }}</AppTooltip>
-                <!-- Both views stay mounted once shown (v-show); a view not mounted yet shows a placeholder. -->
-                <div v-show="view === 'agents'" class="orch-view">
-                    <div v-if="!mountedViews.agents || agentsPending" class="orch-state">
-                        <wa-spinner></wa-spinner>
-                        <span>{{ $t('session.orchestration.loadingSubagents') }}</span>
-                    </div>
-                    <div v-else-if="agentNodes.length" ref="agentsTreeEl" class="orch-tree">
-                        <AgentTreeNode
-                            v-for="node in shownAgentTree"
-                            :key="node.id"
-                            :node="node"
-                            :session-id="sessionId"
-                            :project-id="projectId"
-                        />
-                        <div v-if="!shownAgentTree.length" class="orch-empty-line">
-                            <wa-icon name="robot"></wa-icon>
-                            {{ $t('session.orchestration.noRunningSubagent') }}
+            <!-- Both views stay mounted once shown (v-show), each in its own scroller; a view not listed yet shows a
+                 placeholder row. -->
+            <div v-show="view === 'agents'" class="orch-view">
+                <VirtualScroller
+                    ref="agentsScrollerRef"
+                    class="orch-list"
+                    data-view="agents"
+                    :items="agentListItems"
+                    :item-key="rowKey"
+                    :min-item-height="120"
+                    :follow-bottom="false"
+                    prevent-auto-scroll-to-bottom
+                    keep-anchor-on-items-change
+                >
+                    <template #before>
+                        <!-- Edge-to-edge scroll buttons, only when the list scrolls: "down" floats over the top-right
+                             corner of the list and scrolls away with it (no room taken); "up" follows the last row. -->
+                        <Transition name="orch-scroll-fade">
+                            <wa-button
+                                v-if="hasOverflow && view === 'agents'"
+                                :id="scrollBottomButtonId"
+                                class="orch-scroll-btn orch-scroll-btn--top floating-over-text"
+                                size="small"
+                                variant="neutral"
+                                appearance="filled"
+                                :aria-label="$t('session.orchestration.scrollBottom')"
+                                @click="scrollListTo(true)"
+                            >
+                                <wa-icon name="arrow-down"></wa-icon>
+                            </wa-button>
+                        </Transition>
+                        <AppTooltip
+                            v-if="hasOverflow && view === 'agents'"
+                            :for="scrollBottomButtonId"
+                            placement="left"
+                        >{{ $t('session.orchestration.scrollBottom') }}</AppTooltip>
+                    </template>
+                    <template #default="{ item, index }">
+                        <div class="orch-row" :class="rowClass(item, index, agentListItems)">
+                            <AgentTreeNode
+                                v-if="item.type === 'node'"
+                                :node="item.node"
+                                :row="item"
+                                :session-id="sessionId"
+                                :project-id="projectId"
+                                @toggle="toggleCollapsed('agents', item.id)"
+                            />
+                        <div
+                            v-else-if="item.type === 'state'"
+                            class="orch-state"
+                            :class="{ 'orch-state-empty': item.state === 'empty' }"
+                        >
+                            <wa-spinner v-if="item.state === 'loading'"></wa-spinner>
+                            <wa-icon v-else :name="item.icon"></wa-icon>
+                            <span>{{ $t(item.message) }}</span>
                         </div>
-                    </div>
-                    <div v-else class="orch-state orch-state-empty">
-                        <wa-icon name="robot"></wa-icon>
-                        <span>{{ $t('session.orchestration.noSubagent') }}</span>
-                    </div>
-                </div>
-                <div v-show="view === 'sessions'" class="orch-view">
-                    <!-- Spinner until the first snapshot lands (not only while a request is in flight: the first read can start late). -->
-                    <div v-if="!mountedViews.sessions || (!topology && !error)" class="orch-state">
-                        <wa-spinner></wa-spinner>
-                        <span>{{ $t('session.orchestration.loadingTopology') }}</span>
-                    </div>
-                    <template v-else>
-                        <!-- A failed read never replaces a tree already shown: the banner sits above it. -->
-                        <wa-callout v-if="error" variant="danger" size="small">
-                            <wa-icon slot="icon" name="triangle-exclamation"></wa-icon>
-                            {{ $t(error) }}
-                        </wa-callout>
-                        <template v-if="subtree">
-                            <div v-if="parentNode" class="orch-parent">
+                        <div v-else-if="item.type === 'empty-line'" class="orch-empty-line">
+                            <wa-icon :name="item.icon"></wa-icon>
+                            {{ $t(item.message) }}
+                        </div>
+                        </div>
+                    </template>
+                    <template #after>
+                        <Transition name="orch-scroll-fade">
+                            <wa-button
+                                v-if="hasOverflow && view === 'agents'"
+                                :id="scrollTopButtonId"
+                                class="orch-scroll-btn orch-scroll-btn--bottom floating-over-text"
+                                size="small"
+                                variant="neutral"
+                                appearance="filled"
+                                :aria-label="$t('session.orchestration.scrollTop')"
+                                @click="scrollListTo(false)"
+                            >
+                                <wa-icon name="arrow-up"></wa-icon>
+                            </wa-button>
+                        </Transition>
+                        <AppTooltip
+                            v-if="hasOverflow && view === 'agents'"
+                            :for="scrollTopButtonId"
+                            placement="left"
+                        >{{ $t('session.orchestration.scrollTop') }}</AppTooltip>
+                    </template>
+                </VirtualScroller>
+            </div>
+            <div v-show="view === 'sessions'" class="orch-view">
+                <VirtualScroller
+                    ref="sessionsScrollerRef"
+                    class="orch-list"
+                    data-view="sessions"
+                    :items="sessionListItems"
+                    :item-key="rowKey"
+                    :min-item-height="120"
+                    :follow-bottom="false"
+                    prevent-auto-scroll-to-bottom
+                    keep-anchor-on-items-change
+                >
+                    <template #before>
+                        <!-- Edge-to-edge scroll buttons, only when the list scrolls: "down" floats over the top-right
+                             corner of the list and scrolls away with it (no room taken); "up" follows the last row. -->
+                        <Transition name="orch-scroll-fade">
+                            <wa-button
+                                v-if="hasOverflow && view === 'sessions'"
+                                :id="scrollBottomButtonId"
+                                class="orch-scroll-btn orch-scroll-btn--top floating-over-text"
+                                size="small"
+                                variant="neutral"
+                                appearance="filled"
+                                :aria-label="$t('session.orchestration.scrollBottom')"
+                                @click="scrollListTo(true)"
+                            >
+                                <wa-icon name="arrow-down"></wa-icon>
+                            </wa-button>
+                        </Transition>
+                        <AppTooltip
+                            v-if="hasOverflow && view === 'sessions'"
+                            :for="scrollBottomButtonId"
+                            placement="left"
+                        >{{ $t('session.orchestration.scrollBottom') }}</AppTooltip>
+                    </template>
+                    <template #default="{ item, index }">
+                        <div class="orch-row" :class="rowClass(item, index, sessionListItems)">
+                            <OrchestrationNode
+                                v-if="item.type === 'node'"
+                                :node="item.node"
+                                :row="item"
+                                :current-session-id="sessionId"
+                                @toggle="toggleCollapsed('sessions', item.id)"
+                            />
+                        <div
+                            v-else-if="item.type === 'state'"
+                            class="orch-state"
+                            :class="{ 'orch-state-empty': item.state === 'empty' }"
+                        >
+                            <wa-spinner v-if="item.state === 'loading'"></wa-spinner>
+                            <wa-icon v-else :name="item.icon"></wa-icon>
+                            <span>{{ $t(item.message) }}</span>
+                        </div>
+                        <div v-else-if="item.type === 'empty-line'" class="orch-empty-line">
+                            <wa-icon :name="item.icon"></wa-icon>
+                            {{ $t(item.message) }}
+                        </div>
+                            <!-- A failed read never replaces a tree already shown: the banner is a row above it. -->
+                            <wa-callout v-else-if="item.type === 'error'" variant="danger" size="small">
+                                <wa-icon slot="icon" name="triangle-exclamation"></wa-icon>
+                                {{ $t(item.message) }}
+                            </wa-callout>
+                            <div v-else-if="item.type === 'parent'" class="orch-parent">
                                 <wa-icon name="arrow-turn-up" class="orch-parent-icon"></wa-icon>
                                 <i18n-t scope="global" keypath="session.orchestration.spawnedBy" tag="span" class="orch-parent-label" style="display: contents">
                                     <template #parent>
@@ -581,51 +726,35 @@ onUnmounted(() => {
                                     </template>
                                 </i18n-t>
                             </div>
-                            <div v-if="showHiddenNote" class="orch-note">
+                            <div v-else-if="item.type === 'note'" class="orch-note">
                                 <i18n-t scope="global" keypath="session.orchestration.hiddenNote">
                                     <template #icon><wa-icon name="eye-slash" class="orch-note-icon"></wa-icon></template>
                                 </i18n-t>
                             </div>
-                            <div ref="sessionsTreeEl" class="orch-tree">
-                                <OrchestrationNode
-                                    :node="shownSubtree"
-                                    :current-session-id="sessionId"
-                                />
-                            </div>
-                            <div v-if="!subtree.children.length" class="orch-empty-line">
-                                <wa-icon name="diagram-project"></wa-icon>
-                                {{ $t('session.orchestration.noSpawnedSessions') }}
-                            </div>
-                            <div v-else-if="!shownSubtree.children.length" class="orch-empty-line">
-                                <wa-icon name="diagram-project"></wa-icon>
-                                {{ $t('session.orchestration.noLiveSessions') }}
-                            </div>
-                        </template>
-                        <div v-else-if="topology" class="orch-state orch-state-empty">
-                            <wa-icon name="sitemap"></wa-icon>
-                            <span>{{ $t('session.orchestration.noData') }}</span>
                         </div>
                     </template>
-                </div>
-                <Transition name="orch-scroll-fade">
-                    <wa-button
-                        v-if="hasOverflow"
-                        :id="scrollTopButtonId"
-                        class="orch-scroll-btn floating-over-text"
-                        size="small"
-                        variant="neutral"
-                        appearance="filled"
-                        :aria-label="$t('session.orchestration.scrollTop')"
-                        @click="scrollListTo(false)"
-                    >
-                        <wa-icon name="arrow-up"></wa-icon>
-                    </wa-button>
-                </Transition>
-                <AppTooltip
-                    v-if="hasOverflow"
-                    :for="scrollTopButtonId"
-                    placement="left"
-                >{{ $t('session.orchestration.scrollTop') }}</AppTooltip>
+                    <template #after>
+                        <Transition name="orch-scroll-fade">
+                            <wa-button
+                                v-if="hasOverflow && view === 'sessions'"
+                                :id="scrollTopButtonId"
+                                class="orch-scroll-btn orch-scroll-btn--bottom floating-over-text"
+                                size="small"
+                                variant="neutral"
+                                appearance="filled"
+                                :aria-label="$t('session.orchestration.scrollTop')"
+                                @click="scrollListTo(false)"
+                            >
+                                <wa-icon name="arrow-up"></wa-icon>
+                            </wa-button>
+                        </Transition>
+                        <AppTooltip
+                            v-if="hasOverflow && view === 'sessions'"
+                            :for="scrollTopButtonId"
+                            placement="left"
+                        >{{ $t('session.orchestration.scrollTop') }}</AppTooltip>
+                    </template>
+                </VirtualScroller>
             </div>
         </div>
     </div>
@@ -701,16 +830,39 @@ onUnmounted(() => {
     color: var(--wa-color-brand-60);
 }
 
-.orch-content {
-    /* Anchor of the floating "scroll to bottom" button (it scrolls with the content). */
-    position: relative;
+.orch-view {
+    /* Bounds its scroller (``height: 100%``): without a bounded height, the scroller would grow to its content and
+       mount every row. v-show only toggles its display. */
     flex: 1;
     min-height: 0;
-    overflow: auto;
-    padding: var(--wa-space-m);
     display: flex;
     flex-direction: column;
-    gap: var(--wa-space-s);
+}
+
+/* A view's scroller is the scroll container of its list (and the anchor of the floating "scroll to bottom"
+   button: the scroller is ``position: relative``). The rows are laid out from 0: the vertical spacing lives in
+   the rows (``.orch-row--*``), only the horizontal padding sits here. */
+.orch-list {
+    flex: 1;
+    min-height: 0;
+    padding-inline: var(--wa-space-m);
+}
+
+.orch-row--first {
+    padding-top: var(--wa-space-m);
+}
+
+.orch-row--last {
+    padding-bottom: var(--wa-space-m);
+}
+
+/* The gap above a row that is not a card (a card owns its gap, see treeNode.css) or that is the tree's first card. */
+.orch-row--spaced {
+    padding-top: var(--wa-space-s);
+}
+
+.orch-row--node {
+    line-height: 1.5;
 }
 
 /* The "Spawned by" line: the parent's title is the only link. */
@@ -764,22 +916,6 @@ a.orch-parent-link:hover {
     margin-inline: 0.1em;
 }
 
-.orch-view {
-    /* A view's wrapper keeps the content's own column layout (v-show only toggles its display). */
-    display: flex;
-    flex-direction: column;
-    gap: var(--wa-space-s);
-    flex: none;
-}
-
-.orch-tree {
-    display: flex;
-    flex-direction: column;
-    /* Top-level roots: same gap as between sibling cards (2 * --orch-pad). */
-    gap: calc(2 * var(--wa-space-2xs));
-    line-height: 1.5;
-}
-
 .orch-empty-line {
     display: flex;
     align-items: center;
@@ -807,7 +943,7 @@ a.orch-parent-link:hover {
 /* Scroll-to-edge buttons: same look as the Plan tab's "scroll to top" (FilePane.vue
    .preview-action-btn / .preview-scroll-top-btn, scoped there, hence repeated here): a small round
    button, subtle at rest and solid on hover, on the translucent .floating-over-text surface
-   (styles/transcript-tokens.css). Unlike it, they are in the flow, right-aligned. */
+   (styles/transcript-tokens.css). Unlike it, they sit in the list's scroller, right-aligned. */
 .orch-scroll-btn {
     align-self: flex-end;
     flex: none;
@@ -815,12 +951,18 @@ a.orch-parent-link:hover {
     transition: opacity 0.15s ease;
 }
 /* The top button ("scroll to bottom") takes no line of its own: it floats over the top-right corner of the
-   list, in the content's padding band, and scrolls away with the content. */
+   list, in the first row's padding band, and scrolls away with the list. */
 .orch-scroll-btn--top {
     position: absolute;
     top: var(--wa-space-2xs);
     right: var(--wa-space-2xs);
     z-index: 2;
+}
+/* The bottom button ("scroll to top") follows the last row: the same gap above it as between rows (the last row
+   ends with the list's bottom padding), and the list's bottom padding below it. */
+.orch-scroll-btn--bottom {
+    margin-top: calc(var(--wa-space-s) - var(--wa-space-m));
+    margin-bottom: var(--wa-space-m);
 }
 .orch-scroll-btn:hover {
     opacity: 1;
@@ -840,14 +982,16 @@ a.orch-parent-link:hover {
 }
 
 /* Narrow pane: the header is no longer fixed — it scrolls away with the body, so a short pane keeps room for
-   the cards. */
+   the cards. The frame scrolls, so the list grows to its content (the parent selector outweighs the scroller's
+   own ``height`` and ``overflow-y``). */
 @container orch (max-width: 480px) {
     .orch-frame {
         display: block;
         overflow: auto;
     }
 
-    .orch-content {
+    .orch-view > .orch-list {
+        height: auto;
         overflow: visible;
     }
 }

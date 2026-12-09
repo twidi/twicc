@@ -3,57 +3,29 @@
    so each component keeps its own scope while the look is defined once — the two trees must not drift.
    Everything specific to one tree stays in that component's own scoped block.
 
-   Connectors: a child's vertical line sits ``--orch-inset`` inside the parent card's left edge and runs
-   down to the last child's elbow; each child has an elbow from that line to its card's left edge, at the
-   middle of the title line. The collapse button no longer anchors anything. */
+   Rows: each card is one row of the panel's virtual scroller (no nesting). The row is indented by its depth
+   (``--orow-depth``, set by the card from its TreeRow): a card starts at ``depth × (--orch-inset + --orch-elbow-w)``.
+   Every row but the list's first has the one gap above it, whether it follows its parent card or a sibling's
+   subtree. Connectors (OrchestrationRowGuides.vue, which reads the variables below): a child's vertical line sits
+   ``--orch-inset`` inside the parent card's left edge and runs down to the last child's elbow; each child has an
+   elbow from that line to its card's left edge, at the middle of the title line. The guides span the whole row,
+   its top gap included, so a child's line still touches the card above. */
 .onode {
     --orch-line-w: 2px;
     --orch-line-c: var(--wa-color-neutral-border-normal);
     --orch-inset: 0.8rem;
     --orch-elbow-w: 1rem;
     --orch-pad: var(--wa-space-2xs);
-    /* A child's top padding (the single gap above it) + card top padding + half of the title line. */
+    /* A row's top padding (the single gap above it) + card top padding + half of the title line. */
     --orch-elbow-y: calc(2 * var(--orch-pad) + var(--wa-space-xs) + 0.75rem);
     position: relative;
-}
-
-.onode-kids {
-    margin-left: var(--orch-inset);
-}
-
-/* The child's top padding is the one gap above it, whether it follows its parent card or a sibling's subtree.
-   Its vertical line spans the whole box, padding included, so it still touches the parent card. */
-.onode-kids > .onode {
-    padding-left: var(--orch-elbow-w);
+    padding-left: calc(var(--orow-depth, 0) * (var(--orch-inset) + var(--orch-elbow-w)));
     padding-top: calc(2 * var(--orch-pad));
 }
 
-.onode-kids > .onode::before {
-    content: '';
-    position: absolute;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    width: var(--orch-line-w);
-    background: var(--orch-line-c);
-    transform: translateX(-50%);
-}
-
-/* The last child stops the vertical line at its own elbow. */
-.onode-kids > .onode:last-child::before {
-    bottom: auto;
-    height: var(--orch-elbow-y);
-}
-
-.onode-kids > .onode::after {
-    content: '';
-    position: absolute;
-    left: 0;
-    top: var(--orch-elbow-y);
-    width: var(--orch-elbow-w);
-    height: var(--orch-line-w);
-    background: var(--orch-line-c);
-    transform: translateY(-50%);
+/* The list's first row: no gap above it (a root, which has no connector). */
+.onode.is-first {
+    padding-top: 0;
 }
 
 /* ── The card ───────────────────────────────────────────────────────────── */
@@ -69,12 +41,6 @@
     background: var(--orch-card-bg);
     box-shadow: var(--orch-card-shadow);
     transition: opacity 0.15s ease;
-    /* A tree can hold hundreds of cards (18k elements for 800 subagents). Off-screen cards skip style and
-       layout, so showing the tab lays out the visible cards only: measured 2.2 s → 0.27 s before the first
-       paint. The browser remembers each card's real size once rendered; 8rem (a typical card) stands in
-       until then. Tooltips and popovers live in the top layer: the paint containment does not clip them. */
-    content-visibility: auto;
-    contain-intrinsic-size: auto 8rem;
 }
 
 /* The current session (first card of the sessions tree): a brand outline, no badge. */

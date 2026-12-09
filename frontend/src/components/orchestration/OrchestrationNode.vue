@@ -1,12 +1,14 @@
 <script setup>
 import { useI18n } from 'vue-i18n'
 const { t } = useI18n()
-// One session card of the Orchestration tree, rendered recursively. The card: title (link) + process-state
-// icon, agent-settings summary + project, time bar, dates/duration/turns/context with the cost at the right,
+// One session card of the Orchestration tree: one row of the panel's virtual scroller, its children are rows of
+// their own (``buildTreeRows``, utils/orchestrationRows.js). The card: title (link) + process-state icon,
+// agent-settings summary + project, time bar, dates/duration/turns/context with the cost at the right,
 // annotations. The left border carries the state bucket. Hidden sessions are dimmed and not linked.
 // Non-hidden titles link to the session; the layout is shared with AgentTreeNode through treeNode.css.
-// Self-references for recursion via filename.
-import { ref, inject } from 'vue'
+// The row gives the indentation and the connectors (OrchestrationRowGuides). The collapse state lives in the
+// panel: the toggle only emits ``toggle``.
+import { inject } from 'vue'
 import { useRoute } from 'vue-router'
 import CostDisplay from '../ui/CostDisplay.vue'
 import AppTooltip from '../ui/AppTooltip.vue'
@@ -14,6 +16,7 @@ import AgentSettingsSummaryView from '../message/AgentSettingsSummaryView.vue'
 import ProjectBadge from '../project/ProjectBadge.vue'
 import OrchestrationAnnotations from './OrchestrationAnnotations.vue'
 import OrchestrationTimeBar from './OrchestrationTimeBar.vue'
+import OrchestrationRowGuides from './OrchestrationRowGuides.vue'
 import { getProviderHelpers, getProviderStore } from '../../providers'
 import { formatDate, formatDuration } from '../../utils/date'
 import { sessionRouteLocation } from '../../utils/sessionRoute'
@@ -31,11 +34,15 @@ const props = defineProps({
     node: { type: Object, required: true },
     // Id of the session the Orchestration tab belongs to (outlined).
     currentSessionId: { type: String, default: null },
+    // TreeRow (utils/orchestrationRows.js): depth, connectors, expanded state. Read-only.
+    row: { type: Object, required: true },
 })
+const emit = defineEmits(['toggle'])
 // Each computed returns only this card's value. Unchanged values prevent an
 // unrelated map update from rendering the card. Stopped durations do not read now.
+// Seeded: a card the scroller mounts while its view is suspended still shows current data.
 const { active, nodesById, timeline, now } = inject(SESSION_TREE_CONTEXT)
-const visibleComputed = useVisibleComputed(active)
+const visibleComputed = useVisibleComputed(active, { seedWhenHidden: true })
 const showCosts = visibleComputed(() => settingsStore.areCostsShown)
 
 // Process-state vocabulary from the topology payload. ``dead`` shows NO icon (a stopped session is the
@@ -180,13 +187,10 @@ const geometry = visibleComputed(() => timeline.value?.geometry?.[props.node.id]
 const barTitle = visibleComputed(() => (startLabel.value
     ? (endLabel.value ? `${startLabel.value} → ${endLabel.value}` : startLabel.value)
     : null))
-
-// Expand/collapse this node's children (default expanded). Local: it changes nothing else on the page.
-const expanded = ref(true)
 </script>
 
 <template>
-    <div class="onode">
+    <div class="onode" :class="{ 'is-first': row.isFirst }" :style="{ '--orow-depth': row.depth }">
         <div
             class="ocard"
             :class="{ 'is-current': isCurrent, 'is-hidden': isHidden }"
@@ -225,12 +229,12 @@ const expanded = ref(true)
                     v-if="hasChildren"
                     type="button"
                     class="ocard-toggle"
-                    :aria-expanded="expanded"
-                    :aria-label="expanded ? $t('session.orchestration.collapse') : $t('session.orchestration.expand')"
-                    @click="expanded = !expanded"
+                    :aria-expanded="row.expanded"
+                    :aria-label="row.expanded ? $t('session.orchestration.collapse') : $t('session.orchestration.expand')"
+                    @click="emit('toggle')"
                 >
                     <span>{{ descendantCount }}</span>
-                    <wa-icon :name="expanded ? 'chevron-down' : 'chevron-right'"></wa-icon>
+                    <wa-icon :name="row.expanded ? 'chevron-down' : 'chevron-right'"></wa-icon>
                 </button>
             </div>
 
@@ -284,14 +288,7 @@ const expanded = ref(true)
             <OrchestrationAnnotations v-if="hasAnnotations" :annotations="annotations" />
         </div>
 
-        <div v-if="hasChildren && expanded" class="onode-kids">
-            <OrchestrationNode
-                v-for="child in node.children"
-                :key="child.id"
-                :node="child"
-                :current-session-id="currentSessionId"
-            />
-        </div>
+        <OrchestrationRowGuides :row="row" />
     </div>
 </template>
 

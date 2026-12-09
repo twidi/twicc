@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as Vue from 'vue'
-import { compileComponent, makeRenderer, flush, row, descendants, deferred } from '../../../tests/helpers/scrollerComponentHarness.js'
+import { compileComponent, makeRenderer, flush, row, descendants, deferred, virtualScroller } from '../../../tests/helpers/scrollerComponentHarness.js'
 import * as view from '../../utils/orchestrationView.js'
 import * as links from '../../utils/agentLinkIndex.js'
 import * as metrics from '../../utils/agentTreeMetrics.js'
@@ -10,6 +10,7 @@ import * as background from '../../utils/backgroundWork.js'
 import * as labels from '../../utils/agentLabel.js'
 import * as keys from './orchestrationKeys.js'
 import * as visibility from './useVisibleComputed.js'
+import * as rows from '../../utils/orchestrationRows.js'
 
 const START = '2026-10-07T10:00:00Z'
 const END = '2026-10-07T10:01:00Z'
@@ -21,11 +22,13 @@ const Annotations = compileComponent(new URL('./OrchestrationAnnotations.vue', i
     '@vueuse/core': { useResizeObserver: () => {} }, './AnnotationTreeLevel.vue': AnnotationLevel,
     '../../directives/vPopoverFocusFix': { vPopoverFocusFix: {} }, '../../utils/orchestrationView': view,
 })
+const Guides = compileComponent(new URL('./OrchestrationRowGuides.vue', import.meta.url), { '../../utils/orchestrationRows.js': rows })
 const inert = { render: () => null }
+const passthrough = { setup: (_, { slots }) => () => slots.default?.() }
 const route = { name: 'project', params: { projectId: 'p' }, query: {} }
 const helpers = { getEffectiveContextMax: () => 1000, getChoiceLabel: () => '1K', getSummaryParts: () => [] }
 
-function fixture(t, { agents = false, active = true, both = false } = {}) {
+function fixture(t, { agents = false, active = true, both = false, agentCount = 0 } = {}) {
     t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: NOW })
     const local = Vue.reactive(links.agentLinkState())
     const state = Vue.reactive({ sessions: { root: { provider: 'claude', created_at: START, last_new_content_at: END } }, processStates: {} })
@@ -44,6 +47,11 @@ function fixture(t, { agents = false, active = true, both = false } = {}) {
                 startedAt: START, stoppedAt: END, metrics: { selfCost: 1, totalCost: 1, userMessageCount: 2 }, displayName: id })
         }
         state.processStates.live = { state: 'assistant_turn', synthetic: true }
+        // Extra stopped subagents under the root, listed after the three above (later start).
+        for (let i = 0; i < agentCount; i++) {
+            links.setAgentLink(local, 'root', `spawn-extra-${i}`, { agentId: `extra-${i}`, rootSessionId: 'root',
+                startedAt: END, stoppedAt: END, metrics: { selfCost: 1, totalCost: 1 }, displayName: `extra-${i}` })
+        }
     }
     const node = id => ({ id, session: { project_id: 'p', provider: 'claude', title: id, created_at: START,
         last_new_content_at: END, total_cost: 1, user_message_count: 2 }, process: { state: id === 'live' ? 'assistant_turn' : 'dead' }, subtree_total_cost: 1 })
@@ -71,26 +79,40 @@ function fixture(t, { agents = false, active = true, both = false } = {}) {
     const SessionNode = compileComponent(new URL('./OrchestrationNode.vue', import.meta.url), {
         ...common, '../message/AgentSettingsSummaryView.vue': inert, '../project/ProjectBadge.vue': inert,
         './OrchestrationAnnotations.vue': Annotations, '../../utils/backgroundWork': background,
+        './OrchestrationRowGuides.vue': Guides,
     })
     const AgentNode = compileComponent(new URL('./AgentTreeNode.vue', import.meta.url), {
         ...common, '../../stores/data': { useDataStore: () => store }, '../ui/ProviderIcon.vue': inert,
         '../../utils/agentLabel': labels, '../../utils/agentTreeMetrics': metrics,
+        './OrchestrationRowGuides.vue': Guides,
     })
+    // The real scroller, with each instance's props and attrs recorded (``scrollerProps``).
+    const scrollers = []
+    const Scroller = virtualScroller()
+    const setupScroller = Scroller.setup
+    Scroller.setup = (scrollerProps, context) => {
+        scrollers.push({ props: scrollerProps, attrs: context.attrs })
+        return setupScroller(scrollerProps, context)
+    }
     const Summary = compileComponent(new URL('./OrchestrationSummary.vue', import.meta.url), common)
     const Panel = compileComponent(new URL('./OrchestrationPanel.vue', import.meta.url), {
         ...common, '@vueuse/core': { useResizeObserver: () => {} },
         '../../stores/data': { useDataStore: () => store }, './OrchestrationNode.vue': SessionNode,
         './AgentTreeNode.vue': AgentNode, './OrchestrationSummary.vue': Summary,
         './OrchestrationTabActivity.vue': inert, '../ui/SegmentedControl.vue': Switch,
-        '../../utils/agentTreeMetrics': metrics,
+        '../../utils/agentTreeMetrics': metrics, '../virtual-scroller/VirtualScroller.vue': Scroller,
+        '../../utils/orchestrationRows.js': rows,
+        // The fake renderer has no CSS transitions (no classList, no computed style): the edge buttons fade with none.
+        vue: { ...Vue, Transition: passthrough },
     })
-    const { renderer, root } = makeRenderer(140, element => {
+    const decorate = element => {
         element.style = {}; element.offsetTop = 0; element.clientWidth = 400
         element.querySelectorAll = selector => descendants(element, n =>
             String(n.props.class ?? '').split(' ').includes(selector.slice(1).split(':')[0])
             && (!selector.includes(':not') || !String(n.props.class).includes('is-hidden')))
         element.querySelector = selector => element.querySelectorAll(selector)[0] ?? null
-    })
+    }
+    const { renderer, root } = makeRenderer(140, decorate)
     const instances = new Map(), updates = new Map()
     const props = Vue.reactive({ sessionId: 'root', projectId: 'p', hasSpawnTree: both || !agents, active })
     const app = renderer.createApp({ render: () => Vue.h(Panel, props) })
@@ -127,6 +149,26 @@ function fixture(t, { agents = false, active = true, both = false } = {}) {
         process(id, value) { payload.nodes.find(n => n.id === id).process = value },
         remove(id) { payload.nodes = payload.nodes.filter(n => n.id !== id); payload.tree.children = payload.tree.children.filter(n => n.id !== id) },
         async refresh() { descendants(root, n => n.type === 'wa-button' && n.props.title === 'Refresh')[0].props.onClick(); await flush() },
+        // The "Show inactive" switch, as the user flips it.
+        setShowInactive(value) { descendants(root, n => n.type === 'wa-switch')[0].props.onChange({ target: { checked: value } }) },
+        // The props the panel gives to a view's scroller ('sessions' | 'agents').
+        scrollerProps(name) { return scrollers.find(s => s.attrs['data-view'] === name)?.props },
+        // One subagent card mounted alone, with the fixture's store and a context whose view is ``active`` or not.
+        mountAgentCard(id, { active: cardActive = true } = {}) {
+            const tree = links.buildAgentTree(local, 'root')
+            const cardRow = rows.buildTreeRows(tree, { isCollapsed: () => false }).find(r => r.id === id)
+            const card = makeRenderer(140, decorate)
+            const cardApp = card.renderer.createApp({
+                setup() {
+                    Vue.provide(keys.AGENT_TREE_CONTEXT, { active: Vue.ref(cardActive), timeline: Vue.ref({ geometry: {} }), now: Vue.ref(Date.now()) })
+                    return () => Vue.h(AgentNode, { node: cardRow.node, row: cardRow, sessionId: 'root', projectId: 'p' })
+                },
+            })
+            cardApp.component('RouterLink', row)
+            cardApp.mount(card.root)
+            t.after(() => cardApp.unmount())
+            return { root: card.root, get text() { return text(card.root) } }
+        },
         text(id) { return text(instances.get(id).$el.children[0]) },
         bar(id) { return descendants(instances.get(id).$el.children[0], n => String(n.props.class).includes('otime-fill'))[0]?.props.style },
         toggle(id) { descendants(instances.get(id).$el.children[0], n => n.type === 'button' && n.props.class === 'ocard-toggle')[0].props.onClick() },
@@ -221,7 +263,7 @@ test('session stop and restart preserve collapsed branches and restart the clock
     assert.equal(f.updates.get('live') ?? 0, 0)
     f.process('live', { state: 'assistant_turn' }); await f.refresh()
     assert.ok(f.text('live').includes('now'))
-    assert.equal(descendants(f.instances.get('branch').$el, n => n.props.class === 'onode-kids').length, 0)
+    assert.ok(!f.instances.has('finished') || f.instances.get('finished').$.isUnmounted)
     const restarted = f.text('live')
     t.mock.timers.tick(30_000); await flush()
     assert.notEqual(f.text('live'), restarted)
@@ -326,7 +368,7 @@ test('hidden subagent cards suspend store calculations and resume with current d
     assert.ok(f.text('live').includes('Updated agent'))
     assert.ok(!f.text('live').includes('now'))
     assert.ok(f.instances.has('new'))
-    assert.equal(descendants(f.instances.get('branch').$el, n => n.props.class === 'onode-kids').length, 0)
+    assert.ok(!f.instances.has('finished') || f.instances.get('finished').$.isUnmounted)
 })
 
 test('subagent duration ticks do not change the snapshot scale of stopped bars', async t => {
@@ -340,12 +382,20 @@ test('subagent duration ticks do not change the snapshot scale of stopped bars',
     assert.notDeepEqual(f.bar('branch'), before)
 })
 
-test('switching to sessions suspends the mounted subagent view and retains scroll', async t => {
+test('switching to sessions suspends the mounted subagent view, each view keeping its own scroller', async t => {
     const f = fixture(t, { agents: true, both: true }); await f.paint(); await f.switchView('agents')
     f.toggle('branch'); await flush()
-    const content = descendants(f.root, n => n.props.class === 'orch-content')[0]
-    content.scrollTop = 120
+    // One scroll container per view: the fake renderer never hides an element, so the real hide / restore of
+    // the position (the scroller's auto-suspend) is checked by hand; here, a position set on one list must
+    // stay on it and leave the other list alone.
+    const list = name => descendants(f.root, n => String(n.props.class ?? '').includes('orch-list') && n.props['data-view'] === name)
+    assert.equal(list('agents').length, 1)
+    assert.equal(list('sessions').length, 1)
+    const agentsList = list('agents')[0], sessionsList = list('sessions')[0]
+    assert.notEqual(agentsList, sessionsList)
+    agentsList.scrollTop = 120
     await f.switchView('sessions'); f.updates.clear()
+    assert.equal(sessionsList.scrollTop, 0)
     const agent = f.instances.get('live'), before = f.text('live'), treeReads = f.treeReads
     f.state.sessions.live = { self_cost: 9, total_cost: 9 }
     await flush()
@@ -355,8 +405,9 @@ test('switching to sessions suspends the mounted subagent view and retains scrol
     await f.switchView('agents')
     assert.equal(f.instances.get('live'), agent)
     assert.ok(f.text('live').includes('9.00'))
-    assert.equal(content.scrollTop, 120)
-    assert.equal(descendants(f.instances.get('branch').$el, n => n.props.class === 'onode-kids').length, 0)
+    assert.equal(agentsList.scrollTop, 120)
+    assert.equal(sessionsList.scrollTop, 0)
+    assert.ok(!f.instances.has('finished') || f.instances.get('finished').$.isUnmounted)
 })
 
 test('the sessions poll stops while the subagent view is selected', async t => {
@@ -440,4 +491,44 @@ test('unmount cancels a queued metrics refresh after a late link', async t => {
     await flush(); f.unmount()
     pending.resolve(); await flush()
     assert.equal(reads, 1)
+})
+
+
+test('only the rows near the viewport mount, whatever the tree size', async t => {
+    const f = fixture(t, { agents: true, agentCount: 60 }); await f.paint()
+    const mounted = [...f.instances.values()].filter(i => !i.$.isUnmounted).length
+    assert.ok(mounted > 0 && mounted < 20, `${mounted} cards mounted`)
+})
+
+test('the collapse state survives the pruning and the unmount of the collapsed card', async t => {
+    const f = fixture(t, { agents: true }); await f.paint()
+    f.toggle('branch'); await flush()
+    f.setShowInactive(false); await flush()
+    assert.ok(f.instances.get('branch').$.isUnmounted, 'the pruned card unmounts')
+    f.setShowInactive(true); await flush()
+    assert.ok(!f.instances.has('finished') || f.instances.get('finished').$.isUnmounted)
+    const toggle = descendants(f.instances.get('branch').$el, n => n.props.class === 'ocard-toggle')[0]
+    assert.equal(toggle.props['aria-expanded'], false)
+})
+
+test('a card mounted while its view is suspended shows current data', async t => {
+    const f = fixture(t, { agents: true, active: false }); await flush()
+    const card = f.mountAgentCard('live', { active: false })
+    assert.ok(card.text.includes('live'))
+})
+
+test('the error banner is a row above the tree and the list asks to keep its anchor', async t => {
+    const f = fixture(t); await f.paint()
+    t.mock.method(globalThis, 'fetch', async () => ({ ok: false, status: 500 }))
+    await f.refresh()
+    assert.ok(text(f.root).includes('Failed to load the orchestration topology.'))
+    assert.ok(!f.instances.get('live').$.isUnmounted, 'the tree stays under the banner')
+    const scrollers = descendants(f.root, n => n.props.class?.includes?.('virtual-scroller'))
+    assert.ok(scrollers.length >= 1)
+    const props = f.scrollerProps('sessions')
+    assert.equal(props.keepAnchorOnItemsChange, true)
+    assert.equal(props.followBottom, false)
+    assert.equal(props.preventAutoScrollToBottom, true)
+    const banner = props.items.findIndex(item => item.type === 'error')
+    assert.ok(banner >= 0 && banner < props.items.findIndex(item => item.type === 'node'), 'the banner row comes before the cards')
 })

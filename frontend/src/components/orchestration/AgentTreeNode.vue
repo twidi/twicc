@@ -1,21 +1,24 @@
 <script setup>
 import { useI18n } from 'vue-i18n'
 const { t } = useI18n()
-// One subagent card of the Orchestration tree, rendered recursively. Same card as OrchestrationNode
-// (treeNode.css): title + working robot, the model the subagent last used, time bar, dates/duration/turns/
-// context with the cost at the right. What an agent has no equivalent of — settings, project, annotations —
-// is simply absent. A stopped subagent shows no icon; there is no ``background`` badge.
+// One subagent card of the Orchestration tree: one row of the panel's virtual scroller, its children are rows of
+// their own (``buildTreeRows``, utils/orchestrationRows.js). Same card as OrchestrationNode (treeNode.css):
+// title + working robot, the model the subagent last used, time bar, dates/duration/turns/context with the
+// cost at the right. What an agent has no equivalent of — settings, project, annotations — is simply absent.
+// A stopped subagent shows no icon; there is no ``background`` badge. The row gives the indentation and the
+// connectors (OrchestrationRowGuides); the collapse state lives in the panel: the toggle only emits ``toggle``.
 //
 // The tree comes from the agent-link cache (``buildAgentTree``), kept live by the WS ``agent_link_created`` /
 // ``agent_stopped`` events, so this view needs no polling of its own. Numbers come from the agent's own
 // ``Session`` row when it is loaded (live), else from the ``metrics`` block / ``model`` of the ``/subagents/``
 // snapshot — historical agents have no row in the store.
-import { ref, inject } from 'vue'
+import { inject } from 'vue'
 import { useRoute } from 'vue-router'
 import AppTooltip from '../ui/AppTooltip.vue'
 import CostDisplay from '../ui/CostDisplay.vue'
 import ProviderIcon from '../ui/ProviderIcon.vue'
 import OrchestrationTimeBar from './OrchestrationTimeBar.vue'
+import OrchestrationRowGuides from './OrchestrationRowGuides.vue'
 import { useDataStore } from '../../stores/data'
 import { useSettingsStore } from '../../stores/settings'
 import { getProviderHelpers } from '../../providers'
@@ -37,9 +40,13 @@ const props = defineProps({
     // The session that owns the tree (the root of every agent route here).
     sessionId: { type: String, required: true },
     projectId: { type: String, required: true },
+    // TreeRow (utils/orchestrationRows.js): depth, connectors, expanded state. Read-only.
+    row: { type: Object, required: true },
 })
+const emit = defineEmits(['toggle'])
+// Seeded: a card the scroller mounts while its view is suspended still shows current data.
 const { active, timeline, now } = inject(AGENT_TREE_CONTEXT)
-const visibleComputed = useVisibleComputed(active)
+const visibleComputed = useVisibleComputed(active, { seedWhenHidden: true })
 const showCosts = visibleComputed(() => settingsStore.areCostsShown)
 
 const entry = visibleComputed(() => props.node.entry)
@@ -130,12 +137,10 @@ const geometry = visibleComputed(() => timeline.value?.geometry?.[props.node.id]
 const barTitle = visibleComputed(() => (startLabel.value
     ? (endLabel.value ? `${startLabel.value} → ${endLabel.value}` : startLabel.value)
     : null))
-
-const expanded = ref(true)
 </script>
 
 <template>
-    <div class="onode">
+    <div class="onode" :class="{ 'is-first': row.isFirst }" :style="{ '--orow-depth': row.depth }">
         <div class="ocard" :style="{ '--ocard-border': borderColor }">
             <div class="ocard-head">
                 <span class="ocard-title">
@@ -153,12 +158,12 @@ const expanded = ref(true)
                     v-if="hasChildren"
                     type="button"
                     class="ocard-toggle"
-                    :aria-expanded="expanded"
-                    :aria-label="expanded ? $t('session.orchestration.collapse') : $t('session.orchestration.expand')"
-                    @click="expanded = !expanded"
+                    :aria-expanded="row.expanded"
+                    :aria-label="row.expanded ? $t('session.orchestration.collapse') : $t('session.orchestration.expand')"
+                    @click="emit('toggle')"
                 >
                     <span>{{ descendantCount }}</span>
-                    <wa-icon :name="expanded ? 'chevron-down' : 'chevron-right'"></wa-icon>
+                    <wa-icon :name="row.expanded ? 'chevron-down' : 'chevron-right'"></wa-icon>
                 </button>
             </div>
 
@@ -208,15 +213,7 @@ const expanded = ref(true)
             </div>
         </div>
 
-        <div v-if="hasChildren && expanded" class="onode-kids">
-            <AgentTreeNode
-                v-for="child in node.children"
-                :key="child.id"
-                :node="child"
-                :session-id="sessionId"
-                :project-id="projectId"
-            />
-        </div>
+        <OrchestrationRowGuides :row="row" />
     </div>
 </template>
 
