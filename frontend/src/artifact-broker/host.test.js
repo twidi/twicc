@@ -110,7 +110,7 @@ test('hosts with the same consentKey share one decision per host', async () => {
 
 test('a dismissed participant does not settle the others', async () => {
     const a = makeHost({ documentUrl: 'http://twicc/artifacts/11/index.html', consentKey: 'bookmark:11' })
-    const b = makeHost({ documentUrl: 'http://twicc/artifacts/11/twicc_widget.html', consentKey: 'bookmark:11' })
+    const b = makeHost({ documentUrl: 'http://twicc/artifacts/11/twicc_widgets/b.html', consentKey: 'bookmark:11' })
     const ra = track(a.host.proxyFetch(get('https://api.example/x')))
     const rb = track(b.host.proxyFetch(get('https://api.example/x')))
     await waitFor(() => a.showPrompt.calls.length === 1 && b.showPrompt.calls.length === 1)
@@ -130,7 +130,7 @@ test('a dismissed participant does not settle the others', async () => {
 test('a joiner still gets a prompt when the first prompt is never answered', async () => {
     const a = makeHost({ documentUrl: 'http://twicc/artifacts/12/index.html', consentKey: 'bookmark:12',
         showPrompt: promptSpy({ honourAbort: false }) })
-    const b = makeHost({ documentUrl: 'http://twicc/artifacts/12/twicc_widget.html', consentKey: 'bookmark:12' })
+    const b = makeHost({ documentUrl: 'http://twicc/artifacts/12/twicc_widgets/b.html', consentKey: 'bookmark:12' })
     const ra = track(a.host.proxyFetch(get('https://api.example/x')))
     await waitFor(() => a.showPrompt.calls.length === 1)
     const rb = track(b.host.proxyFetch(get('https://api.example/x')))
@@ -157,7 +157,7 @@ test('a session grant covers every document of the bookmark', async () => {
 
 test('deny is remembered for the bookmark until reload, once recorded', async () => {
     const a = makeHost({ documentUrl: 'http://twicc/artifacts/14/index.html', consentKey: 'bookmark:14' })
-    const b = makeHost({ documentUrl: 'http://twicc/artifacts/14/twicc_widget.html', consentKey: 'bookmark:14' })
+    const b = makeHost({ documentUrl: 'http://twicc/artifacts/14/twicc_widgets/b.html', consentKey: 'bookmark:14' })
     const ra = track(a.host.proxyFetch(get('https://api.example/x')))
     const rb = track(b.host.proxyFetch(get('https://api.example/x')))
     await waitFor(() => a.showPrompt.calls.length === 1 && b.showPrompt.calls.length === 1)
@@ -167,8 +167,11 @@ test('deny is remembered for the bookmark until reload, once recorded', async ()
     assert.match(rb.error.message, /denied by user/)
     assert.equal(a.denied.length + b.denied.length, 1)
     assert.equal(b.showPrompt.calls[0].signal.aborted, true)
+    // Refused before the preflight: no proxy round trip at all.
+    fetchLog.length = 0
     await assert.rejects(a.host.proxyFetch(get('https://api.example/again')), /denied by user/)
     await assert.rejects(b.host.proxyFetch(get('https://api.example/again')), /denied by user/)
+    assert.equal(fetchLog.filter(entry => entry.proxy === 'preflight').length, 0)
     assert.equal(a.showPrompt.calls.length, 1)
     assert.equal(b.showPrompt.calls.length, 1)
     assert.equal(a.denied.length + b.denied.length, 1)
@@ -263,7 +266,7 @@ test('a request during a Forever persist follows it without a prompt', async () 
     })
     const a = makeHost({ documentUrl: 'http://twicc/artifacts/20/index.html', consentKey: 'bookmark:20',
         bookmarkId: 20, persistAllow })
-    const b = makeHost({ documentUrl: 'http://twicc/artifacts/20/twicc_widget.html', consentKey: 'bookmark:20',
+    const b = makeHost({ documentUrl: 'http://twicc/artifacts/20/twicc_widgets/b.html', consentKey: 'bookmark:20',
         bookmarkId: 20, persistAllow })
     const ra = track(a.host.proxyFetch(get('https://api.example/x')))
     await waitFor(() => a.showPrompt.calls.length === 1)
@@ -280,4 +283,29 @@ test('a request during a Forever persist follows it without a prompt', async () 
     assert.equal(rb.error, undefined)
     assert.equal(b.showPrompt.calls.length, 0)
     assert.equal(persisted.length, 1)
+})
+
+test('a failed Forever persist rejects with its error and grants nothing', async t => {
+    const failure = new Error('persist failed')
+    const warn = t.mock.method(console, 'warn', () => {})
+    const a = makeHost({ documentUrl: 'http://twicc/artifacts/21/index.html', consentKey: 'bookmark:21',
+        bookmarkId: 21, persistAllow: async () => { throw failure } })
+    const b = makeHost({ documentUrl: 'http://twicc/artifacts/21/twicc_widgets/b.html', consentKey: 'bookmark:21',
+        bookmarkId: 21, persistAllow: async () => { throw failure } })
+    const ra = track(a.host.proxyFetch(get('https://api.example/x')))
+    const rb = track(b.host.proxyFetch(get('https://api.example/x')))
+    await waitFor(() => a.showPrompt.calls.length === 1 && b.showPrompt.calls.length === 1)
+    a.showPrompt.calls[0].resolve('forever')
+    await Promise.all([ra.promise, rb.promise])
+    assert.equal(ra.error, failure)
+    assert.equal(rb.error, failure)
+    assert.equal(warn.mock.callCount(), 1)
+    assert.deepEqual(a.denied, [])
+    assert.deepEqual(b.denied, [])
+    // Nothing granted, no denial remembered: the next request prompts again.
+    const r2 = track(b.host.proxyFetch(get('https://api.example/x')))
+    await waitFor(() => b.showPrompt.calls.length === 2)
+    b.showPrompt.calls[1].resolve('session')
+    await r2.promise
+    assert.equal(r2.error, undefined)
 })

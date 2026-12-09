@@ -295,8 +295,11 @@ export function createBrokerHost({ documentUrl, consentKey, getBookmarkId, getAl
                 if (decision === 'forever' && canRemember) {
                     try {
                         await persistAllow(url, target.kind)
-                    } catch {
-                        return 'error'
+                    } catch (error) {
+                        // Nothing granted, nothing denied: every waiting
+                        // request rejects with this error (warned once here).
+                        console.warn('[artifact broker] "Forever" consent could not be saved', error)
+                        return error instanceof Error ? error : new Error('consent could not be saved', { cause: error })
                     }
                 }
                 sessionGranted[key] = { kind: target.kind }
@@ -311,6 +314,7 @@ export function createBrokerHost({ documentUrl, consentKey, getBookmarkId, getAl
             own.then(early => { if (early === ALREADY_ALLOWED) resolve(early) }, reject)
         })
         const settled = outcome.then(decision => {
+            if (decision instanceof Error) throw decision // "Forever" persist failure
             // Only explicit grants grant.
             if (decision !== ALREADY_ALLOWED && decision !== 'session' && decision !== 'forever') {
                 throw new Error('denied by user')
