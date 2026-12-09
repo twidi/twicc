@@ -41,13 +41,13 @@ function promptSpy({ honourAbort = true } = {}) {
 }
 
 function makeHost({ documentUrl, consentKey, showPrompt = promptSpy(), inArtifactsRoot = true,
-    bookmarkId = null, persistAllow, allowedHosts = {} }) {
+    bookmarkId = null, persistAllow, allowedHosts = {}, deniedHosts = {} }) {
     const denied = []
     const host = createBrokerHost({
         documentUrl, consentKey, showPrompt, inArtifactsRoot, persistAllow,
         getBookmarkId: () => bookmarkId,
         getAllowedHosts: () => allowedHosts,
-        getDeniedHosts: () => ({}),
+        getDeniedHosts: () => deniedHosts,
         onDenied: (url, kind) => denied.push([url, kind]),
     })
     return { host, showPrompt, denied }
@@ -323,4 +323,23 @@ test('a failed Forever persist rejects with its error and grants nothing', async
     b.showPrompt.calls[1].resolve('session')
     await r2.promise
     assert.equal(r2.error, undefined)
+})
+
+test('a persisted deny that lands while a request waits refuses it without a prompt', async () => {
+    const deniedHosts = {}
+    const { host, showPrompt } = makeHost({
+        documentUrl: 'http://twicc/artifacts/17/index.html', consentKey: 'bookmark:17', deniedHosts,
+    })
+    const ra = track(host.proxyFetch(get('https://a.example/x')))
+    await waitFor(() => showPrompt.calls.length === 1)
+    const rb = track(host.proxyFetch(get('https://b.example/x')))
+    // B passed the preflight and now waits behind A's prompt.
+    await waitFor(() => fetchLog.some(entry => entry.proxy === 'preflight' && entry.url === 'https://b.example/x'))
+    await new Promise(resolve => setImmediate(resolve))
+    deniedHosts['https://b.example:443'] = { kind: 'public' }
+    showPrompt.calls[0].resolve('session')
+    await Promise.all([ra.promise, rb.promise])
+    assert.equal(ra.error, undefined)
+    assert.match(rb.error.message, /denied by owner/)
+    assert.equal(showPrompt.calls.length, 1)
 })

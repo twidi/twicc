@@ -260,6 +260,13 @@ export function createBrokerHost({ documentUrl, consentKey, getBookmarkId, getAl
         }))
         async function participate() {
             if (entry.settled) return
+            // A persisted deny wins over everything (same rule as `proxyFetch`):
+            // the owner can refuse the host in the bookmark dialog while this
+            // request waits behind another prompt. The catch above leaves the entry.
+            if (deniedNow()[key]) {
+                delete sessionGranted[key]
+                throw new Error('denied by owner')
+            }
             // A grant wins over a remembered "Deny": the bookmark dialog can
             // allow the host after the prompt refused it.
             if (isAllowed(key, target.kind)) { // approved while we waited
