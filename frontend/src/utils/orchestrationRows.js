@@ -10,6 +10,8 @@
 
 /**
  * @typedef {Object} TreeRow
+ * Read-only for consumers: rows and their `through` arrays are shared (between
+ * siblings and across builds) and must not be mutated.
  * @property {string} key - `node:<id>`
  * @property {'node'} type
  * @property {string} id
@@ -49,7 +51,11 @@ function sameThrough(a, b) {
  * @returns {TreeRow[]}
  */
 export function buildTreeRows(roots, { isCollapsed, previous = null }) {
-    const previousByKey = previous?.length ? new Map(previous.map((row) => [row.key, row])) : null
+    let previousByKey = null
+    if (previous?.length) {
+        previousByKey = new Map()
+        for (const row of previous) previousByKey.set(row.key, row)
+    }
     const rows = []
     // `previous` itself is returned only when every row is its row at the same index.
     let samePositions = true
