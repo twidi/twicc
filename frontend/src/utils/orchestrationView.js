@@ -105,6 +105,23 @@ export function flattenTree(node) {
     return [node, ...(node.children ?? []).flatMap(flattenTree)]
 }
 
+// Descendant counts, per node object. Tree nodes are never changed in place: the topology reuse
+// (``reuseUnchangedTree``), the pruning (``pruneTree``) and the agent tree (``buildAgentTree``) all give a
+// changed subtree a new node object, up to the root. So a count holds for the life of its node, and a card
+// mounted again (the Orchestration lists are virtual) reads it without walking the subtree.
+const descendantCounts = new WeakMap()
+
+/** Number of nodes below ``node`` ({ id, children }), at any depth. Unchanged subtrees are not walked again. */
+export function countDescendants(node) {
+    let count = descendantCounts.get(node)
+    if (count === undefined) {
+        count = 0
+        for (const child of node.children ?? []) count += 1 + countDescendants(child)
+        descendantCounts.set(node, count)
+    }
+    return count
+}
+
 /**
  * Copy of ``node`` ({ id, children, ... }) keeping only the nodes ``keep(node)`` accepts and their ancestors;
  * ``null`` when nothing in the subtree qualifies.

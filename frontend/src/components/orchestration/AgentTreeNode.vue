@@ -25,7 +25,7 @@ import { getProviderHelpers } from '../../providers'
 import { getAgentDisplay } from '../../utils/agentLabel'
 import { agentOwnCost, agentSubtreeCost } from '../../utils/agentTreeMetrics'
 import { formatDate, formatDuration } from '../../utils/date'
-import { agentModelLabel, BUCKET_BORDER_COLORS, flattenTree } from '../../utils/orchestrationView'
+import { agentModelLabel, BUCKET_BORDER_COLORS, countDescendants } from '../../utils/orchestrationView'
 import { sessionRouteLocation } from '../../utils/sessionRoute'
 import { AGENT_TREE_CONTEXT } from './orchestrationKeys.js'
 import { useVisibleComputed } from './useVisibleComputed.js'
@@ -51,7 +51,7 @@ const showCosts = visibleComputed(() => settingsStore.areCostsShown)
 
 const entry = visibleComputed(() => props.node.entry)
 const hasChildren = visibleComputed(() => (props.node.children?.length ?? 0) > 0)
-const descendantCount = visibleComputed(() => flattenTree(props.node).length - 1)
+const descendantCount = visibleComputed(() => countDescendants(props.node))
 
 // The name the launcher gave this agent (see utils/agentLabel.js); ``Subagent "<short id>"`` when nothing
 // named it — this tab says "subagent" throughout, to tell these apart from the sessions in the other tree.

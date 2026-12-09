@@ -504,9 +504,14 @@ const hasOverflow = visibleComputed(() => {
     return !!scroller && scroller.scrollableHeight > scroller.viewportHeight + 1
 }, false)
 
+// The bottom: rows not measured yet count at the estimated height, so one scroll to the estimated bottom can stop
+// short of the real one once the last rows mount and measure. ``scrollToEdge`` jumps, waits for the heights to
+// settle and checks, until the bottom holds. It jumps without animation: the scroller gives no end signal for a
+// smooth scroll (a smooth scroll followed by a settle would need a ``scrollend`` listener with user-scroll and
+// no-scroll guards). The top sits at 0 whatever the heights: a smooth scroll lands there.
 function scrollListTo(toBottom) {
     const scroller = shownScroller()
-    if (toBottom) scroller?.scrollToBottom({ behavior: 'smooth' })
+    if (toBottom) scroller?.scrollToEdge('bottom')
     else scroller?.scrollToTop({ behavior: 'smooth' })
 }
 

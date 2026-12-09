@@ -86,13 +86,19 @@ function fixture(t, { agents = false, active = true, both = false, agentCount = 
         '../../utils/agentLabel': labels, '../../utils/agentTreeMetrics': metrics,
         './OrchestrationRowGuides.vue': Guides,
     })
-    // The real scroller, with each instance's props and attrs recorded (``scrollerProps``).
-    const scrollers = []
+    // The real scroller, with each instance's props and attrs recorded (``scrollerProps``), and the edge
+    // navigation calls the panel makes on it (``edgeCalls``: { view, method, args }).
+    const scrollers = [], edgeCalls = []
     const Scroller = virtualScroller()
     const setupScroller = Scroller.setup
     Scroller.setup = (scrollerProps, context) => {
         scrollers.push({ props: scrollerProps, attrs: context.attrs })
-        return setupScroller(scrollerProps, context)
+        const record = (api, method) => (...args) => { edgeCalls.push({ view: context.attrs['data-view'], method, args }); return api[method](...args) }
+        return setupScroller(scrollerProps, { ...context,
+            expose(api) {
+                context.expose({ ...api, ...Object.fromEntries(['scrollToEdge', 'scrollToTop', 'scrollToBottom'].map(m => [m, record(api, m)])) })
+            },
+        })
     }
     const Summary = compileComponent(new URL('./OrchestrationSummary.vue', import.meta.url), common)
     const Panel = compileComponent(new URL('./OrchestrationPanel.vue', import.meta.url), {
@@ -107,6 +113,7 @@ function fixture(t, { agents = false, active = true, both = false, agentCount = 
     })
     const decorate = element => {
         element.style = {}; element.offsetTop = 0; element.clientWidth = 400
+        element.scrollTo = ({ top }) => { element.scrollTop = top }
         element.querySelectorAll = selector => descendants(element, n =>
             String(n.props.class ?? '').split(' ').includes(selector.slice(1).split(':')[0])
             && (!selector.includes(':not') || !String(n.props.class).includes('is-hidden')))
@@ -128,7 +135,7 @@ function fixture(t, { agents = false, active = true, both = false, agentCount = 
     let disposed = false
     const unmount = () => { if (!disposed) { app.unmount(); disposed = true } }
     t.after(unmount)
-    return { state, local, root, props, store, settings, updates, instances, unmount, get reads() { return reads },
+    return { state, local, root, props, store, settings, updates, instances, unmount, edgeCalls, get reads() { return reads },
         get treeReads() { return treeReads }, get sessionReads() { return sessionReads },
         get geometryReads() { return geometryReads }, get panelUpdates() { return panelUpdates },
         // Lets the browser paint: runs the two animation frames a deferred activation or mount waits for.
@@ -151,6 +158,8 @@ function fixture(t, { agents = false, active = true, both = false, agentCount = 
         async refresh() { descendants(root, n => n.type === 'wa-button' && n.props.title === 'Refresh')[0].props.onClick(); await flush() },
         // The "Show inactive" switch, as the user flips it.
         setShowInactive(value) { descendants(root, n => n.type === 'wa-switch')[0].props.onChange({ target: { checked: value } }) },
+        // Clicks an edge button ('Scroll to bottom' | 'Scroll to top'); only the shown view renders them.
+        clickEdge(label) { descendants(root, n => n.type === 'wa-button' && n.props['aria-label'] === label)[0].props.onClick() },
         // The props the panel gives to a view's scroller ('sessions' | 'agents').
         scrollerProps(name) { return scrollers.find(s => s.attrs['data-view'] === name)?.props },
         // One subagent card mounted alone, with the fixture's store and a context whose view is ``active`` or not.
@@ -531,4 +540,18 @@ test('the error banner is a row above the tree and the list asks to keep its anc
     assert.equal(props.preventAutoScrollToBottom, true)
     const banner = props.items.findIndex(item => item.type === 'error')
     assert.ok(banner >= 0 && banner < props.items.findIndex(item => item.type === 'node'), 'the banner row comes before the cards')
+})
+
+test('scroll to bottom settles on the real bottom of the shown list; scroll to top stays smooth', async t => {
+    const f = fixture(t, { agents: true, both: true }); await f.paint(); await f.switchView('agents')
+    assert.equal(descendants(f.root, n => n.props['aria-label'] === 'Scroll to bottom').length, 1, 'one button, in the shown list')
+    f.edgeCalls.length = 0
+    // Unmeasured rows count at the estimated height: one smooth scroll to the estimated bottom can stop short of
+    // the real one. The edge navigation jumps, waits for the measurements and checks, until the bottom holds.
+    f.clickEdge('Scroll to bottom')
+    assert.deepEqual(f.edgeCalls.map(c => [c.view, c.method, c.args[0]]), [['agents', 'scrollToEdge', 'bottom']])
+    f.edgeCalls.length = 0
+    // The top sits at 0 whatever the heights: a smooth scroll lands there.
+    f.clickEdge('Scroll to top')
+    assert.deepEqual(f.edgeCalls.map(c => [c.view, c.method, c.args]), [['agents', 'scrollToTop', [{ behavior: 'smooth' }]]])
 })

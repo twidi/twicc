@@ -21,7 +21,7 @@ import { getProviderHelpers, getProviderStore } from '../../providers'
 import { formatDate, formatDuration } from '../../utils/date'
 import { sessionRouteLocation } from '../../utils/sessionRoute'
 import { backgroundShellsRunningPhrase, userTurnBackgroundShellCount } from '../../utils/backgroundWork'
-import { BUCKET_BORDER_COLORS, bucketOfProcessState, flattenTree } from '../../utils/orchestrationView'
+import { BUCKET_BORDER_COLORS, bucketOfProcessState, countDescendants } from '../../utils/orchestrationView'
 import { useSettingsStore } from '../../stores/settings'
 import { SESSION_TREE_CONTEXT } from './orchestrationKeys.js'
 import { useVisibleComputed } from './useVisibleComputed.js'
@@ -114,7 +114,7 @@ const summaryParts = visibleComputed(() => {
 const ownCost = visibleComputed(() => nodeData.value?.session?.total_cost ?? null)
 const cumulativeCost = visibleComputed(() => nodeData.value?.subtree_total_cost ?? null)
 const hasChildren = visibleComputed(() => (props.node.children?.length ?? 0) > 0)
-const descendantCount = visibleComputed(() => flattenTree(props.node).length - 1)
+const descendantCount = visibleComputed(() => countDescendants(props.node))
 
 const annotations = visibleComputed(() => nodeData.value?.session?.annotations ?? null)
 const hasAnnotations = visibleComputed(() => {

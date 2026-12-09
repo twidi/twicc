@@ -3,7 +3,7 @@ import test from 'node:test'
 
 import {
     agentModelLabel, annotationEntries, annotationValueText, bucketOfProcessState, buildAnnotationTree,
-    computeTimeline, computeTreeGeometry, countBuckets, cumulativeSeconds, findSubtree, flattenAnnotations, flattenTree, isoMs, parentOf, pruneTree,
+    computeTimeline, computeTreeGeometry, countBuckets, countDescendants, cumulativeSeconds, findSubtree, flattenAnnotations, flattenTree, isoMs, parentOf, pruneTree,
     lineIndices, nextFitCount, splitCommonPrefix, reuseUnchangedNodes, reuseUnchangedTree, reuseUnchangedMap,
 } from './orchestrationView.js'
 
@@ -37,6 +37,24 @@ test('findSubtree finds a node at any depth, null when absent or without a tree'
     assert.equal(findSubtree(tree, 'root'), tree)
     assert.equal(findSubtree(tree, 'nope'), null)
     assert.equal(findSubtree(null, 'a'), null)
+})
+
+test('countDescendants counts every node below, and does not walk an unchanged subtree again', () => {
+    // A node whose ``children`` reads are counted: a walk reads them, a cached count does not.
+    let reads = 0
+    const node = (id, children = []) => ({ id, get children() { reads++; return children } })
+    const a = node('a', [node('a1'), node('a2', [node('a2x')])])
+    const b = node('b')
+    assert.equal(countDescendants(node('root', [a, b])), 5)
+    assert.equal(countDescendants(a), 3)
+    assert.equal(countDescendants(b), 0)
+    // A card mounted again on the same node: no walk.
+    reads = 0
+    assert.equal(countDescendants(a), 3)
+    assert.equal(reads, 0)
+    // A new root over the same children (a changed sibling list): only the new root is read.
+    assert.equal(countDescendants(node('root', [a, b, node('c')])), 6)
+    assert.equal(reads, 2, 'the new root and the new leaf, not a or b')
 })
 
 test('flattenTree lists the node first, then its descendants, depth first', () => {
