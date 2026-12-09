@@ -90,6 +90,7 @@ urlpatterns = [
     path("api/composer-attachments/<str:bucket>/<str:attachment_id>/", composer_attachment_views.attachment_detail),
     path("api/home-directory/", views.home_directory),
     path("api/artifact-bookmarks/", views.artifact_bookmark_list),
+    path("api/artifact-bookmarks/widgets/", views.artifact_bookmark_widgets),
     path("api/artifact-bookmarks/<int:bookmark_id>/", views.artifact_bookmark_detail),
     path("api/artifact-bookmarks/<int:bookmark_id>/allowed-hosts/", views.artifact_bookmark_allowed_hosts),
     path("api/artifact-bookmarks/<int:bookmark_id>/denied-hosts/", views.artifact_bookmark_denied_hosts),
