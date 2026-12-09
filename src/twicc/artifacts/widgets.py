@@ -28,6 +28,8 @@ _WIDGET_EXTENSION = ".html"
 _HTML_EXTENSIONS = (".html", ".htm")
 _VALID_SPANS: dict[str, int | str] = {"1": 1, "2": 2, "3": 3, FULL_SPAN: FULL_SPAN}
 _VALID_HEIGHTS = HEIGHT_LEVELS | {"normal"}
+# The start tags that can appear in ``<head>``. Any other one starts the body.
+_HEAD_TAGS = frozenset({"html", "head", "title", "meta", "link", "style", "script", "base", "noscript", "template"})
 
 
 class WidgetInfo(NamedTuple):
@@ -53,7 +55,9 @@ class _WidgetHeadParser(HTMLParser):
         self._meta_seen = False
 
     def handle_starttag(self, tag, attrs):
-        if tag == "body":
+        if tag not in _HEAD_TAGS:
+            # The body started, with or without a ``<body>`` tag: only the head counts
+            # (an ``<svg><title>`` in the body never names the widget).
             raise _HeadDone
         if tag == "title" and not self._title_seen:
             self._title_seen = True
@@ -103,8 +107,9 @@ def _parse_meta_content(content: str) -> tuple[int | str | None, str | None]:
 def parse_widget_head(html: bytes) -> tuple[str | None, int | str | None, str | None]:
     """The ``(title, span, height)`` declared in the head of ``html``.
 
-    Only the first ``MAX_HEAD_BYTES`` bytes are read. The title is the stripped
-    text of the first ``<title>`` (``None`` when empty or absent). ``span`` and
+    Only the first ``MAX_HEAD_BYTES`` bytes are read, and parsing stops at the
+    first start tag that cannot be in ``<head>``. The title is the stripped
+    text of the first head ``<title>`` (``None`` when empty or absent). ``span`` and
     ``height`` come from the first ``<meta name="twicc-widget">``; a missing or
     invalid value is ``None``.
     """
@@ -179,7 +184,6 @@ def discover_widgets(bookmark_file: str, bookmark_name: str) -> list[WidgetInfo]
                 for entry in entries
                 if entry.name.endswith(_WIDGET_EXTENSION)
                 and _is_valid_widget_stem(entry.name[: -len(_WIDGET_EXTENSION)])
-                and entry.path != bookmark_file
                 and entry.is_file(follow_symlinks=False)
             )
     except OSError:

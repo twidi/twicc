@@ -105,6 +105,31 @@ def test_discover_excludes_the_bookmarked_file_and_non_html(tmp_path):
     assert discover_widgets(str(tmp_path / "doc.pdf"), "x") == []
 
 
+def test_discover_ignores_a_body_title(tmp_path):
+    # No ``<body>`` tag and no head ``<title>``: an ``<svg><title>`` in the body is not the name.
+    (tmp_path / "index.html").write_bytes(b"")
+    (tmp_path / "twicc_widgets").mkdir()
+    (tmp_path / "twicc_widgets" / "probe.html").write_bytes(b"<div>hi</div><svg><title>Tip</title></svg>")
+    assert [w.name for w in discover_widgets(str(tmp_path / "index.html"), "x")] == ["probe"]
+
+
+@pytest.mark.parametrize("link", ["twicc_widget.html", "twicc_widgets/a.html", "twicc_widgets"])
+def test_discover_does_not_follow_symlinks(tmp_path, link):
+    outside = tmp_path / "outside"
+    (outside / "twicc_widgets").mkdir(parents=True)
+    (outside / "a.html").write_bytes(b"")
+    (outside / "twicc_widgets" / "a.html").write_bytes(b"")
+    doc_dir = tmp_path / "doc"
+    (doc_dir / "twicc_widgets").mkdir(parents=True)
+    (doc_dir / "index.html").write_bytes(b"")
+    if link == "twicc_widgets":
+        (doc_dir / "twicc_widgets").rmdir()
+        (doc_dir / link).symlink_to(outside / "twicc_widgets")
+    else:
+        (doc_dir / link).symlink_to(outside / "a.html")
+    assert discover_widgets(str(doc_dir / "index.html"), "x") == []
+
+
 def test_endpoint_returns_widgets_per_bookmark(client, bookmark, artifacts_root):
     (artifacts_root / bookmark.session_id / "demo" / "twicc_widget.html").write_bytes(b"<title>W</title>")
     resp = _run(client.get(f"/api/artifact-bookmarks/widgets/?ids={bookmark.id},999999"))
@@ -117,3 +142,5 @@ def test_endpoint_rejects_bad_ids(client):
     assert _run(client.get("/api/artifact-bookmarks/widgets/?ids=a")).status_code == 400
     ids = ",".join(str(i) for i in range(1, 202))
     assert _run(client.get(f"/api/artifact-bookmarks/widgets/?ids={ids}")).status_code == 400
+    # Above the SQLite INTEGER range: a 400, not an overflow in the query.
+    assert _run(client.get(f"/api/artifact-bookmarks/widgets/?ids={2**63}")).status_code == 400
