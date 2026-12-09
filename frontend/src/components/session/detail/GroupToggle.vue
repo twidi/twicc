@@ -73,11 +73,11 @@ function handleClick() {
     margin-bottom: var(--spacing-bottom);
 }
 
-/* The day separator's rule, in the dividers' colour (styles/neutral-tint.css). */
+/* The day separator's rule. */
 .group-toggle-line {
     flex: 1;
     height: 0;
-    border-top: var(--wa-border-width-s) solid var(--divider-color);
+    border-top: var(--wa-border-width-s) solid var(--wa-color-surface-border);
 }
 
 .group-toggle-pill {
