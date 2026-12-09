@@ -5091,16 +5091,22 @@ async def artifact_serve(request, bookmark_id, asset=""):
             if is_write:
                 return JsonResponse({"error": "outside_data"}, status=403)
         elif doc_dir_fs is not None:
-            target = confined_asset_path()
-            # confined_artifact_path realpaths a possibly-not-yet-existing file
-            # fine; None here means escape from the session's artifacts dir.
-            if is_write and target is None:
-                return JsonResponse({"error": "outside_root"}, status=403)
-            if target is not None:
-                handled = await asyncio.to_thread(_dispatch_data_request, request, doc_dir_fs, target)
-                if handled is not None:
-                    return handled
 
+            def resolve_and_dispatch():
+                # One thread hop: the confinement realpaths, the dispatch reads
+                # and writes. confined_artifact_path realpaths a
+                # possibly-not-yet-existing file fine; None here means escape
+                # from the session's artifacts dir.
+                target = confined_asset_path()
+                if target is None:
+                    return JsonResponse({"error": "outside_root"}, status=403) if is_write else None
+                return _dispatch_data_request(request, doc_dir_fs, target)
+
+            handled = await asyncio.to_thread(resolve_and_dispatch)
+            if handled is not None:
+                return handled
+
+    serve_sibling = False
     if asset == "":
         # Root request. An HTML artifact gets the trusted *shell* page (it iframes
         # the artifact's inner doc + mounts the broker), so the dedicated page
@@ -5120,13 +5126,21 @@ async def artifact_serve(request, bookmark_id, asset=""):
     else:
         # A sibling asset, resolved relative to the bookmark's dir. Streamed raw,
         # except an HTML file loaded as a frame or page (a widget document):
-        # wrapped like the artifact document itself (shim + strict CSP).
-        abs_path = confined_asset_path()
+        # wrapped like the artifact document itself (shim + strict CSP). Its
+        # path resolves (realpath) in the serving thread below.
+        abs_path, serve_sibling = None, True
         as_document = is_artifact_document_request(request.headers.get("Sec-Fetch-Dest"))
 
-    if abs_path is None:
+    if abs_path is None and not serve_sibling:
         raise Http404("File not found")
-    response = await asyncio.to_thread(_serve_artifact_file, abs_path, as_document=as_document)
+
+    def resolve_and_serve():
+        path = confined_asset_path() if serve_sibling else abs_path
+        if path is None:
+            return None
+        return _serve_artifact_file(path, as_document=as_document)
+
+    response = await asyncio.to_thread(resolve_and_serve)
     if response is None:
         raise Http404("File not found")
     return response

@@ -413,6 +413,8 @@ const { brokerPrompt, onBrokerDecision } = useArtifactBroker(
                   documentUrl: new URL(htmlPreviewSrc.value, location.href).href,
                   // The bookmark is the consent unit (shared with its widgets).
                   // Read once per bind: not part of the binding identity.
+                  // Bookmarking the file while the preview is open keeps the
+                  // per-document grants until the preview rebinds.
                   consentKey: artifactBookmark.value ? `bookmark:${artifactBookmark.value.id}` : undefined,
                   // Getters, not snapshots: bookmarking / un-bookmarking while the
                   // preview stays open must change whether "Forever" is offered,
