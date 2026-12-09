@@ -66,6 +66,11 @@ function translate(key) {
 /** The stored name of the artifacts board (never shown: the page has its own title). */
 const ARTIFACTS_BOARD_NAME = 'Artifacts'
 
+/** A new, empty artifacts board. */
+function newBoard() {
+    return { id: ARTIFACTS_BOARD_HOME_ID, name: ARTIFACTS_BOARD_NAME, maxColumns: MAX_COLUMNS, modules: [] }
+}
+
 // The ids (as strings) of the existing artifact bookmarks, or null while the full
 // list is not loaded successfully. Set by `main.js` from the data store: this store
 // does not import it (it pulls most of the app, and the tests run under plain Node).
@@ -195,10 +200,7 @@ export const useHomesStore = defineStore('homes', {
 
         /** Create the artifacts board if absent (outside the switcher order). Returns its id. */
         ensureBoard() {
-            if (!this.board) {
-                const board = { id: ARTIFACTS_BOARD_HOME_ID, name: ARTIFACTS_BOARD_NAME, maxColumns: MAX_COLUMNS, modules: [] }
-                this._commit({ ...this.config, homes: [...this.config.homes, board] })
-            }
+            if (!this.board) this._commit({ ...this.config, homes: [...this.config.homes, newBoard()] })
             return ARTIFACTS_BOARD_HOME_ID
         },
 
@@ -314,15 +316,18 @@ export const useHomesStore = defineStore('homes', {
         },
 
         /**
-         * Add a widget module at the end of a custom home or the board. Returns its key,
-         * or null, with no write, when the module would not be kept: an invalid target, a
+         * Add a widget module at the end of a custom home or the board (created, in the same
+         * write, when absent). Returns its key, or null, with no write (and no board created),
+         * when the module would not be kept: an invalid target, a
          * bookmark absent from the loaded bookmark list, a widget already in the home, or a
          * home that holds MAX_MODULES_PER_HOME modules.
          * `span` and `height`: the size the widget declares. `column`, `columns`: see `addModule`.
          */
         addWidgetModule(id, target, { span = 1, height = null, column = null, columns = null } = {}) {
             const widget = cleanWidget(target)
-            const home = this.config.homes[this._customIndex(id)]
+            // The board is created with its first widget, in the same write (a refused add writes nothing).
+            const createBoard = id === ARTIFACTS_BOARD_HOME_ID && !this.board
+            const home = createBoard ? newBoard() : this.config.homes[this._customIndex(id)]
             if (!widget || !home || home.modules.length >= MAX_MODULES_PER_HOME) return null
             const knownBookmarkIds = knownBookmarkIdsProvider()
             if (knownBookmarkIds && !knownBookmarkIds.has(String(widget.bookmarkId))) return null
@@ -332,7 +337,11 @@ export const useHomesStore = defineStore('homes', {
             const module = { key, type: WIDGET_MODULE_TYPE, span: cleanSpan(span), widget }
             const level = cleanHeight(height)
             if (level) module.height = level
-            this._updateCustom(id, (current) => ({ modules: [...withColumns(current.modules, columns), placed(module, column)] }))
+            if (createBoard) {
+                this._commit({ ...this.config, homes: [...this.config.homes, { ...home, modules: withoutDanglingWidgets([placed(module, column)]) }] })
+            } else {
+                this._updateCustom(id, (current) => ({ modules: [...withColumns(current.modules, columns), placed(module, column)] }))
+            }
             return key
         },
 

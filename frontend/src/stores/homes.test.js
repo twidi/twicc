@@ -195,6 +195,27 @@ test('the board is created on demand and never listed', (context) => {
     assert.equal(store.allHomes.some((home) => home.id === id), false)
 })
 
+test('the first widget creates the board in the same single write', (context) => {
+    const { store, sent } = setup(context)
+    known([5])
+    const key = store.addWidgetModule(ARTIFACTS_BOARD_HOME_ID, { bookmarkId: 5, path: 'twicc_widget.html' })
+    assert.ok(key)
+    assert.equal(sent.length, 1)
+    const stored = sent[0].homes.find((home) => home.id === ARTIFACTS_BOARD_HOME_ID)
+    assert.deepEqual(stored.modules.map((module) => module.key), [key])
+    assert.equal(stored.name, 'Artifacts')
+    assert.equal(store.board.modules.length, 1)
+})
+
+test('a refused first widget writes nothing and creates no board', (context) => {
+    const { store, sent } = setup(context)
+    known([5])
+    assert.equal(store.addWidgetModule(ARTIFACTS_BOARD_HOME_ID, { bookmarkId: 6, path: 'twicc_widget.html' }), null)
+    assert.equal(store.addWidgetModule(ARTIFACTS_BOARD_HOME_ID, { bookmarkId: 5, path: 'other.html' }), null)
+    assert.equal(sent.length, 0)
+    assert.equal(store.board, null)
+})
+
 test('a widget is added once per home with its declared size', (context) => {
     const { store } = setup(context)
     known([5])
