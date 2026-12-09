@@ -84,6 +84,18 @@ export function cleanWidget(value) {
     return { bookmarkId, path }
 }
 
+/**
+ * The name of a widget not discovered (yet): its file name without `.html`. For
+ * `twicc_widget.html`, the bookmark's name when known (the backend's own rule for a
+ * widget without a usable `<title>`).
+ */
+export function widgetFallbackName(path, bookmarkName = null) {
+    if (path === SINGLE_WIDGET_PATH && bookmarkName) return bookmarkName
+    const file = String(path ?? '')
+    const name = file.slice(file.lastIndexOf('/') + 1)
+    return name.endsWith(WIDGET_SUFFIX) ? name.slice(0, -WIDGET_SUFFIX.length) : name
+}
+
 /** The identity of a widget module (`"<bookmarkId>:<path>"`), or null for any other module. */
 export function widgetIdentity(module) {
     const widget = module && module.type === WIDGET_MODULE_TYPE ? module.widget : null

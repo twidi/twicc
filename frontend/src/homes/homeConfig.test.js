@@ -14,6 +14,7 @@ import {
     normalizeHomesConfig,
     resolveDefaultHomeId,
     visibleHomes,
+    widgetFallbackName,
 } from './homeConfig.js'
 import { cleanColumn, FULL_SPAN } from './masonry.js'
 import { ARTIFACTS_BOARD_HOME_ID, COMPLETE_HOME_ID, CUSTOM_HOME_ID_PREFIX, DEFAULT_HOME_ID, OFFICIAL_HOMES } from './officialHomes.js'
@@ -213,4 +214,13 @@ test('a home keeps its first MAX_MODULES_PER_HOME valid modules, like the backen
     assert.equal(modules.length, MAX_MODULES_PER_HOME)
     assert.equal(modules[0].key, 'w0')
     assert.equal(modules.at(-1).key, `w${MAX_MODULES_PER_HOME - 1}`)
+})
+
+test('an undiscovered widget is named after its file, or its bookmark for twicc_widget.html', () => {
+    assert.equal(widgetFallbackName('twicc_widgets/sales.html'), 'sales')
+    assert.equal(widgetFallbackName('twicc_widgets/a b.html', 'Report'), 'a b')
+    assert.equal(widgetFallbackName('twicc_widget.html', 'Report'), 'Report')
+    // The bookmark not known (yet): its file name.
+    assert.equal(widgetFallbackName('twicc_widget.html', null), 'twicc_widget')
+    assert.equal(widgetFallbackName('twicc_widget.html', ''), 'twicc_widget')
 })

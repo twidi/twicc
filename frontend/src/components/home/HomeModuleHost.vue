@@ -13,9 +13,10 @@
 // The placeholder itself fades in after SKELETON_DELAY_MS: a module ready sooner (its
 // code and data already there, e.g. back on the home) shows at once, with no
 // placeholder and no entrance.
-import { inject, onBeforeUnmount, onMounted, provide, ref, shallowRef } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, provide, ref, shallowRef } from 'vue'
 import { HOME_MODULE_READY } from '../../composables/useHomeModuleReady'
 import { loadedHomeModuleComponent, loadHomeModuleComponent } from '../../homes/moduleComponents.js'
+import { getHomeModuleType } from '../../homes/moduleRegistry.js'
 import { HOME_MODULE_ENTER } from '../../homes/moduleEnter.js'
 
 /** The placeholder shows only past this delay (keep in sync with the CSS below). */
@@ -29,12 +30,17 @@ const props = defineProps({
     type: { type: String, required: true },
     /** The placeholder's height, in rem (title included). */
     placeholderRem: { type: Number, required: true },
+    /** The stored module, given to the component only when its type takes it (`moduleProp`). */
+    module: { type: Object, default: null },
 })
 const emit = defineEmits(['ready'])
 
 const enter = inject(HOME_MODULE_ENTER, null)
 
 const component = shallowRef(loadedHomeModuleComponent(props.type))
+// The type never changes for a host: read once. Other types get no `module` (it would fall through as an attribute).
+const takesModule = !!getHomeModuleType(props.type)?.moduleProp
+const componentProps = computed(() => (takesModule ? { module: props.module } : null))
 const ready = ref(false)
 const entering = ref(false)
 const enterIndex = ref(0)
@@ -118,7 +124,7 @@ onBeforeUnmount(() => {
             :style="entering ? { '--home-module-enter-index': enterIndex } : null"
             :aria-hidden="ready ? undefined : 'true'"
         >
-            <component :is="component" v-if="component" @vue:mounted="onComponentMounted" />
+            <component :is="component" v-if="component" v-bind="componentProps" @vue:mounted="onComponentMounted" />
         </div>
         <div
             v-if="skeletonShown"

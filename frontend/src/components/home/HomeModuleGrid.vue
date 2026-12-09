@@ -20,7 +20,13 @@
 // device (homes/moduleHeightCache.js) or as its type's estimate: the home is laid
 // out at once. A module moves with a transition only once it has been placed with
 // a height: nothing glides from the grid's corner.
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
+//
+// Widgets (artifact widgets design): a widget module's iframe is a pooled frame
+// (PersistentFrame), painted by the page's FrameHost over the module's placeholder.
+// It follows its placeholder on resize and scroll only, and a module moved by a
+// `transform` is neither: the grid announces each move to the frame pool
+// (`bumpGeometry`), only while it shows a widget.
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { columnCount, columnWidth, effectiveSpan, FULL_SPAN, layoutMasonry, MAX_COLUMNS, pickDrop } from '../../homes/masonry.js'
 import { getHomeModuleType, homeModuleLabelKey } from '../../homes/moduleRegistry.js'
@@ -29,7 +35,11 @@ import { moduleHeightKey, readModuleHeight, writeModuleHeight } from '../../home
 import { createEnterCounter, HOME_MODULE_ENTER } from '../../homes/moduleEnter.js'
 import HomeModuleHost from './HomeModuleHost.vue'
 import { startDragGesture } from '../../homes/dragGesture.js'
-import { HOME_GRID_COLUMNS } from '../../homes/gridColumns.js'
+import { HOME_GRID_COLUMNS, HOME_GRID_EDITING } from '../../homes/gridColumns.js'
+import { WIDGET_MODULE_TYPE, widgetFallbackName } from '../../homes/homeConfig.js'
+import { useArtifactWidgetsStore } from '../../stores/artifactWidgets.js'
+import { useDataStore } from '../../stores/data.js'
+import { useFramePoolStore } from '../../stores/framePool.js'
 
 const props = defineProps({
     /** The home shown: the key of its modules' remembered heights. */
@@ -46,6 +56,17 @@ const props = defineProps({
 // also give the columns shown (`shownColumns()`), for a home placed automatically.
 const emit = defineEmits(['arrange', 'remove', 'span', 'height'])
 const { t } = useI18n()
+const widgetsStore = useArtifactWidgetsStore()
+const dataStore = useDataStore()
+const framePool = useFramePoolStore()
+
+/** A module's name, in edit mode and for accessibility: a widget's own name, else its type's label. */
+function moduleLabel(module) {
+    if (module.type !== WIDGET_MODULE_TYPE || !module.widget) return t(homeModuleLabelKey(module.type))
+    const { bookmarkId, path } = module.widget
+    return widgetsStore.widget(bookmarkId, path)?.name
+        || widgetFallbackName(path, dataStore.artifactBookmarks[bookmarkId]?.name)
+}
 
 // The gap between two modules and the minimum width of a column, in CSS pixels:
 // `--wa-space-xl` (2rem) and 18.75rem (300px at 16px), measured on sizer elements
@@ -169,6 +190,7 @@ watch(() => props.modules.map((module) => (heights[module.key] > 0 ? module.key 
 const grid = computed(() => ({ columns: columns.value, columnWidth: columnWidth(gridWidth.value, columns.value, gap.value), gap: gap.value }))
 // For the modules: null until the grid has measured its width (columnCount gives 1 for a width of 0).
 provide(HOME_GRID_COLUMNS, computed(() => (gridWidth.value > 0 ? columns.value : null)))
+provide(HOME_GRID_EDITING, toRef(props, 'editing'))
 
 // --- Drag state ---------------------------------------------------------------
 const drag = reactive({
@@ -225,6 +247,32 @@ const items = computed(() => displayed.value.map(layoutItem))
 
 const placement = computed(() => layoutMasonry(items.value, grid.value))
 
+// --- Pooled frames (widgets) ----------------------------------------------------
+// A pooled frame re-measures its placeholder on resize and scroll only. Every other
+// move of a module is announced: a new placement (it moves the modules at once with
+// reduced motion), the end of a module's move transition or of its entrance, the edit
+// mode switch and the end of a drag. Nothing while the grid shows no widget.
+const hasWidgets = computed(() => props.modules.some((module) => module.type === WIDGET_MODULE_TYPE))
+
+function bumpFrames() {
+    if (hasWidgets.value) framePool.bumpGeometry()
+}
+
+watch(() => (hasWidgets.value ? placement.value : null), (value) => {
+    if (value) framePool.bumpGeometry()
+}, { flush: 'post' })
+watch(() => props.editing, bumpFrames, { flush: 'post' })
+
+function onModuleTransitionEnd(event) {
+    // The event bubbles from every transition inside the module (a hover): its own move only.
+    if (event.target === event.currentTarget && event.propertyName === 'transform') bumpFrames()
+}
+
+function onModuleAnimationEnd(event) {
+    // The module's entrance runs on its content (HomeModuleHost) and moves it after it was placed.
+    if (event.animationName === 'home-card-in') bumpFrames()
+}
+
 /**
  * The column every module shows in right now (`{ key: { index, of } }`): its own, else
  * the one the automatic placement gave it. A change saves them, so the first change to
@@ -240,10 +288,13 @@ function shownColumns() {
     return result
 }
 
-/** The column of a new module of `type`: the lowest run of columns its span needs. Null before the grid is measured. */
-function newModuleColumn(type) {
+/**
+ * The column of a new module of `type`: the lowest run of columns its span needs. `span`: the new
+ * module's own span (a widget's declared size), else the type's default. Null before the grid is measured.
+ */
+function newModuleColumn(type, span = null) {
     if (gridWidth.value <= 0) return null
-    const span = effectiveSpan(getHomeModuleType(type)?.defaultSpan ?? 1, columns.value)
+    const columnSpan = effectiveSpan(span ?? getHomeModuleType(type)?.defaultSpan ?? 1, columns.value)
     const bottoms = new Array(columns.value).fill(0)
     for (const module of props.modules) {
         const position = placement.value.positions[module.key]
@@ -254,8 +305,8 @@ function newModuleColumn(type) {
     }
     let best = 0
     let bestBottom = Infinity
-    for (let start = 0; start + span <= columns.value; start++) {
-        const bottom = Math.max(...bottoms.slice(start, start + span))
+    for (let start = 0; start + columnSpan <= columns.value; start++) {
+        const bottom = Math.max(...bottoms.slice(start, start + columnSpan))
         if (bottom < bestBottom) {
             bestBottom = bottom
             best = start
@@ -367,6 +418,7 @@ function onModulePointerDown(event, module, index) {
                 emitArrangement(modules, shown)
                 announce(key)
             }
+            bumpFrames()
         },
     })
 }
@@ -474,20 +526,22 @@ watch(() => props.editing, (editing) => {
             :data-module-key="module.key"
             :data-module-type="module.type"
             :style="moduleStyle(module)"
-            :aria-label="$t(homeModuleLabelKey(module.type))"
+            :aria-label="moduleLabel(module)"
             @pointerdown="onModulePointerDown($event, module, index)"
+            @transitionend="onModuleTransitionEnd"
+            @animationend="onModuleAnimationEnd"
         >
             <div v-if="editing" class="home-module-toolbar">
                 <button
                     type="button"
                     class="home-module-handle"
-                    :aria-label="$t('home.edit.moveModule', { name: $t(homeModuleLabelKey(module.type)), ...columnSlot(module.key) })"
+                    :aria-label="$t('home.edit.moveModule', { name: moduleLabel(module), ...columnSlot(module.key) })"
                     :title="$t('common.reorder.drag')"
                     @keydown="onHandleKeydown($event, index)"
                     @click.prevent
                 ><wa-icon name="grip-vertical" family="classic" variant="solid"></wa-icon></button>
                 <wa-icon class="home-module-icon" :name="getHomeModuleType(module.type)?.icon"></wa-icon>
-                <span class="home-module-name">{{ $t(homeModuleLabelKey(module.type)) }}</span>
+                <span class="home-module-name">{{ moduleLabel(module) }}</span>
                 <div class="home-module-sizes">
                 <wa-dropdown data-home-no-drag class="home-module-span" @wa-select="onSpanSelect($event, module)">
                     <wa-button slot="trigger" size="small" appearance="plain" variant="neutral" with-caret>
@@ -522,8 +576,8 @@ watch(() => props.editing, (editing) => {
                     appearance="plain"
                     variant="neutral"
                     class="home-module-remove"
-                    :aria-label="$t('home.edit.removeModule', { name: $t(homeModuleLabelKey(module.type)) })"
-                    :title="$t('home.edit.removeModule', { name: $t(homeModuleLabelKey(module.type)) })"
+                    :aria-label="$t('home.edit.removeModule', { name: moduleLabel(module) })"
+                    :title="$t('home.edit.removeModule', { name: moduleLabel(module) })"
                     @click="emit('remove', module.key, shownColumns())"
                 ><wa-icon name="xmark"></wa-icon></wa-button>
             </div>
@@ -532,6 +586,7 @@ watch(() => props.editing, (editing) => {
                     v-if="getHomeModuleType(module.type)"
                     :type="module.type"
                     :placeholder-rem="placeholderRem(module)"
+                    :module="getHomeModuleType(module.type).moduleProp ? module : null"
                     @ready="onModuleReady(module.key)"
                 />
             </div>
