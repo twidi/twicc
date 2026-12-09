@@ -115,6 +115,17 @@ const props = defineProps({
         default: true
     },
     /**
+     * When true, a change of the items' key order while the list is scrolled keeps the
+     * first visible row (or the nearest earlier surviving one) at its place on screen.
+     * At the top, the list stays at its top. See useVirtualScroll.
+     *
+     * NOTE: Captured at mount time. Changes after mount are not observed.
+     */
+    keepAnchorOnItemsChange: {
+        type: Boolean,
+        default: false
+    },
+    /**
      * Optional per-item CSS min-height provider: (item) => px | null.
      * Used to bridge item swaps whose replacement re-renders its content
      * asynchronously (streaming-to-real): the floor keeps the DOM height
@@ -408,6 +419,7 @@ const {
     unloadBuffer: props.unloadBuffer,
     containerRef,
     preventAutoScrollToBottom: props.preventAutoScrollToBottom,
+    keepAnchorOnItemsChange: props.keepAnchorOnItemsChange,
     onUserScroll: event => emit('user-scroll', event),
     tailHeight: tail.height,
 })

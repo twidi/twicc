@@ -63,6 +63,9 @@ const USER_SCROLL_LISTENER_OPTIONS = { passive: true }
  * @param {Function} [options.onUserScroll] - Called synchronously for navigation input
  * @param {import('vue').Ref<number>} [options.tailHeight] - Height of the empty tail element
  *   after the content; the scroll bounds include it (default 0)
+ * @param {boolean} [options.keepAnchorOnItemsChange=false] - When the key order of the items
+ *   changes while the list is scrolled, keep the first visible row (or the nearest earlier
+ *   surviving one) at its place on screen. At the top, the list stays at its top.
  * @returns {Object} Virtual scroll state and methods
  */
 export function useVirtualScroll(options) {
@@ -74,6 +77,7 @@ export function useVirtualScroll(options) {
         unloadBuffer = DEFAULT_UNLOAD_BUFFER,
         containerRef,
         tailHeight = ref(0),
+        keepAnchorOnItemsChange = false,
     } = options
 
     /**
@@ -230,6 +234,17 @@ export function useVirtualScroll(options) {
      * How many fallback anchor candidates are captured on suspend (see savedAnchors).
      */
     const ANCHOR_CANDIDATES = 5
+
+    /**
+     * keepAnchorOnItemsChange only (see the "Keep the anchor on items change" section).
+     * - `committedPositions`: the positions the container's current scroll position refers to:
+     *   the last ones a post flush saw, or the ones a height compensation just wrote against.
+     * - `pendingItemsAnchor`: { scrollTop, positions } recorded at the first key order change
+     *   since the last post flush, consumed by the positions watcher once the DOM holds the
+     *   new rows. Null otherwise.
+     */
+    let committedPositions = null
+    let pendingItemsAnchor = null
 
     // ═══════════════════════════════════════════════════════════════════════════
     // Computed: Positions
@@ -651,6 +666,9 @@ export function useVirtualScroll(options) {
         // 3. RESTORE scroll position relative to anchor
         // The positions computed will auto-recompute due to reactivity
         const newPosArray = positions.value
+        // The compensation below moves the scroll position into these positions: a key order
+        // change later in the same tick must anchor against them, not the last flushed ones.
+        if (keepAnchorOnItemsChange) committedPositions = newPosArray
 
         // Find the anchor in the new positions
         const newAnchorItem = newPosArray.find(p => p.key === anchorKey)
@@ -1871,6 +1889,79 @@ export function useVirtualScroll(options) {
     watch(() => items.value, () => {
         if (!suspended.value) flushDeferredMaintenance()
     }, { flush: 'post' })
+
+    // ═══════════════════════════════════════════════════════════════════════════
+    // Keep the anchor on items change (opt-in: keepAnchorOnItemsChange)
+    // ═══════════════════════════════════════════════════════════════════════════
+
+    /**
+     * Resolve a pending key order change once the positions are recomputed: the row at the top
+     * of the viewport before the change (or, if its key is gone, the nearest earlier row of the
+     * old order that still exists) keeps its on-screen offset. No write when no earlier row
+     * survives, or while a programmatic smooth scroll runs (the edge buttons' scrollToTop /
+     * scrollToBottom, a smooth reveal): a write would cancel it, and batchUpdateItemHeights
+     * skips its compensation under the same guard.
+     *
+     * @param {Array} newPositions - The recomputed positions
+     */
+    function applyItemsAnchor(newPositions) {
+        const pending = pendingItemsAnchor
+        pendingItemsAnchor = null
+        if (isProgrammaticScroll || suspended.value || disposed || savedAnchors) return
+        const oldPositions = pending.positions
+        if (!oldPositions || oldPositions.length === 0 || newPositions.length === 0) return
+
+        const anchorIndex = findIndexAtPosition(pending.scrollTop, oldPositions)
+        if (anchorIndex < 0) return
+
+        const newByKey = new Map()
+        for (const pos of newPositions) {
+            if (!newByKey.has(pos.key)) newByKey.set(pos.key, pos)
+        }
+        for (let i = anchorIndex; i >= 0; i--) {
+            const old = oldPositions[i]
+            const now = newByKey.get(old.key)
+            if (!now) continue
+            setScrollTop(now.top + pending.scrollTop - old.top)
+            return
+        }
+    }
+
+    if (keepAnchorOnItemsChange) {
+        committedPositions = positions.value
+
+        // Null while suspended: orderedKeys stays lazy while hidden. orderedKeys keeps its
+        // array when the keys are equal: a row object replaced in place triggers nothing.
+        const liveKeys = () => (suspended.value ? null : orderedKeys.value)
+
+        // Sync, so the DOM scroll position is read before anything moves it. A suspension
+        // clears the pending change (the resume restore owns the position), and the resume
+        // itself records nothing.
+        watch(liveKeys, (keys, previousKeys) => {
+            if (keys === null) {
+                pendingItemsAnchor = null
+                return
+            }
+            // The first change since the last flush owns the base: the DOM still matches it.
+            if (previousKeys === null || pendingItemsAnchor || savedAnchors || disposed) return
+            const container = containerRef.value
+            if (!container) return
+            // The DOM position, not scrollTop.value: that one lags a frame behind handleScroll.
+            const domScrollTop = container.scrollTop
+            // At the top, the list stays at its top: new rows before the first one show.
+            if (!(domScrollTop > 0.5)) return
+            pendingItemsAnchor = { scrollTop: domScrollTop, positions: committedPositions }
+        }, { flush: 'sync' })
+
+        // Post: the DOM already holds the new rows and spacers, so the browser does not clamp
+        // the write to the old scrollHeight. The keys are a source too: a change that gives
+        // back the same positions (keys reverted within the tick) still consumes its pending
+        // change, so no stale one waits for a later height change.
+        watch([positions, liveKeys], ([newPositions]) => {
+            if (pendingItemsAnchor) applyItemsAnchor(newPositions)
+            committedPositions = newPositions
+        }, { flush: 'post' })
+    }
 
     // ═══════════════════════════════════════════════════════════════════════════
     // Public API
