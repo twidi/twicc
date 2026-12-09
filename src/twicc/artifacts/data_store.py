@@ -16,6 +16,40 @@ from datetime import datetime, UTC
 MAX_DATA_FILE_BYTES = 10 * 1024 * 1024  # 10 MB per file
 MAX_DATA_TREE_BYTES = 100 * 1024 * 1024  # 100 MB per data/ tree
 
+# Widget pages of an artifact live in ``<dir>/twicc_widgets/`` and share the
+# artifact's own directory ``<dir>/`` for local files and the data store
+# (design 2026-12-09, "Data store").
+WIDGETS_DIR_NAME = "twicc_widgets"
+_WIDGET_DATA_SUFFIX = f"/{WIDGETS_DIR_NAME}/data"
+_WIDGET_DATA_INFIX = _WIDGET_DATA_SUFFIX + "/"
+
+
+def remap_widget_data_path(path: str) -> str:
+    """Map ``<dir>/twicc_widgets/data[/…]`` to ``<dir>/data[/…]``.
+
+    ``path`` is a normalized absolute path. Only the first ``twicc_widgets/data``
+    segment pair is mapped, segment-exact (``twicc_widgets/database.json`` is
+    untouched). Any other path is returned unchanged. A real
+    ``twicc_widgets/data/`` folder is therefore never read nor written.
+    """
+    index = path.find(_WIDGET_DATA_INFIX)
+    if index != -1:
+        return path[:index] + "/data/" + path[index + len(_WIDGET_DATA_INFIX):]
+    if path.endswith(_WIDGET_DATA_SUFFIX):
+        return path[: -len(_WIDGET_DATA_SUFFIX)] + "/data"
+    return path
+
+
+def widget_document_dir(doc_dir: str) -> str:
+    """The directory a document in ``doc_dir`` uses for its files and data.
+
+    ``doc_dir`` is an absolute path. A document in ``<dir>/twicc_widgets/``
+    uses ``<dir>``; any other document uses its own directory.
+    """
+    if os.path.basename(doc_dir) == WIDGETS_DIR_NAME:
+        return os.path.dirname(doc_dir)
+    return doc_dir
+
 
 def resolve_data_target(doc_dir: str, target: str) -> str | None:
     """Resolve ``target`` and require it inside ``<doc_dir>/data/``.

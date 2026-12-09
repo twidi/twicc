@@ -248,3 +248,123 @@ def test_bookmark_route_dir_get_with_header_lists(client, bookmark):
     resp = _run(client.get(f"/artifacts/{bookmark.id}/data/", headers=_bm_headers(bookmark)))
     assert resp.status_code == 200
     assert [f["path"] for f in orjson.loads(resp.content)["files"]] == ["sub/y.json"]
+
+
+# ── twicc_widgets/ path rule (design 2026-12-09) ─────────────────────────────
+
+
+def test_remap_widget_data_path():
+    from twicc.artifacts.data_store import remap_widget_data_path as r
+    assert r("/a/demo/twicc_widgets/data/x.json") == "/a/demo/data/x.json"
+    assert r("/a/demo/twicc_widgets/data") == "/a/demo/data"
+    assert r("/a/demo/twicc_widgets/sales.html") == "/a/demo/twicc_widgets/sales.html"
+    assert r("/a/demo/data/x.json") == "/a/demo/data/x.json"
+    assert r("/a/demo/twicc_widgets/database.json") == "/a/demo/twicc_widgets/database.json"
+
+
+def test_widget_document_dir():
+    from twicc.artifacts.data_store import widget_document_dir as d
+    assert d("/a/demo/twicc_widgets") == "/a/demo"
+    assert d("/a/demo") == "/a/demo"
+
+
+def test_standalone_widget_doc_writes_the_artifact_data(client, artifact):
+    (artifact["doc_dir"] / "twicc_widgets").mkdir()
+    root = _b64(str(artifact["root"]))
+    doc = f"/api/file-raw/{root}{artifact['doc_dir']}/twicc_widgets/sales.html"
+    url = f"/api/file-raw/{root}{artifact['doc_dir']}/twicc_widgets/data/x.json"
+    resp = _run(client.put(url, b"{}", headers={"x-twicc-artifact-doc": doc}))
+    assert resp.status_code == 200
+    assert (artifact["doc_dir"] / "data" / "x.json").read_bytes() == b"{}"
+    assert not (artifact["doc_dir"] / "twicc_widgets" / "data").exists()
+
+
+def test_standalone_plain_get_of_widget_data_reads_the_artifact_data(client, artifact):
+    (artifact["doc_dir"] / "data").mkdir()
+    (artifact["doc_dir"] / "data" / "y.png").write_bytes(b"png")
+    url = f"/api/file-raw/{_b64(str(artifact['root']))}{artifact['doc_dir']}/twicc_widgets/data/y.png"
+    resp = _run(client.get(url))
+    assert resp.status_code == 200
+
+
+def test_project_route_widget_doc_writes_the_artifact_data(client, project):
+    doc_dir = Path(project.directory) / "widget"
+    doc_dir.mkdir(parents=True, exist_ok=True)
+    (doc_dir / "index.html").write_bytes(b"<html></html>")
+    url = f"/api/projects/{project.id}/file-raw{doc_dir}/twicc_widgets/data/x.json"
+    doc = f"/api/projects/{project.id}/file-raw{doc_dir}/twicc_widgets/sales.html"
+    resp = _run(client.put(url, b"{}", headers={"x-twicc-artifact-doc": doc}))
+    assert resp.status_code == 200
+    assert (doc_dir / "data" / "x.json").read_bytes() == b"{}"
+    assert not (doc_dir / "twicc_widgets" / "data").exists()
+
+
+def test_bookmark_route_widget_writes_the_bookmark_data(client, bookmark, artifacts_root):
+    headers = {"x-twicc-artifact-doc": f"/artifacts/{bookmark.id}/twicc_widgets/sales.html"}
+    resp = _run(client.put(f"/artifacts/{bookmark.id}/twicc_widgets/data/x.json", b"1", headers=headers))
+    assert resp.status_code == 200
+    assert (artifacts_root / bookmark.session_id / "demo" / "data" / "x.json").read_bytes() == b"1"
+
+
+def test_bookmark_route_serves_a_sibling_html_document_wrapped(client, bookmark, artifacts_root):
+    widget = artifacts_root / bookmark.session_id / "demo" / "twicc_widget.html"
+    widget.write_bytes(b"<html><head></head><body>w</body></html>")
+    resp = _run(client.get(f"/artifacts/{bookmark.id}/twicc_widget.html", headers={"sec-fetch-dest": "iframe"}))
+    assert resp.status_code == 200
+    assert "Content-Security-Policy" in resp
+    assert b"artifact-broker-shim.js" in resp.content
+    raw = _run(client.get(f"/artifacts/{bookmark.id}/twicc_widget.html"))
+    assert "Content-Security-Policy" not in raw
+
+
+def test_bookmark_of_the_widget_file_uses_the_artifact_data(client, session, artifacts_root):
+    from twicc.core.models import ArtifactBookmark
+    widget = artifacts_root / session.id / "demo" / "twicc_widgets" / "sales.html"
+    widget.parent.mkdir(parents=True)
+    widget.write_bytes(b"<html><head></head></html>")
+    bm = ArtifactBookmark.objects.create(
+        session=session, project=session.project,
+        relative_path="demo/twicc_widgets/sales.html", name="Sales", scope="all",
+    )
+    headers = _bm_headers(bm)
+    resp = _run(client.put(f"/artifacts/{bm.id}/data/x.json", b"2", headers=headers))
+    assert resp.status_code == 200
+    assert (artifacts_root / session.id / "demo" / "data" / "x.json").read_bytes() == b"2"
+    resp = _run(client.get(f"/artifacts/{bm.id}/data/", headers=headers))
+    assert resp.status_code == 200
+    assert [f["path"] for f in orjson.loads(resp.content)["files"]] == ["x.json"]
+
+
+def test_bookmark_at_the_artifacts_root_maps_widget_data(client, session, artifacts_root):
+    from twicc.core.models import ArtifactBookmark
+    session_dir = artifacts_root / session.id
+    session_dir.mkdir(parents=True)
+    (session_dir / "index.html").write_bytes(b"<html><head></head></html>")
+    bm = ArtifactBookmark.objects.create(
+        session=session, project=session.project,
+        relative_path="index.html", name="Root", scope="all",
+    )
+    headers = {"x-twicc-artifact-doc": f"/artifacts/{bm.id}/twicc_widgets/s.html"}
+    resp = _run(client.put(f"/artifacts/{bm.id}/twicc_widgets/data/x.json", b"3", headers=headers))
+    assert resp.status_code == 200
+    assert (session_dir / "data" / "x.json").read_bytes() == b"3"
+    assert not (session_dir / "twicc_widgets" / "data").exists()
+
+
+def test_bookmark_route_widget_writes_nothing_outside_data(client, bookmark):
+    headers = {"x-twicc-artifact-doc": f"/artifacts/{bookmark.id}/twicc_widgets/s.html"}
+    resp = _run(client.put(f"/artifacts/{bookmark.id}/twicc_widgets/x.json", b"x", headers=headers))
+    assert resp.status_code == 403
+    resp = _run(client.put(f"/artifacts/{bookmark.id}/other.txt", b"x", headers=headers))
+    assert resp.status_code == 403
+
+
+def test_bookmark_route_widget_data_symlink_escape_stays_closed(client, bookmark, artifacts_root, tmp_path):
+    outside = tmp_path / "outside-secret"
+    outside.mkdir()
+    (outside / "secret.txt").write_bytes(b"secret")
+    (artifacts_root / bookmark.session_id / "demo" / "data").symlink_to(outside, target_is_directory=True)
+    resp = _run(client.get(f"/artifacts/{bookmark.id}/data/secret.txt"))
+    assert resp.status_code == 404
+    resp = _run(client.get(f"/artifacts/{bookmark.id}/twicc_widgets/data/secret.txt"))
+    assert resp.status_code == 404

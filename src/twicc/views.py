@@ -2779,14 +2779,19 @@ def _doc_dir_from_header(request, *, prefix: str) -> str | None:
     forwarding, so an artifact cannot forge it; a user forging it by hand gains
     nothing the standalone file-modify endpoints do not already grant (same
     reasoning as the broker design §6.4).
+
+    A widget document in ``<dir>/twicc_widgets/`` yields ``<dir>``: it shares
+    its artifact's data store (design 2026-12-09).
     """
+    from twicc.artifacts.data_store import widget_document_dir
+
     raw = request.headers.get("X-Twicc-Artifact-Doc")
     if not raw:
         return None
     doc_path = unquote(raw)
     if not doc_path.startswith(prefix):
         return None
-    return os.path.dirname(_normalize_raw_filepath(doc_path[len(prefix):]))
+    return widget_document_dir(os.path.dirname(_normalize_raw_filepath(doc_path[len(prefix):])))
 
 
 def _dispatch_data_request(request, doc_dir: str, target: str):
@@ -2841,7 +2846,11 @@ async def file_raw(request, project_id, filepath, session_id=None):
     if request.method not in ("GET", "HEAD", "PUT", "DELETE"):
         return HttpResponseNotAllowed(["GET", "HEAD", "PUT", "DELETE"])
 
-    normalized = _normalize_raw_filepath(filepath)
+    from twicc.artifacts.data_store import remap_widget_data_path
+
+    # ``<dir>/twicc_widgets/data/…`` is ``<dir>/data/…`` (design 2026-12-09).
+    # Remapped before every validation, dispatch and serve below.
+    normalized = remap_widget_data_path(_normalize_raw_filepath(filepath))
 
     # The data-store dispatch runs BEFORE the target's own directory check: the
     # latter requires the target's directory to already exist, which the very
@@ -2992,7 +3001,11 @@ async def standalone_file_raw(request, root_b64, filepath):
             raise Http404("Invalid preview root")
         root = os.path.normpath(root) if root else ""
 
-    normalized = _normalize_raw_filepath(filepath)
+    from twicc.artifacts.data_store import remap_widget_data_path
+
+    # ``<dir>/twicc_widgets/data/…`` is ``<dir>/data/…`` (design 2026-12-09).
+    # Remapped before every validation, dispatch and serve below.
+    normalized = remap_widget_data_path(_normalize_raw_filepath(filepath))
     error = validate_standalone_root(normalized, root)
     if error:
         return error
@@ -4976,10 +4989,31 @@ async def artifact_serve(request, bookmark_id, asset=""):
     except ArtifactBookmark.DoesNotExist:
         raise Http404("Bookmark not found")
 
-    from twicc.artifacts.broker_html import ARTIFACT_INNER_DOC_PATH, artifact_shell_response
+    from twicc.artifacts.broker_html import (
+        ARTIFACT_INNER_DOC_PATH,
+        artifact_shell_response,
+        is_artifact_document_request,
+    )
+    from twicc.artifacts.data_store import remap_widget_data_path, widget_document_dir
     from twicc.core.services.artifact_bookmark_mutation import confined_artifact_path
 
     abs_root = confined_artifact_path(bookmark.session_id, bookmark.relative_path)
+
+    def confined_asset_path() -> str | None:
+        # The asset, resolved relative to the bookmark's dir and confined to the
+        # session's artifacts dir. ``<dir>/twicc_widgets/data/…`` maps to
+        # ``<dir>/data/…`` (design 2026-12-09), on the absolute path only (a
+        # bookmark at the artifacts root has a relative dir of ""). The mapped
+        # path is confined again: a symlinked ``<dir>/data`` must not escape.
+        path = confined_artifact_path(
+            bookmark.session_id, os.path.join(os.path.dirname(bookmark.relative_path), asset)
+        )
+        if path is None:
+            return None
+        remapped = remap_widget_data_path(path)
+        if remapped == path:
+            return path
+        return confined_artifact_path(bookmark.session_id, remapped)
 
     if request.method in ("PUT", "DELETE") or (
         request.method in ("GET", "HEAD") and request.headers.get("X-Twicc-Artifact-Doc")
@@ -4988,7 +5022,8 @@ async def artifact_serve(request, bookmark_id, asset=""):
         # the header only proves the request comes from THIS bookmark's document.
         doc_dir_fs = None
         if _doc_dir_from_header(request, prefix=f"/artifacts/{bookmark_id}/") is not None:
-            doc_dir_fs = os.path.dirname(abs_root) if abs_root else None
+            # A bookmark of a widget file itself uses its artifact's directory.
+            doc_dir_fs = widget_document_dir(os.path.dirname(abs_root)) if abs_root else None
         is_write = request.method in ("PUT", "DELETE")
         if is_write and doc_dir_fs is None:
             return HttpResponseNotAllowed(["GET", "HEAD"])
@@ -4998,9 +5033,7 @@ async def artifact_serve(request, bookmark_id, asset=""):
             if is_write:
                 return JsonResponse({"error": "outside_data"}, status=403)
         elif doc_dir_fs is not None:
-            target = confined_artifact_path(
-                bookmark.session_id, os.path.join(os.path.dirname(bookmark.relative_path), asset)
-            )
+            target = confined_asset_path()
             # confined_artifact_path realpaths a possibly-not-yet-existing file
             # fine; None here means escape from the session's artifacts dir.
             if is_write and target is None:
@@ -5027,9 +5060,11 @@ async def artifact_serve(request, bookmark_id, asset=""):
         # + strict CSP).
         abs_path, as_document = abs_root, True
     else:
-        # A sibling asset, resolved relative to the bookmark's dir → streamed raw.
-        rel = os.path.join(os.path.dirname(bookmark.relative_path), asset)
-        abs_path, as_document = confined_artifact_path(bookmark.session_id, rel), False
+        # A sibling asset, resolved relative to the bookmark's dir. Streamed raw,
+        # except an HTML file loaded as a frame or page (a widget document):
+        # wrapped like the artifact document itself (shim + strict CSP).
+        abs_path = confined_asset_path()
+        as_document = is_artifact_document_request(request.headers.get("Sec-Fetch-Dest"))
 
     if abs_path is None:
         raise Http404("File not found")
