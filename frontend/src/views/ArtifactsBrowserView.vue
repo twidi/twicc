@@ -9,7 +9,7 @@
 // Rendered directly by ProjectView (not through the session <router-view>,
 // which is keyed to sessionId) — the artifacts route component is a
 // { render: () => null } stub. See the design doc §7/§8.
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onActivated, onDeactivated } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useDataStore } from '../stores/data'
 import { useSettingsStore } from '../stores/settings'
@@ -20,13 +20,16 @@ import { buildFilesRouteParams } from '../utils/granularRoutes'
 import { sessionRouteLocation } from '../utils/sessionRoute'
 import FilePane from '../components/files/FilePane.vue'
 import ArtifactBookmarkDialog from '../components/artifacts/ArtifactBookmarkDialog.vue'
-import ArtifactsHelpButton from '../components/artifacts/ArtifactsHelpButton.vue'
+import ArtifactWidgetBoard from '../components/artifacts/ArtifactWidgetBoard.vue'
 import AppTooltip from '../components/ui/AppTooltip.vue'
-import { ARTIFACT_ICON, artifactTypeIcon } from '../utils/artifactBookmark'
+import { artifactTypeIcon } from '../utils/artifactBookmark'
 
 const props = defineProps({
     bookmarkId: { type: [String, Number], default: null },
     effectiveProjectId: { type: String, default: null },
+    activeWorkspaceId: { type: String, default: null },
+    // True while the Artifacts mode is shown (ProjectView keeps this view mounted, hidden, in the other modes).
+    visible: { type: Boolean, default: false },
 })
 
 const route = useRoute()
@@ -36,6 +39,14 @@ const settingsStore = useSettingsStore()
 const sharesStore = useSharesStore()
 
 const editDialogRef = ref(null)
+
+// The widget board (no bookmark open) exists only while this view is shown: not in
+// another mode (hidden by ProjectView), nor for another project (this view sits in a
+// KeepAlive keyed by project). Its widget iframes are removed with it.
+const isActive = ref(true)
+onActivated(() => { isActive.value = true })
+onDeactivated(() => { isActive.value = false })
+const boardActive = computed(() => props.visible && isActive.value)
 
 // Lifecycle flags for the current bookmarkId. `available` is null until the
 // detail GET resolves; false → missing-file callout; true → render.
@@ -187,12 +198,12 @@ function openInSession() {
 
 <template>
     <div class="artifacts-browser">
-        <!-- No bookmark selected -->
-        <div v-if="bookmarkId == null" class="abv-empty panel-card">
-            <wa-icon :name="ARTIFACT_ICON" class="abv-empty__icon"></wa-icon>
-            <div>{{ $t('artifacts.browser.select') }}</div>
-            <ArtifactsHelpButton />
-        </div>
+        <!-- No bookmark selected: the widget board, only while shown -->
+        <ArtifactWidgetBoard
+            v-if="bookmarkId == null && boardActive"
+            :effective-project-id="effectiveProjectId"
+            :active-workspace-id="activeWorkspaceId"
+        />
 
         <!-- Loading (deep-link, not yet in the store) -->
         <div v-else-if="loading && !bookmark" class="abv-empty panel-card">
@@ -374,11 +385,6 @@ function openInSession() {
     color: var(--wa-color-text-quiet);
     font-size: var(--wa-font-size-m);
     padding: var(--wa-space-xl);
-}
-
-.abv-empty__icon {
-    font-size: 2rem;
-    opacity: 0.5;
 }
 
 .abv-header {

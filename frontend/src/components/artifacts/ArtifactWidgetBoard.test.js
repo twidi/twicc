@@ -1,0 +1,148 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { parse, compileScript } from '@vue/compiler-sfc'
+import { cleanMaxColumns, WIDGET_MODULE_TYPE, widgetIdentity } from '../../homes/homeConfig.js'
+import { ARTIFACTS_BOARD_HOME_ID } from '../../homes/officialHomes.js'
+import { boardBookmarkIds, isShownBoardModule, shownWidgetBookmarkIds } from '../../homes/widgetBoard.js'
+
+const source = readFileSync(new URL('./ArtifactWidgetBoard.vue', import.meta.url), 'utf8')
+const { descriptor } = parse(source, { filename: 'ArtifactWidgetBoard.vue' })
+const script = compileScript(descriptor, { id: 'data-v-board' })
+
+const widget = (key, bookmarkId, path = 'twicc_widget.html') => ({ key, type: 'widget', span: 1, widget: { bookmarkId, path } })
+const plain = value => JSON.parse(JSON.stringify(value))
+
+// Compile the actual setup, with the real Vue reactivity. Replace the stores and the
+// sidebar filter at their boundaries: `inScope(bookmark)` plays the scope rules.
+function setup({ bookmarks = {}, modules = null, showAll = false, inScope = () => true } = {}) {
+    const data = reactive({ artifactBookmarks: bookmarks, getMainRepoProjectId: id => `main:${id}` })
+    const settings = reactive({ isShowAllArtifacts: showAll })
+    const calls = []
+    const homes = reactive({
+        board: modules ? { id: ARTIFACTS_BOARD_HOME_ID, maxColumns: 4, modules } : null,
+        ensureBoard() {
+            calls.push(['ensureBoard'])
+            if (!this.board) this.board = { id: ARTIFACTS_BOARD_HOME_ID, maxColumns: 6, modules: [] }
+            return ARTIFACTS_BOARD_HOME_ID
+        },
+        addWidgetModule(...args) { calls.push(['addWidgetModule', ...args]); return 'widget-9' },
+        arrangeModules(...args) { calls.push(['arrangeModules', ...args]) },
+        setHomeMaxColumns(...args) { calls.push(['setHomeMaxColumns', ...args]) },
+    })
+    const framePool = { hostCalls: 0, bumps: 0, setHostMounted() { this.hostCalls++ }, bumpGeometry() { this.bumps++ } }
+    const widgetRequests = []
+    const listCalls = []
+    const provided = new Map()
+    const HOME_FRAME_CLIP = Symbol('clip')
+    const bindings = Object.fromEntries(Object.keys(script.bindings).map(name => [name, {}]))
+    Object.assign(bindings, {
+        computed, ref, watch,
+        provide: (key, value) => provided.set(key, value),
+        useResizeObserver() {},
+        useDataStore: () => data,
+        useWorkspacesStore: () => ({ name: 'workspaces' }),
+        useSettingsStore: () => settings,
+        useHomesStore: () => homes,
+        useFramePoolStore: () => framePool,
+        useArtifactWidgetsStore: () => ({ request(...args) { widgetRequests.push(args); return Promise.reject(new Error('offline')) } }),
+        provideWidgetPromptQueue: () => ({ current: ref(null), register() {} }),
+        computeArtifactBookmarkList: (args) => {
+            listCalls.push(args)
+            return Object.values(args.bookmarks).filter(inScope)
+        },
+        cleanMaxColumns, WIDGET_MODULE_TYPE, widgetIdentity, ARTIFACTS_BOARD_HOME_ID, HOME_FRAME_CLIP,
+        boardBookmarkIds, isShownBoardModule, shownWidgetBookmarkIds,
+    })
+    const executable = script.content.replace(/^import .*$/gm, '').replace('export default', 'const component =')
+    const props = reactive({ effectiveProjectId: 'proj', activeWorkspaceId: 'ws' })
+    const state = runInNewContext(`${executable}; component.setup(props, { expose() {} })`, { ...bindings, props })
+    return { state, data, settings, homes, calls, framePool, widgetRequests, listCalls, provided, HOME_FRAME_CLIP }
+}
+
+test('the board filters with the sidebar inputs, without search text', () => {
+    const { state, listCalls, settings } = setup({ bookmarks: { 1: { id: 1 } }, showAll: true })
+    assert.equal(state.filteredBookmarks.value.length, 1)
+    const args = listCalls.at(-1)
+    assert.equal(args.effectiveProjectId, 'proj')
+    assert.equal(args.activeWorkspaceId, 'ws')
+    assert.equal(args.mainProjectId, 'main:proj')
+    assert.equal(args.showAll, true)
+    assert.deepEqual(args.workspaces, { name: 'workspaces' })
+    assert.equal('searchQuery' in args, false)
+    settings.isShowAllArtifacts = false
+    assert.equal(state.filteredBookmarks.value.length, 1)
+    assert.equal(listCalls.at(-1).showAll, false, 'follows the "Show all" setting')
+})
+
+test('the board shows the widgets of the filtered bookmarks; a move keeps the hidden ones', () => {
+    const modules = [widget('widget', 1), widget('widget-2', 2), widget('widget-3', 3)]
+    const { state, calls } = setup({
+        bookmarks: { 1: { id: 1 }, 2: { id: 2 }, 3: { id: 3 } }, modules, inScope: bookmark => bookmark.id !== 2,
+    })
+    assert.deepEqual(state.shownModules.value.map(module => module.key), ['widget', 'widget-3'])
+    state.onModuleArrange([{ key: 'widget-3', column: null }, { key: 'widget', column: null }])
+    const [name, homeId, entries, isShown] = calls.at(-1)
+    assert.equal(name, 'arrangeModules')
+    assert.equal(homeId, ARTIFACTS_BOARD_HOME_ID)
+    assert.equal(entries.length, 2)
+    assert.deepEqual(modules.map(isShown), [true, false, true], 'the same predicate as the shown list')
+})
+
+test('the board asks once for a fresh discovery, when its first widget shows', async () => {
+    const modules = [widget('widget', 1), widget('widget-2', 1, 'twicc_widgets/a.html'), widget('widget-3', 2)]
+    // Cold load: the bookmark list is not loaded yet.
+    const { data, widgetRequests } = setup({ modules })
+    assert.deepEqual(widgetRequests, [])
+    data.artifactBookmarks = { 1: { id: 1 }, 2: { id: 2 } }
+    await nextTick()
+    assert.deepEqual(plain(widgetRequests), [[[1, 2], { force: true }]])
+    data.artifactBookmarks = { 1: { id: 1 }, 2: { id: 2 }, 3: { id: 3 } }
+    await nextTick()
+    assert.equal(widgetRequests.length, 1, 'once per board show')
+
+    const loaded = setup({ bookmarks: { 1: { id: 1 } }, modules })
+    assert.deepEqual(plain(loaded.widgetRequests), [[[1], { force: true }]], 'at once when already loaded')
+    assert.deepEqual(setup({ bookmarks: { 1: { id: 1 } } }).widgetRequests, [], 'nothing without a shown widget')
+})
+
+test('the board clips its frames to its scroll container and leaves the frame host to ProjectView', () => {
+    const { state, provided, framePool, HOME_FRAME_CLIP } = setup()
+    assert.equal(provided.get(HOME_FRAME_CLIP), state.scrollRef)
+    assert.equal(framePool.hostCalls, 0)
+})
+
+test('Add a widget creates the board, then places the widget; the picker learns the answer at once', () => {
+    const { state, homes, calls } = setup({ bookmarks: { 1: { id: 1 }, 2: { id: 2 } }, inScope: bookmark => bookmark.id === 1 })
+    const opens = []
+    state.widgetPickerRef.value = { open: options => opens.push(options) }
+    state.openWidgetPicker()
+    assert.deepEqual(plain(opens[0].bookmarks.map(bookmark => bookmark.id)), [1], 'the filtered bookmarks only')
+    assert.equal(opens[0].placed.size, 0)
+
+    const answers = []
+    state.onWidgetAdd({ bookmarkId: 1, path: 'twicc_widget.html', span: 2, height: 'small', done: accepted => answers.push(accepted) })
+    assert.deepEqual(answers, [true])
+    assert.deepEqual(plain(calls), [
+        ['ensureBoard'],
+        ['addWidgetModule', ARTIFACTS_BOARD_HOME_ID, { bookmarkId: 1, path: 'twicc_widget.html' },
+            { span: 2, height: 'small', column: null, columns: null }],
+    ])
+    homes.addWidgetModule = () => null
+    state.onWidgetAdd({ bookmarkId: 1, path: 'twicc_widgets/b.html', span: null, height: null, done: accepted => answers.push(accepted) })
+    assert.deepEqual(answers, [true, false])
+
+    homes.board = { id: ARTIFACTS_BOARD_HOME_ID, maxColumns: 6, modules: [widget('widget', 1), widget('widget-2', 2)] }
+    state.openWidgetPicker()
+    assert.deepEqual(plain([...opens[1].placed]), ['1:twicc_widget.html', '2:twicc_widget.html'])
+})
+
+test('the board leaves the edit mode when it shows no widget anymore', async () => {
+    const { state, homes } = setup({ bookmarks: { 1: { id: 1 } }, modules: [widget('widget', 1)] })
+    state.editing.value = true
+    homes.board = { ...homes.board, modules: [] }
+    await nextTick()
+    assert.equal(state.editing.value, false)
+})

@@ -2030,14 +2030,16 @@ function openPeerInbox() {
                     <ArtifactsBrowserView
                         :bookmark-id="lastArtifactBookmarkId"
                         :effective-project-id="effectiveProjectId"
+                        :active-workspace-id="activeWorkspaceId"
+                        :visible="isArtifactsMode"
                         :key="effectiveProjectId"
                     />
                 </KeepAlive>
             </div>
 
             <!-- Persistent iframe layer: iframes (Browser pane, artifact HTML
-                 preview) live here, absolutely positioned over their panes'
-                 placeholders, so KeepAlive session switches and dock Teleports
+                 preview, the widget board's widgets) live here, absolutely
+                 positioned over their panes' placeholders, so KeepAlive session switches and dock Teleports
                  no longer reload them. Mounted AFTER the branches so its cells
                  win the z=11 tie against the docking overlay panel. -->
             <FrameHost />
