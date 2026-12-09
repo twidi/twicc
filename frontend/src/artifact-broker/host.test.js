@@ -41,12 +41,12 @@ function promptSpy({ honourAbort = true } = {}) {
 }
 
 function makeHost({ documentUrl, consentKey, showPrompt = promptSpy(), inArtifactsRoot = true,
-    bookmarkId = null, persistAllow }) {
+    bookmarkId = null, persistAllow, allowedHosts = {} }) {
     const denied = []
     const host = createBrokerHost({
         documentUrl, consentKey, showPrompt, inArtifactsRoot, persistAllow,
         getBookmarkId: () => bookmarkId,
-        getAllowedHosts: () => ({}),
+        getAllowedHosts: () => allowedHosts,
         getDeniedHosts: () => ({}),
         onDenied: (url, kind) => denied.push([url, kind]),
     })
@@ -175,6 +175,21 @@ test('deny is remembered for the bookmark until reload, once recorded', async ()
     assert.equal(a.showPrompt.calls.length, 1)
     assert.equal(b.showPrompt.calls.length, 1)
     assert.equal(a.denied.length + b.denied.length, 1)
+})
+
+test('a persisted allow after a prompt deny lets the next request pass', async () => {
+    // Live allowlist: the bookmark dialog adds the host after the prompt Deny.
+    const allowedHosts = {}
+    const a = makeHost({ documentUrl: 'http://twicc/artifacts/24/index.html', consentKey: 'bookmark:24', allowedHosts })
+    const r1 = track(a.host.proxyFetch(get('https://api.example/x')))
+    await waitFor(() => a.showPrompt.calls.length === 1)
+    a.showPrompt.calls[0].resolve('deny')
+    await r1.promise
+    assert.match(r1.error.message, /denied by user/)
+    allowedHosts['https://api.example:443'] = { kind: 'public' }
+    const res = await a.host.proxyFetch(get('https://api.example/y'))
+    assert.equal(res.status, 200)
+    assert.equal(a.showPrompt.calls.length, 1)
 })
 
 test('dismiss neither records nor remembers', async () => {

@@ -260,11 +260,13 @@ export function createBrokerHost({ documentUrl, consentKey, getBookmarkId, getAl
         }))
         async function participate() {
             if (entry.settled) return
-            if (isSessionDenied(key)) throw new Error('denied by user')
+            // A grant wins over a remembered "Deny": the bookmark dialog can
+            // allow the host after the prompt refused it.
             if (isAllowed(key, target.kind)) { // approved while we waited
                 entry.leave(controller)
                 return ALREADY_ALLOWED
             }
+            if (isSessionDenied(key)) throw new Error('denied by user')
             // Evaluated per prompt: "Forever" is offered only if there is a
             // bookmark to persist onto *right now* — un-bookmarking while the
             // artifact stays open must drop the option (and bookmarking must add
@@ -422,9 +424,13 @@ export function createBrokerHost({ documentUrl, consentKey, getBookmarkId, getAl
             delete sessionGranted[key]
             throw new Error('denied by owner')
         }
-        // "Deny" from a prompt of this consent unit, remembered until reload
-        // (checked again inside the gate's serialized run).
-        if (isSessionDenied(key)) throw new Error('denied by user')
+        // "Deny" from a prompt of this consent unit, remembered until reload.
+        // A later grant (e.g. an allow in the bookmark dialog) wins over it, so
+        // it refuses only a host that is not allowed. Without any grant entry
+        // the host cannot be allowed: refuse before the preflight round trip.
+        if (isSessionDenied(key) && !sessionGranted[key] && !allowedNow()[key]) {
+            throw new Error('denied by user')
+        }
 
         // Everything else is brokered the same way — cross-origin AND any other
         // same-origin target (e.g. TwiCC's own API). No target is special-cased:
@@ -441,6 +447,10 @@ export function createBrokerHost({ documentUrl, consentKey, getBookmarkId, getAl
         // "denied by user" on refusal). A kind change (rebind) is not "allowed" →
         // it re-prompts.
         if (!isAllowed(key, target.kind)) {
+            // Remembered "Deny" (also set during this request's preflight):
+            // refuse without a new prompt. Checked again inside the gate's
+            // serialized run.
+            if (isSessionDenied(key)) throw new Error('denied by user')
             await gate(key, target, req.url)
         }
 
