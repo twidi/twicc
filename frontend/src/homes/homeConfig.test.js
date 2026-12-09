@@ -9,6 +9,7 @@ import {
     emptyHomesConfig,
     generateCustomHomeId,
     listHomes,
+    MAX_MODULES_PER_HOME,
     newModuleKey,
     normalizeHomesConfig,
     resolveDefaultHomeId,
@@ -201,4 +202,15 @@ test('the artifacts board is never a visible home nor the default home', () => {
     assert.equal(visibleHomes(homes, ARTIFACTS_BOARD_HOME_ID).some((home) => home.id === ARTIFACTS_BOARD_HOME_ID), false)
     const config = { ...emptyHomesConfig(), defaultHomeId: ARTIFACTS_BOARD_HOME_ID }
     assert.equal(resolveDefaultHomeId(config, homes), homes[1].id)
+})
+
+test('a home keeps its first MAX_MODULES_PER_HOME valid modules, like the backend', () => {
+    assert.equal(MAX_MODULES_PER_HOME, 100)
+    const w = (index) => ({ key: `w${index}`, type: 'widget', span: 1, widget: { bookmarkId: index + 1, path: 'twicc_widget.html' } })
+    // Dropped entries (invalid, repeated key) do not count toward the limit.
+    const raw = [{ key: 'bad' }, w(0), w(0), ...Array.from({ length: 105 }, (_, index) => w(index + 1))]
+    const modules = cloneModules(raw)
+    assert.equal(modules.length, MAX_MODULES_PER_HOME)
+    assert.equal(modules[0].key, 'w0')
+    assert.equal(modules.at(-1).key, `w${MAX_MODULES_PER_HOME - 1}`)
 })

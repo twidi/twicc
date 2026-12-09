@@ -24,6 +24,9 @@ import { ARTIFACTS_BOARD_HOME_ID, CUSTOM_HOME_ID_PREFIX, DEFAULT_HOME_ID, OFFICI
 
 export const MAX_HOME_NAME_LENGTH = 100
 
+/** The most modules a home (or the board) keeps (mirrors `MAX_MODULES_PER_HOME` in `src/twicc/homes.py`). */
+export const MAX_MODULES_PER_HOME = 100
+
 export function emptyHomesConfig() {
     return { homes: [], defaultHomeId: null, hiddenHomeIds: [], order: [] }
 }
@@ -32,7 +35,8 @@ function cleanId(value) {
     return typeof value === 'string' && value.trim() ? value.trim() : null
 }
 
-function cleanSpan(span) {
+/** A module span: an integer from 1 to 6 or FULL_SPAN, else 1. */
+export function cleanSpan(span) {
     if (span === FULL_SPAN) return FULL_SPAN
     return Number.isInteger(span) && span >= 1 && span <= 6 ? span : 1
 }
@@ -87,7 +91,8 @@ export function widgetIdentity(module) {
 }
 
 /**
- * Copy a module list, dropping malformed entries, duplicate keys and repeated widgets.
+ * Copy a module list, dropping malformed entries, duplicate keys and repeated widgets,
+ * and keeping the first MAX_MODULES_PER_HOME valid modules.
  * Same order as the backend: a widget dropped as a repeat does not reserve its key.
  */
 export function cloneModules(modules) {
@@ -117,6 +122,7 @@ export function cloneModules(modules) {
         }
         seenKeys.add(key)
         result.push(module)
+        if (result.length >= MAX_MODULES_PER_HOME) break
     }
     return result
 }

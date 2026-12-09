@@ -3291,7 +3291,8 @@ export const useDataStore = defineStore('data', {
             for (const b of list || []) next[b.id] = b
             this.artifactBookmarks = next
             this.artifactBookmarksLoaded = true
-            this.artifactBookmarksSnapshotReceived = true
+            // A malformed payload (not a list) never marks an empty list as known.
+            if (Array.isArray(list)) this.artifactBookmarksSnapshotReceived = true
         },
         async fetchArtifactBookmarkDetail(id) {
             // Always GET the detail (fresh server-side `available` flag), upsert

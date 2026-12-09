@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createPinia, setActivePinia } from 'pinia'
 import { i18n } from '../i18n/index.js'
 import { homesTransport, setKnownBookmarkIdsProvider, useHomesStore } from './homes.js'
+import { MAX_MODULES_PER_HOME } from '../homes/homeConfig.js'
 import { ARTIFACTS_BOARD_HOME_ID, COMPLETE_HOME_ID, DEFAULT_HOME_ID } from '../homes/officialHomes.js'
 
 function setup(context) {
@@ -227,4 +228,40 @@ test('a move keeps the places of modules the page does not show', (context) => {
     const isShown = (module) => module.key !== hidden
     store.arrangeModules(id, [{ key: c, column: null }, { key: a, column: null }], isShown)
     assert.deepEqual(store.board.modules.map((m) => m.key), [c, hidden, a])
+})
+
+test('a widget is not added when it would be dropped at once', (context) => {
+    const { store, sent } = setup(context)
+    known([1])
+    const id = store.ensureBoard()
+    const before = sent.length
+    // Invalid target, bookmark absent from the loaded list.
+    assert.equal(store.addWidgetModule(id, { bookmarkId: 0, path: 'twicc_widget.html' }), null)
+    assert.equal(store.addWidgetModule(id, { bookmarkId: 1, path: 'other.html' }), null)
+    assert.equal(store.addWidgetModule(id, { bookmarkId: 2, path: 'twicc_widget.html' }), null)
+    assert.equal(sent.length, before)
+    assert.deepEqual(store.board.modules, [])
+    // Before the list is loaded, any valid target is accepted.
+    unknown()
+    assert.ok(store.addWidgetModule(id, { bookmarkId: 2, path: 'twicc_widget.html' }))
+})
+
+test('a widget is stored with a clean span', (context) => {
+    const { store } = setup(context)
+    known([1])
+    const id = store.ensureBoard()
+    store.addWidgetModule(id, { bookmarkId: 1, path: 'twicc_widget.html' }, { span: 'wide' })
+    assert.equal(store.board.modules[0].span, 1)
+})
+
+test('a widget is not added to a home that holds the most modules', (context) => {
+    const { store, sent } = setup(context)
+    const modules = Array.from({ length: MAX_MODULES_PER_HOME }, (_, index) => (
+        { key: `w${index}`, type: 'widget', span: 1, widget: { bookmarkId: index + 1, path: 'twicc_widget.html' } }
+    ))
+    store.applyConfig({ homes: [{ id: 'custom-x', name: 'X', modules }] })
+    unknown()
+    assert.equal(store.addWidgetModule('custom-x', { bookmarkId: 999, path: 'twicc_widget.html' }), null)
+    assert.equal(sent.length, 0)
+    assert.equal(store.getHome('custom-x').modules.length, MAX_MODULES_PER_HOME)
 })

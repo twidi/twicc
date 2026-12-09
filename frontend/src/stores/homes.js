@@ -18,6 +18,7 @@ import { defineStore } from 'pinia'
 import { i18n } from '../i18n/index.js'
 import { cleanColumn, MAX_COLUMNS, moveEntry } from '../homes/masonry.js'
 import {
+    cleanSpan,
     cleanWidget,
     cloneModules,
     copyName,
@@ -27,6 +28,7 @@ import {
     cleanMaxColumns,
     listHomes,
     MAX_HOME_NAME_LENGTH,
+    MAX_MODULES_PER_HOME,
     newModuleKey,
     normalizeHomesConfig,
     resolveDefaultHomeId,
@@ -311,17 +313,21 @@ export const useHomesStore = defineStore('homes', {
 
         /**
          * Add a widget module at the end of a custom home or the board. Returns its key,
-         * or null when the target is invalid or that widget is already in the home.
+         * or null, with no write, when the module would not be kept: an invalid target, a
+         * bookmark absent from the loaded bookmark list, a widget already in the home, or a
+         * home that holds MAX_MODULES_PER_HOME modules.
          * `span` and `height`: the size the widget declares. `column`, `columns`: see `addModule`.
          */
         addWidgetModule(id, target, { span = 1, height = null, column = null, columns = null } = {}) {
             const widget = cleanWidget(target)
             const home = this.config.homes[this._customIndex(id)]
-            if (!widget || !home) return null
+            if (!widget || !home || home.modules.length >= MAX_MODULES_PER_HOME) return null
+            const knownBookmarkIds = knownBookmarkIdsProvider()
+            if (knownBookmarkIds && !knownBookmarkIds.has(String(widget.bookmarkId))) return null
             const identity = widgetIdentity({ type: WIDGET_MODULE_TYPE, widget })
             if (home.modules.some((module) => widgetIdentity(module) === identity)) return null
             const key = newModuleKey(WIDGET_MODULE_TYPE, home.modules.map((module) => module.key))
-            const module = { key, type: WIDGET_MODULE_TYPE, span, widget }
+            const module = { key, type: WIDGET_MODULE_TYPE, span: cleanSpan(span), widget }
             const level = cleanHeight(height)
             if (level) module.height = level
             this._updateCustom(id, (current) => ({ modules: [...withColumns(current.modules, columns), placed(module, column)] }))
