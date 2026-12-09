@@ -69,6 +69,12 @@
     background: var(--orch-card-bg);
     box-shadow: var(--orch-card-shadow);
     transition: opacity 0.15s ease;
+    /* A tree can hold hundreds of cards (18k elements for 800 subagents). Off-screen cards skip style and
+       layout, so showing the tab lays out the visible cards only: measured 2.2 s → 0.27 s before the first
+       paint. The browser remembers each card's real size once rendered; 8rem (a typical card) stands in
+       until then. Tooltips and popovers live in the top layer: the paint containment does not clip them. */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 8rem;
 }
 
 /* The current session (first card of the sessions tree): a brand outline, no badge. */

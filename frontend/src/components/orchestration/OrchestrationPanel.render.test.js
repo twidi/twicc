@@ -109,15 +109,19 @@ function fixture(t, { agents = false, active = true, both = false } = {}) {
     return { state, local, root, props, store, settings, updates, instances, unmount, get reads() { return reads },
         get treeReads() { return treeReads }, get sessionReads() { return sessionReads },
         get geometryReads() { return geometryReads }, get panelUpdates() { return panelUpdates },
-        async switchView(value) {
-            const group = descendants(root, n => n.type === 'wa-radio-group')[0]
-            group.value = value; group.props.onChange({ target: group, currentTarget: group })
+        // Lets the browser paint: runs the two animation frames a deferred activation or mount waits for.
+        async paint() {
             await flush()
             for (let i = 0; i < 2; i++) {
                 const callbacks = [...frames.values()]; frames.clear()
                 for (const callback of callbacks) callback(Date.now())
                 await flush()
             }
+        },
+        async switchView(value) {
+            const group = descendants(root, n => n.type === 'wa-radio-group')[0]
+            group.value = value; group.props.onChange({ target: group, currentTarget: group })
+            await this.paint()
         },
         change(id, fields) { Object.assign(payload.nodes.find(n => n.id === id).session, fields) },
         process(id, value) { payload.nodes.find(n => n.id === id).process = value },
@@ -131,7 +135,7 @@ function fixture(t, { agents = false, active = true, both = false } = {}) {
 function text(node) { return [node.text, ...node.children.map(text)].join(' ') }
 
 test('a session cost update does not render unchanged sibling cards', async t => {
-    const f = fixture(t); await flush(); f.updates.clear()
+    const f = fixture(t); await f.paint(); f.updates.clear()
     f.change('live', { total_cost: 3 }); await f.refresh()
     assert.ok(f.text('live').includes('3.00'))
     assert.equal(f.updates.get('finished') ?? 0, 0)
@@ -139,21 +143,21 @@ test('a session cost update does not render unchanged sibling cards', async t =>
 })
 
 test('session clock ticks leave fixed stopped cards untouched while working durations advance', async t => {
-    const f = fixture(t); await flush(); const before = f.text('live'); f.updates.clear()
+    const f = fixture(t); await f.paint(); const before = f.text('live'); f.updates.clear()
     t.mock.timers.tick(30_000); await flush()
     assert.notEqual(f.text('live'), before)
     assert.equal(f.updates.get('finished') ?? 0, 0)
 })
 
 test('subagent clock ticks leave fixed stopped cards untouched while working durations advance', async t => {
-    const f = fixture(t, { agents: true }); await flush(); const before = f.text('live'); f.updates.clear()
+    const f = fixture(t, { agents: true }); await f.paint(); const before = f.text('live'); f.updates.clear()
     t.mock.timers.tick(30_000); await flush()
     assert.notEqual(f.text('live'), before)
     assert.equal(f.updates.get('finished') ?? 0, 0)
 })
 
 test('subagent link changes retain other cards and update the changed metrics', async t => {
-    const f = fixture(t, { agents: true }); await flush(); f.updates.clear()
+    const f = fixture(t, { agents: true }); await f.paint(); f.updates.clear()
     links.setAgentLink(f.local, 'root', 'spawn-live', { ...f.local.agentLinkIndex.live, metrics: { selfCost: 4, totalCost: 4, userMessageCount: 2 } })
     await flush()
     assert.ok(f.text('live').includes('4.00'))
@@ -162,7 +166,7 @@ test('subagent link changes retain other cards and update the changed metrics', 
 })
 
 test('a launcher card shows its own cost and its total as the subtree cost, counted once', async t => {
-    const f = fixture(t, { agents: true }); await flush()
+    const f = fixture(t, { agents: true }); await f.paint()
     // Design §5.1 launcher: self 3.37, total 27.25 (its total already holds the child's 23.89).
     links.setAgentLink(f.local, 'root', 'spawn-branch', { ...f.local.agentLinkIndex.branch, metrics: { selfCost: 3.37, totalCost: 27.25 } })
     links.setAgentLink(f.local, 'branch', 'spawn-finished', { ...f.local.agentLinkIndex.finished, metrics: { selfCost: 23.89, totalCost: 23.89 } })
@@ -180,7 +184,7 @@ test('a launcher card shows its own cost and its total as the subtree cost, coun
 })
 
 test('the toolbar total reads the root subagents_cost: an orphan-anchored agent is counted once', async t => {
-    const f = fixture(t, { agents: true }); await flush()
+    const f = fixture(t, { agents: true }); await f.paint()
     // ``orphan`` was launched by ``ghost``, an agent the index does not hold:
     // the tree anchors it on the root, while ``branch`` (its grandparent) total
     // already includes it. The forest sum is 1 + 10 + 4 = 15.
@@ -201,14 +205,14 @@ test('the toolbar total reads the root subagents_cost: an orphan-anchored agent 
 })
 
 test('stopped session bars adjust at the next topology snapshot', async t => {
-    const f = fixture(t); await flush(); const before = f.bar('branch')
+    const f = fixture(t); await f.paint(); const before = f.bar('branch')
     t.mock.timers.tick(30_000); await flush()
     assert.notDeepEqual(f.bar('branch'), before)
     assert.equal(f.bar('finished').width, 'max(100%, 10px)')
 })
 
 test('session stop and restart preserve collapsed branches and restart the clock', async t => {
-    const f = fixture(t); await flush(); f.toggle('branch'); await flush()
+    const f = fixture(t); await f.paint(); f.toggle('branch'); await flush()
     f.process('live', { state: 'dead' }); await f.refresh()
     const stopped = f.text('live'), reads = f.reads; f.updates.clear()
     t.mock.timers.tick(60_000); await flush()
@@ -224,7 +228,7 @@ test('session stop and restart preserve collapsed branches and restart the clock
 })
 
 test('subagent stop restart and live session metrics remain reactive', async t => {
-    const f = fixture(t, { agents: true }); await flush()
+    const f = fixture(t, { agents: true }); await f.paint()
     delete f.state.processStates.live
     await flush(); const stopped = f.text('live'); f.updates.clear()
     t.mock.timers.tick(60_000); await flush()
@@ -242,7 +246,7 @@ test('subagent stop restart and live session metrics remain reactive', async t =
 })
 
 test('session annotations update and topology removal removes the card', async t => {
-    const f = fixture(t); await flush()
+    const f = fixture(t); await f.paint()
     f.change('branch', { annotations: { team: 'alpha' }, hidden: true }); await f.refresh()
     assert.ok(f.text('branch').includes('alpha'))
     assert.ok(String(f.instances.get('branch').$el.children[0].props.class).includes('is-hidden'))
@@ -254,12 +258,12 @@ test('session annotations update and topology removal removes the card', async t
 })
 
 test('inactive orchestration stops polling and updates its snapshot on reactivation', async t => {
-    const f = fixture(t); await flush(); f.props.active = false; await flush()
+    const f = fixture(t); await f.paint(); f.props.active = false; await flush()
     const reads = f.reads
     f.change('live', { title: 'Updated while inactive' })
     t.mock.timers.tick(60_000); await flush()
     assert.equal(f.reads, reads)
-    f.props.active = true; await flush()
+    f.props.active = true; await f.paint()
     assert.ok(f.text('live').includes('Updated while inactive'))
     assert.equal(f.reads, reads + 1)
 })
@@ -270,12 +274,31 @@ test('an initially hidden panel does not build cards or read presentation data',
     assert.equal(f.treeReads, 0)
     assert.equal(f.sessionReads, 0)
     assert.equal(f.instances.size, 0)
-    f.props.active = true; await flush()
+    f.props.active = true; await f.paint()
     assert.ok(f.text('live').includes('live'))
+})
+test('activation waits for the tab paint, and a quick deactivation cancels it', async t => {
+    const f = fixture(t, { agents: true, active: false }); await flush()
+    f.props.active = true; await flush()
+    assert.equal(f.treeReads, 0, 'no tree work in the task of the click')
+    assert.equal(f.instances.size, 0)
+    assert.ok(text(f.root).includes('Loading subagents'), 'the placeholder paints first')
+    f.props.active = false; await f.paint()
+    assert.equal(f.treeReads, 0, 'a cancelled activation builds nothing')
+    f.props.active = true; await f.paint()
+    assert.ok(f.text('live').includes('live'))
+    // Reopening: the previous tree paints as is, then updates.
+    f.props.active = false; await flush(); f.updates.clear()
+    links.setAgentLink(f.local, 'root', 'spawn-live', { ...f.local.agentLinkIndex.live, displayName: 'Renamed' })
+    f.props.active = true; await flush()
+    assert.equal(f.updates.size, 0)
+    assert.ok(!f.text('live').includes('Renamed'))
+    await f.paint()
+    assert.ok(f.text('live').includes('Renamed'))
 })
 
 test('hidden subagent cards suspend store calculations and resume with current data', async t => {
-    const f = fixture(t, { agents: true }); await flush()
+    const f = fixture(t, { agents: true }); await f.paint()
     f.toggle('branch'); await flush()
     f.props.active = false; await flush(); f.updates.clear()
     const before = f.text('live'), treeReads = f.treeReads, sessionReads = f.sessionReads, panelUpdates = f.panelUpdates
@@ -297,7 +320,7 @@ test('hidden subagent cards suspend store calculations and resume with current d
     assert.equal(f.sessionReads, sessionReads)
     f.state.sessions.live.self_cost = 8
     f.state.sessions.live.total_cost = 8
-    f.props.active = true; await flush()
+    f.props.active = true; await f.paint()
     assert.ok(f.text('live').includes('8.00'))
     assert.ok(f.text('live').includes('45%'))
     assert.ok(f.text('live').includes('Updated agent'))
@@ -307,7 +330,7 @@ test('hidden subagent cards suspend store calculations and resume with current d
 })
 
 test('subagent duration ticks do not change the snapshot scale of stopped bars', async t => {
-    const f = fixture(t, { agents: true }); f.state.processStates.root = { state: 'assistant_turn' }; await flush()
+    const f = fixture(t, { agents: true }); f.state.processStates.root = { state: 'assistant_turn' }; await f.paint()
     const before = f.bar('branch'), duration = f.text('live'); f.updates.clear()
     t.mock.timers.tick(30_000); await flush()
     assert.deepEqual(f.bar('branch'), before)
@@ -318,7 +341,7 @@ test('subagent duration ticks do not change the snapshot scale of stopped bars',
 })
 
 test('switching to sessions suspends the mounted subagent view and retains scroll', async t => {
-    const f = fixture(t, { agents: true, both: true }); await flush(); await f.switchView('agents')
+    const f = fixture(t, { agents: true, both: true }); await f.paint(); await f.switchView('agents')
     f.toggle('branch'); await flush()
     const content = descendants(f.root, n => n.props.class === 'orch-content')[0]
     content.scrollTop = 120
@@ -337,7 +360,7 @@ test('switching to sessions suspends the mounted subagent view and retains scrol
 })
 
 test('the sessions poll stops while the subagent view is selected', async t => {
-    const f = fixture(t, { agents: true, both: true }); await flush(); await f.switchView('agents')
+    const f = fixture(t, { agents: true, both: true }); await f.paint(); await f.switchView('agents')
     const reads = f.reads
     t.mock.timers.tick(60_000); await flush()
     assert.equal(f.reads, reads)
@@ -346,7 +369,7 @@ test('the sessions poll stops while the subagent view is selected', async t => {
 })
 
 test('a topology response arriving after hiding the panel cannot replace its snapshot', async t => {
-    const f = fixture(t); await flush()
+    const f = fixture(t); await f.paint()
     const pending = deferred()
     t.mock.method(globalThis, 'fetch', () => pending.promise)
     await f.refresh()
@@ -361,7 +384,7 @@ test('a topology response arriving after hiding the panel cannot replace its sna
 
 
 test('root streaming does not recompute subagent bar geometry while the root is working', async t => {
-    const f = fixture(t, { agents: true }); f.state.processStates.root = { state: 'assistant_turn' }; await flush()
+    const f = fixture(t, { agents: true }); f.state.processStates.root = { state: 'assistant_turn' }; await f.paint()
     const reads = f.geometryReads, before = f.bar('branch')
     f.state.sessions.root.last_new_content_at = '2026-10-07T10:02:01Z'
     await flush()
@@ -370,13 +393,13 @@ test('root streaming does not recompute subagent bar geometry while the root is 
 })
 
 test('a newer topology snapshot wins when an earlier response arrives last', async t => {
-    const f = fixture(t); await flush()
+    const f = fixture(t); await f.paint()
     const pending = deferred()
     t.mock.method(globalThis, 'fetch', () => pending.promise)
     await f.refresh()
     f.props.active = false; await flush()
     t.mock.method(globalThis, 'fetch', async () => ({ ok: true, json: async () => ({ nodes: [], tree: null }) }))
-    f.props.active = true; await flush()
+    f.props.active = true; await f.paint()
     pending.resolve({ ok: true, json: async () => ({ nodes: [{ id: 'stale' }], tree: { id: 'root', children: [] } }) })
     await flush()
     assert.ok(text(f.root).includes('No orchestration data.'))
@@ -396,7 +419,7 @@ test('a live link discovered during the first refresh receives historical metric
         const payload = ++reads === 1 ? await pending.promise : snapshot
         links.applyAgentSnapshot(f.local, 'root', payload, token)
     }
-    f.props.active = true; await flush()
+    f.props.active = true; await f.paint()
     links.setAgentLink(f.local, 'root', 'spawn-late', { agentId: 'late', rootSessionId: 'root', startedAt: START })
     await flush()
     pending.resolve(snapshot); await flush()
@@ -412,7 +435,7 @@ test('unmount cancels a queued metrics refresh after a late link', async t => {
     const pending = deferred()
     let reads = 0
     f.store.fetchSubagentsState = async () => { reads++; await pending.promise }
-    f.props.active = true; await flush()
+    f.props.active = true; await f.paint()
     links.setAgentLink(f.local, 'root', 'spawn-late', { agentId: 'late', rootSessionId: 'root', startedAt: START })
     await flush(); f.unmount()
     pending.resolve(); await flush()

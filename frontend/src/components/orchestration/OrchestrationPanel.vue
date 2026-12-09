@@ -48,7 +48,34 @@ const props = defineProps({
     active: { type: Boolean, default: false },
 })
 
-const panelActive = computed(() => props.active)
+// Resolves once the browser has painted the current state: the first frame runs the render that follows the
+// state change, the second runs after that frame has been presented.
+let unmounted = false
+const pendingFrames = new Set()
+const frame = (callback) => {
+    const id = requestAnimationFrame((time) => { pendingFrames.delete(id); callback(time) })
+    pendingFrames.add(id)
+}
+const afterPaint = () => new Promise(resolve => frame(() => frame(resolve)))
+
+// ``panelActive`` drives every presentation read, the trees and the timers. It follows ``active`` with a lag
+// on the way in only: rendering or re-patching a long tree (100+ subagents, 250 sessions) is synchronous, so
+// done in the task of the tab click it would keep the browser from painting the newly selected tab until
+// every card is up to date. The tab paints first (with the previous tree, or the placeholder the first
+// time), then the panel activates. Deactivation is immediate: hidden work stops at once.
+const panelActive = ref(false)
+let activationToken = 0
+watch(() => props.active, async (active) => {
+    const token = ++activationToken
+    if (!active) {
+        panelActive.value = false
+        return
+    }
+    await nextTick()
+    await afterPaint()
+    if (unmounted || token !== activationToken || !props.active) return
+    panelActive.value = true
+}, { immediate: true })
 const visibleComputed = useVisibleComputed(panelActive)
 // Honour the global "Show costs" toggle, like the rest of the app.
 const showCosts = visibleComputed(() => settingsStore.areCostsShown, false)
@@ -82,18 +109,9 @@ const agentTree = agentComputed(previous => store.getAgentTree(props.sessionId, 
 // would keep the browser from painting the switch's new selection until every card is rendered. So a view's
 // body is mounted the first time it is selected, AFTER the paint (a light placeholder stands in meanwhile),
 // then stays mounted and is only toggled with ``v-show``: going back is instant and the fresh data patches it.
-// The view shown when the panel opens is mounted at once.
+// The view shown when the panel opens is mounted at once: ``panelActive`` itself waits for the tab's paint.
 const mountedViews = reactive({ sessions: false, agents: false })
 let mountToken = 0
-let unmounted = false
-// Resolves once the browser has painted the current state: the first frame runs the render that follows the
-// state change, the second runs after that frame has been presented.
-const pendingFrames = new Set()
-const frame = (callback) => {
-    const id = requestAnimationFrame((time) => { pendingFrames.delete(id); callback(time) })
-    pendingFrames.add(id)
-}
-const afterPaint = () => new Promise(resolve => frame(() => frame(resolve)))
 watch([panelActive, view], async ([active, shown], previous) => {
     const token = ++mountToken
     if (!active || mountedViews[shown]) return
@@ -321,7 +339,7 @@ function stopNow() {
 }
 // The ``now`` timer: only while the tab is active and a displayed node is working.
 function syncNow() {
-    const shouldRun = props.active && hasWorkingNode.value
+    const shouldRun = panelActive.value && hasWorkingNode.value
     if (shouldRun && nowTimer === null) {
         now.value = Date.now()
         nowTimer = setInterval(() => { now.value = Date.now() }, NOW_INTERVAL)
@@ -329,7 +347,7 @@ function syncNow() {
         stopNow()
     }
 }
-watch([() => props.active, hasWorkingNode], syncNow, { immediate: true })
+watch([panelActive, hasWorkingNode], syncNow, { immediate: true })
 
 // Refreshing the agent view re-reads the ``/subagents/`` snapshot: the tree itself is live over the
 // WebSocket, and so are the per-agent costs (``statistics_updated`` patches them), but the other
