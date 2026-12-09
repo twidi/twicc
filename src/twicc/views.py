@@ -2972,6 +2972,11 @@ async def standalone_directory_download(request):
 NO_ROOT_SEGMENT = "_"
 
 
+# Returned by the single thread hop of ``standalone_file_raw`` when a download
+# request from the document was not a data-store request.
+_DOWNLOAD_AFTER_DISPATCH = object()
+
+
 async def standalone_file_raw(request, root_b64, filepath):
     """GET raw file bytes for HTML preview (standalone / Artifacts scope).
 
@@ -3010,33 +3015,63 @@ async def standalone_file_raw(request, root_b64, filepath):
     if error:
         return error
 
-    # Defense in depth: after symlink resolution the real path must still live
-    # inside the confinement root.
-    if root:
-        def check_realpath():
-            resolved_root = os.path.realpath(root)
-            resolved = os.path.realpath(normalized)
-            if resolved != resolved_root and not resolved.startswith(resolved_root + os.sep):
-                raise Http404("File not found")
-
-        if request.GET.get("download") in ("1", "true"):
-            await asyncio.to_thread(check_realpath)
-        else:
-            check_realpath()
+    def target_allowed() -> bool:
+        # Defense in depth: after symlink resolution the real path must still
+        # live inside the confinement root. Sync (realpath): runs in the
+        # request's single thread hop below.
+        if not root:
+            return True
+        resolved_root = os.path.realpath(root)
+        resolved = os.path.realpath(normalized)
+        return resolved == resolved_root or resolved.startswith(resolved_root + os.sep)
 
     doc_dir = _doc_dir_from_header(request, prefix=f"/api/file-raw/{root_b64}/")
-    if request.method in ("PUT", "DELETE") and doc_dir is None:
-        # Writes are only ever authorized by a document this route serves.
-        return HttpResponseNotAllowed(["GET", "HEAD"])
-    if doc_dir is not None:
-        # The doc itself must satisfy the same confinement as the target.
-        if validate_standalone_root(doc_dir, root) is not None:
-            return JsonResponse({"error": "doc_outside_root"}, status=403)
-        handled = await asyncio.to_thread(_dispatch_data_request, request, doc_dir, normalized)
-        if handled is not None:
-            return handled
+    is_write = request.method in ("PUT", "DELETE")
+    download = request.GET.get("download") in ("1", "true")
+    head = request.method == "HEAD"
 
-    response = await _raw_serve_response(request, normalized)
+    if download and not is_write and doc_dir is None:
+        # A plain download: the preparation hop also resolves the target.
+        def prepare_download():
+            if not target_allowed():
+                return None
+            return _raw_file_response(normalized, as_attachment=True, head=head)
+
+        response = await prepare_download_response(prepare_download)
+        if response is None:
+            raise Http404("File not found")
+        return response
+
+    from twicc.artifacts.broker_html import is_artifact_document_request
+
+    as_document = is_artifact_document_request(request.headers.get("Sec-Fetch-Dest"))
+
+    def handle():
+        # One thread hop. Order: target confinement (404), write
+        # authorization (405), doc confinement (403), data dispatch, serving.
+        if not target_allowed():
+            return None
+        if is_write and doc_dir is None:
+            # Writes are only ever authorized by a document this route serves.
+            return HttpResponseNotAllowed(["GET", "HEAD"])
+        if doc_dir is not None:
+            # The doc itself must satisfy the same confinement as the target.
+            if validate_standalone_root(doc_dir, root) is not None:
+                return JsonResponse({"error": "doc_outside_root"}, status=403)
+            handled = _dispatch_data_request(request, doc_dir, normalized)
+            if handled is not None:
+                return handled
+        if download:
+            # A download sent by the document, after its data dispatch: the
+            # download preparation runs in its own hop below.
+            return _DOWNLOAD_AFTER_DISPATCH
+        return _serve_artifact_file(normalized, as_document=as_document)
+
+    response = await asyncio.to_thread(handle)
+    if response is _DOWNLOAD_AFTER_DISPATCH:
+        response = await prepare_download_response(
+            lambda: _raw_file_response(normalized, as_attachment=True, head=head)
+        )
     if response is None:
         raise Http404("File not found")
     return response
@@ -4774,10 +4809,15 @@ async def _create_artifact_bookmark(request):
         confined_artifact_path,
         create_or_update_artifact_bookmark,
     )
-    abs_path = confined_artifact_path(session_id, relative_path)
+    def resolve() -> tuple[str | None, bool]:
+        # One thread hop: the confinement realpaths, the existence check stats.
+        path = confined_artifact_path(session_id, relative_path)
+        return path, path is not None and os.path.isfile(path)
+
+    abs_path, is_file = await asyncio.to_thread(resolve)
     if abs_path is None:
         return JsonResponse(ui_error("Path escapes the artifacts directory", 'backend.bookmarks.outside_directory'), status=400)
-    if not await sync_to_async(os.path.isfile)(abs_path):
+    if not is_file:
         return JsonResponse(ui_error("Artifact file not found", 'backend.bookmarks.file_not_found'), status=404)
 
     bookmark, created = await create_or_update_artifact_bookmark(
@@ -4883,8 +4923,12 @@ async def artifact_bookmark_detail(request, bookmark_id):
     if request.method == "GET":
         # Lazy availability check, on open (design §8/§9): stat the file now.
         # Kept OUT of the pure serializer; only the single-bookmark GET does I/O.
-        abs_path = confined_artifact_path(bookmark.session_id, bookmark.relative_path)
-        payload["available"] = bool(abs_path and await sync_to_async(os.path.isfile)(abs_path))
+        # One thread hop: the confinement realpaths, the existence check stats.
+        def is_available() -> bool:
+            abs_path = confined_artifact_path(bookmark.session_id, bookmark.relative_path)
+            return bool(abs_path and os.path.isfile(abs_path))
+
+        payload["available"] = await asyncio.to_thread(is_available)
     return JsonResponse(payload)
 
 
@@ -5054,7 +5098,22 @@ async def artifact_serve(request, bookmark_id, asset=""):
     from twicc.core.services.artifact_bookmark_mutation import confined_artifact_path
     from twicc.paths import get_session_artifacts_dir
 
-    abs_root = confined_artifact_path(bookmark.session_id, bookmark.relative_path)
+    is_write = request.method in ("PUT", "DELETE")
+    # A data-store request: a write, or a read sent by the document (the
+    # host-set header). The doc dir is intrinsic here (the bookmarked file's
+    # own directory); the header only proves the request comes from THIS
+    # bookmark's document.
+    is_data_request = is_write or (
+        request.method in ("GET", "HEAD") and bool(request.headers.get("X-Twicc-Artifact-Doc"))
+    )
+    header_ok = is_data_request and _doc_dir_from_header(request, prefix=f"/artifacts/{bookmark_id}/") is not None
+    if is_write and not header_ok:
+        return HttpResponseNotAllowed(["GET", "HEAD"])
+    is_document = asset in ("", ARTIFACT_INNER_DOC_PATH)
+    # The root and the inner doc are the artifact document; a sibling asset is
+    # streamed raw, except an HTML file loaded as a frame or page (a widget
+    # document): wrapped like the artifact document itself (shim + strict CSP).
+    as_document = is_document or is_artifact_document_request(request.headers.get("Sec-Fetch-Dest"))
 
     def confined_asset_path() -> str | None:
         # The asset, resolved relative to the bookmark's dir and confined to the
@@ -5073,74 +5132,66 @@ async def artifact_serve(request, bookmark_id, asset=""):
         )
         return confined_artifact_path(bookmark.session_id, remap_widget_data_path(lexical))
 
-    if request.method in ("PUT", "DELETE") or (
-        request.method in ("GET", "HEAD") and request.headers.get("X-Twicc-Artifact-Doc")
-    ):
-        # The doc dir is intrinsic here (the bookmarked file's own directory);
-        # the header only proves the request comes from THIS bookmark's document.
-        doc_dir_fs = None
-        if _doc_dir_from_header(request, prefix=f"/artifacts/{bookmark_id}/") is not None:
+    def handle():
+        # One thread hop for every path: the confinement realpaths, the data
+        # dispatch reads and writes, the serving opens the file. The bookmarked
+        # file is resolved only when needed: the document itself, or the doc
+        # dir of a data request.
+        abs_root = (
+            confined_artifact_path(bookmark.session_id, bookmark.relative_path)
+            if is_document or header_ok
+            else None
+        )
+        target, target_resolved = None, False
+        if is_data_request:
             # A bookmark of a widget file itself uses its artifact's directory.
-            doc_dir_fs = widget_document_dir(os.path.dirname(abs_root)) if abs_root else None
-        is_write = request.method in ("PUT", "DELETE")
-        if is_write and doc_dir_fs is None:
-            return HttpResponseNotAllowed(["GET", "HEAD"])
-        if asset in ("", ARTIFACT_INNER_DOC_PATH):
-            # The document itself, never part of the data store: a write here is
-            # refused outright instead of falling through to the serving path.
-            if is_write:
-                return JsonResponse({"error": "outside_data"}, status=403)
-        elif doc_dir_fs is not None:
-
-            def resolve_and_dispatch():
-                # One thread hop: the confinement realpaths, the dispatch reads
-                # and writes. confined_artifact_path realpaths a
-                # possibly-not-yet-existing file fine; None here means escape
-                # from the session's artifacts dir.
-                target = confined_asset_path()
+            doc_dir_fs = widget_document_dir(os.path.dirname(abs_root)) if header_ok and abs_root else None
+            if is_write and doc_dir_fs is None:
+                return HttpResponseNotAllowed(["GET", "HEAD"])
+            if is_document:
+                # The document itself, never part of the data store: a write
+                # here is refused outright instead of falling through to the
+                # serving path.
+                if is_write:
+                    return JsonResponse({"error": "outside_data"}, status=403)
+            elif doc_dir_fs is not None:
+                # confined_artifact_path realpaths a possibly-not-yet-existing
+                # file fine; None here means escape from the session's
+                # artifacts dir.
+                target, target_resolved = confined_asset_path(), True
                 if target is None:
-                    return JsonResponse({"error": "outside_root"}, status=403) if is_write else None
-                return _dispatch_data_request(request, doc_dir_fs, target)
-
-            handled = await asyncio.to_thread(resolve_and_dispatch)
-            if handled is not None:
-                return handled
-
-    serve_sibling = False
-    if asset == "":
-        # Root request. An HTML artifact gets the trusted *shell* page (it iframes
-        # the artifact's inner doc + mounts the broker), so the dedicated page
-        # behaves exactly like the in-SPA preview (design §5/§9). A non-HTML
-        # artifact has no broker need → served directly, unchanged.
-        if abs_root is not None and _guess_raw_content_type(abs_root) == "text/html":
-            return artifact_shell_response(
-                bookmark_id=bookmark.id,
-                allowed_hosts=bookmark.allowed_hosts,
-                denied_hosts=bookmark.denied_hosts,
-            )
-        abs_path, as_document = abs_root, True
-    elif asset == ARTIFACT_INNER_DOC_PATH:
-        # The shell's iframe target: the artifact document itself, wrapped (shim
-        # + strict CSP).
-        abs_path, as_document = abs_root, True
-    else:
-        # A sibling asset, resolved relative to the bookmark's dir. Streamed raw,
-        # except an HTML file loaded as a frame or page (a widget document):
-        # wrapped like the artifact document itself (shim + strict CSP). Its
-        # path resolves (realpath) in the serving thread below.
-        abs_path, serve_sibling = None, True
-        as_document = is_artifact_document_request(request.headers.get("Sec-Fetch-Dest"))
-
-    if abs_path is None and not serve_sibling:
-        raise Http404("File not found")
-
-    def resolve_and_serve():
-        path = confined_asset_path() if serve_sibling else abs_path
+                    if is_write:
+                        return JsonResponse({"error": "outside_root"}, status=403)
+                else:
+                    handled = _dispatch_data_request(request, doc_dir_fs, target)
+                    if handled is not None:
+                        return handled
+        if asset == "":
+            # Root request. An HTML artifact gets the trusted *shell* page (it
+            # iframes the artifact's inner doc + mounts the broker), so the
+            # dedicated page behaves exactly like the in-SPA preview (design
+            # §5/§9). A non-HTML artifact has no broker need → served directly,
+            # unchanged.
+            if abs_root is not None and _guess_raw_content_type(abs_root) == "text/html":
+                return artifact_shell_response(
+                    bookmark_id=bookmark.id,
+                    allowed_hosts=bookmark.allowed_hosts,
+                    denied_hosts=bookmark.denied_hosts,
+                )
+            path = abs_root
+        elif is_document:
+            # The shell's iframe target: the artifact document itself, wrapped
+            # (shim + strict CSP).
+            path = abs_root
+        else:
+            # A sibling asset, resolved relative to the bookmark's dir (already
+            # resolved by a data request that fell through).
+            path = target if target_resolved else confined_asset_path()
         if path is None:
             return None
         return _serve_artifact_file(path, as_document=as_document)
 
-    response = await asyncio.to_thread(resolve_and_serve)
+    response = await asyncio.to_thread(handle)
     if response is None:
         raise Http404("File not found")
     return response

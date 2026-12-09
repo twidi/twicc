@@ -403,3 +403,112 @@ def test_bookmark_route_never_reads_a_real_twicc_widgets_data(client, bookmark, 
     resp = _run(client.get(f"/artifacts/{bookmark.id}/twicc_widgets/data/x.json"))
     assert resp.status_code == 200
     assert _body(resp) == b"artifact"
+
+
+# ── event loop: path resolution off the loop, one thread hop ─────────────────
+
+
+def _watch_path_work(monkeypatch):
+    """Count thread hops, and the realpaths run on the event loop."""
+    import os
+
+    calls = {"hops": 0, "realpaths_on_loop": 0}
+    real_to_thread = asyncio.to_thread
+    real_realpath = os.path.realpath
+
+    async def to_thread(func, /, *args, **kwargs):
+        calls["hops"] += 1
+        return await real_to_thread(func, *args, **kwargs)
+
+    def realpath(path, *args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            calls["realpaths_on_loop"] += 1
+        return real_realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", to_thread)
+    monkeypatch.setattr(os.path, "realpath", realpath)
+    return calls
+
+
+@pytest.mark.parametrize(
+    "method, asset, with_header",
+    [
+        ("get", "", False),  # root: the shell page
+        ("get", "__twicc_doc__", False),  # inner document
+        ("get", "style.css", False),  # sibling asset
+        ("get", "style.css", True),  # file GET from the document: falls through to serving
+        ("get", "data/", True),  # data listing
+        ("put", "data/x.json", True),  # data write
+    ],
+)
+def test_bookmark_route_resolves_paths_in_one_thread_hop(client, bookmark, artifacts_root, monkeypatch,
+                                                         method, asset, with_header):
+    (artifacts_root / bookmark.session_id / "demo" / "style.css").write_bytes(b"x")
+    calls = _watch_path_work(monkeypatch)
+    headers = _bm_headers(bookmark) if with_header else {}
+    url = f"/artifacts/{bookmark.id}/{asset}"
+    resp = _run(client.put(url, b"1", headers=headers) if method == "put" else client.get(url, headers=headers))
+    assert resp.status_code == 200
+    assert calls == {"hops": 1, "realpaths_on_loop": 0}
+
+
+def test_bookmark_route_sibling_asset_does_not_resolve_the_bookmark(client, bookmark, artifacts_root, monkeypatch):
+    from twicc.core.services import artifact_bookmark_mutation
+
+    (artifacts_root / bookmark.session_id / "demo" / "style.css").write_bytes(b"x")
+    resolved = []
+    real_confined = artifact_bookmark_mutation.confined_artifact_path
+
+    def confined(session_id, path):
+        resolved.append(path)
+        return real_confined(session_id, path)
+
+    monkeypatch.setattr(artifact_bookmark_mutation, "confined_artifact_path", confined)
+    resp = _run(client.get(f"/artifacts/{bookmark.id}/style.css"))
+    assert resp.status_code == 200
+    assert resolved == [str(artifacts_root / bookmark.session_id / "demo" / "style.css")]
+
+
+@pytest.mark.parametrize(
+    "method, rel, with_header",
+    [
+        ("get", "index.html", False),  # plain serving
+        ("get", "index.html", True),  # file GET from the document: falls through to serving
+        ("get", "data/", True),  # data listing
+        ("put", "data/x.json", True),  # data write
+    ],
+)
+def test_standalone_route_resolves_paths_in_one_thread_hop(client, artifact, monkeypatch, method, rel, with_header):
+    calls = _watch_path_work(monkeypatch)
+    headers = {"x-twicc-artifact-doc": _doc(artifact)} if with_header else {}
+    url = _url(artifact, rel)
+    resp = _run(client.put(url, b"1", headers=headers) if method == "put" else client.get(url, headers=headers))
+    assert resp.status_code == 200
+    assert calls == {"hops": 1, "realpaths_on_loop": 0}
+
+
+def test_bookmark_detail_resolves_the_file_off_the_loop(client, bookmark, monkeypatch):
+    calls = _watch_path_work(monkeypatch)
+    resp = _run(client.get(f"/api/artifact-bookmarks/{bookmark.id}/"))
+    assert resp.status_code == 200
+    assert orjson.loads(resp.content)["available"] is True
+    assert calls == {"hops": 1, "realpaths_on_loop": 0}
+
+
+def test_bookmark_create_resolves_the_file_off_the_loop(client, session, artifacts_root, monkeypatch):
+    target = artifacts_root / session.id / "other" / "page.html"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"<html></html>")
+    async def passthrough(coro_factory):
+        return await coro_factory()
+
+    monkeypatch.setattr("twicc.core.services.artifact_bookmark_mutation.run_under_db_write_lock", passthrough)
+    calls = _watch_path_work(monkeypatch)
+    body = orjson.dumps({"session_id": session.id, "relative_path": "other/page.html", "name": "P", "scope": "all"})
+    resp = _run(client.post("/api/artifact-bookmarks/", body, content_type="application/json"))
+    assert resp.status_code == 201
+    assert calls["realpaths_on_loop"] == 0
