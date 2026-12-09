@@ -18,6 +18,8 @@ const ALL_SPANS = [1, 2, 3, FULL_SPAN]
  * @property {string} icon - Font Awesome icon name.
  * @property {Array<number|'full'>} spans - Spans the user can choose.
  * @property {number|'full'} defaultSpan - Span of a newly added module.
+ * @property {boolean} [height] - True when the user can choose the module's maximum height
+ *   (homes/heightLevels.js). The module's CSS then caps its body at `--home-module-max-height`.
  * @property {number} placeholderHeight - Nominal height (rem, title included) of the
  *   module. The grid chooses the columns with it (homes/masonry.js weights), so a
  *   module's column never depends on its content. It is also the height of the
@@ -39,6 +41,7 @@ export const HOME_MODULE_TYPES = [
     },
     {
         type: 'projectless',
+        height: true,
         icon: 'comment-dots',
         spans: ALL_SPANS,
         defaultSpan: 1,
@@ -47,6 +50,7 @@ export const HOME_MODULE_TYPES = [
     },
     {
         type: 'workspaces',
+        height: true,
         icon: 'layer-group',
         spans: ALL_SPANS,
         defaultSpan: FULL_SPAN,
@@ -55,6 +59,7 @@ export const HOME_MODULE_TYPES = [
     },
     {
         type: 'projects',
+        height: true,
         icon: 'folder',
         spans: ALL_SPANS,
         defaultSpan: FULL_SPAN,
@@ -63,6 +68,7 @@ export const HOME_MODULE_TYPES = [
     },
     {
         type: 'attention',
+        height: true,
         icon: 'bell',
         spans: ALL_SPANS,
         defaultSpan: 1,
@@ -71,6 +77,7 @@ export const HOME_MODULE_TYPES = [
     },
     {
         type: 'drafts',
+        height: true,
         icon: 'pencil',
         spans: ALL_SPANS,
         defaultSpan: 1,
@@ -79,6 +86,7 @@ export const HOME_MODULE_TYPES = [
     },
     {
         type: 'recent',
+        height: true,
         icon: 'clock',
         spans: ALL_SPANS,
         defaultSpan: 1,
@@ -87,6 +95,7 @@ export const HOME_MODULE_TYPES = [
     },
     {
         type: 'active',
+        height: true,
         icon: 'bolt',
         spans: ALL_SPANS,
         defaultSpan: 1,
@@ -95,6 +104,7 @@ export const HOME_MODULE_TYPES = [
     },
     {
         type: 'pinned',
+        height: true,
         icon: 'thumbtack',
         spans: ALL_SPANS,
         defaultSpan: 1,
@@ -103,6 +113,7 @@ export const HOME_MODULE_TYPES = [
     },
     {
         type: 'bookmarks',
+        height: true,
         icon: 'bookmark',
         spans: ALL_SPANS,
         defaultSpan: 1,
@@ -111,6 +122,7 @@ export const HOME_MODULE_TYPES = [
     },
     {
         type: 'peerInbox',
+        height: true,
         icon: 'inbox',
         spans: ALL_SPANS,
         defaultSpan: 1,
@@ -119,6 +131,7 @@ export const HOME_MODULE_TYPES = [
     },
     {
         type: 'shares',
+        height: true,
         icon: 'share-nodes',
         spans: ALL_SPANS,
         defaultSpan: 1,
@@ -127,6 +140,7 @@ export const HOME_MODULE_TYPES = [
     },
     {
         type: 'timeline',
+        height: true,
         icon: 'clock-rotate-left',
         spans: ALL_SPANS,
         defaultSpan: 1,

@@ -3,7 +3,7 @@
 // of their folders (HomeProjectTree), with a "new project" button. Archived
 // projects are left out unless the app-wide "show archived projects" setting
 // is on (its switch shows in the header when one exists); the details live on
-// each project's page. Past 30rem (as the timeline), the content scrolls
+// each project's page. Past its maximum height (30rem by default), the content scrolls
 // under the header. Each project's menu (tile or tree row) edits (dialog owned
 // here, one for all) or archives its project; its "New session" entry is the
 // menu's own. The create
@@ -134,7 +134,7 @@ function handleCreate() {
     }
 }
 
-/* As the timeline, the module stops at 30rem: past it, its content scrolls under the header (which keeps
+/* The module stops at its maximum height (30rem by default): past it, its content scrolls under the header (which keeps
    the switch and the "new project" button in view). Below, the module keeps its natural height. The
    padding, taken back by the margin, keeps out of the scroll clip the tiles' focus ring and shadow and
    the tree's "Expand all / Collapse all" buttons (pulled to the edge by a negative margin of the same
@@ -145,7 +145,7 @@ function handleCreate() {
 .projects-module-body {
     --projects-module-bleed: var(--wa-space-xs);
     --projects-module-bleed-top: var(--wa-space-2xs);
-    max-height: 30rem;
+    max-height: var(--home-module-max-height, 30rem);
     overflow-x: hidden;
     overflow-y: auto;
     padding: var(--projects-module-bleed);

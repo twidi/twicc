@@ -24,6 +24,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref,
 import { useI18n } from 'vue-i18n'
 import { columnCount, columnWidth, effectiveSpan, FULL_SPAN, layoutMasonry, MAX_COLUMNS, pickDrop } from '../../homes/masonry.js'
 import { getHomeModuleType, homeModuleLabelKey } from '../../homes/moduleRegistry.js'
+import { cleanHeight, DEFAULT_HEIGHT_LEVEL, heightCapRem, HEIGHT_LEVELS, heightLevelLabelKey, nominalHeightRem } from '../../homes/heightLevels.js'
 import { moduleHeightKey, readModuleHeight, writeModuleHeight } from '../../homes/moduleHeightCache.js'
 import { createEnterCounter, HOME_MODULE_ENTER } from '../../homes/moduleEnter.js'
 import HomeModuleHost from './HomeModuleHost.vue'
@@ -43,7 +44,7 @@ const props = defineProps({
 })
 // `arrange`: the modules in their new order, each `{ key, column }`. `remove` and `span`
 // also give the columns shown (`shownColumns()`), for a home placed automatically.
-const emit = defineEmits(['arrange', 'remove', 'span'])
+const emit = defineEmits(['arrange', 'remove', 'span', 'height'])
 const { t } = useI18n()
 
 // The gap between two modules and the minimum width of a column, in CSS pixels:
@@ -120,12 +121,14 @@ const readyKeys = reactive(new Set())
 provide(HOME_MODULE_ENTER, createEnterCounter())
 
 function heightKey(module) {
-    return moduleHeightKey(props.homeId, module.key, effectiveSpan(module.span, columns.value), columns.value)
+    return moduleHeightKey(props.homeId, module.key, effectiveSpan(module.span, columns.value), columns.value, cleanHeight(module.height))
 }
 
 /** The type's estimate of a module's height (rem): its placeholder by default, and its weight for the columns. */
 function nominalRem(module) {
-    return getHomeModuleType(module.type)?.placeholderHeight ?? 15
+    const entry = getHomeModuleType(module.type)
+    const rem = entry?.placeholderHeight ?? 15
+    return entry?.height ? nominalHeightRem(rem, module.height) : rem
 }
 
 /** The placeholder's height (rem): the module's last measured height here, else its type's estimate. */
@@ -282,10 +285,12 @@ function emitArrangement(modules, shown) {
 function moduleStyle(module) {
     const position = placement.value.positions[module.key]
     if (!position) return { visibility: 'hidden' }
+    // The module's maximum height, for the CSS of the modules that take one.
+    const cap = getHomeModuleType(module.type)?.height ? { '--home-module-max-height': `${heightCapRem(module.height)}rem` } : null
     if (module.key === drag.key) {
-        return { width: `${position.width}px`, transform: `translate(${drag.x}px, ${drag.y}px)` }
+        return { ...cap, width: `${position.width}px`, transform: `translate(${drag.x}px, ${drag.y}px)` }
     }
-    return { width: `${position.width}px`, transform: `translate(${position.x}px, ${position.y}px)` }
+    return { ...cap, width: `${position.width}px`, transform: `translate(${position.x}px, ${position.y}px)` }
 }
 
 const placeholderStyle = computed(() => {
@@ -437,6 +442,12 @@ function onSpanSelect(event, module) {
     emit('span', module.key, value === FULL_SPAN ? FULL_SPAN : Number(value), shownColumns())
 }
 
+function onHeightSelect(event, module) {
+    const value = event.detail?.item?.value
+    if (value === undefined) return
+    emit('height', module.key, value, shownColumns())
+}
+
 watch(() => props.editing, (editing) => {
     if (!editing) cancelGesture()
 })
@@ -489,6 +500,19 @@ watch(() => props.editing, (editing) => {
                         :checked="module.span === span"
                         :value="span"
                     >{{ spanLabel(span) }}</wa-dropdown-item>
+                </wa-dropdown>
+                <wa-dropdown v-if="getHomeModuleType(module.type)?.height" data-home-no-drag class="home-module-height" @wa-select="onHeightSelect($event, module)">
+                    <wa-button slot="trigger" size="small" appearance="plain" variant="neutral" with-caret :aria-label="$t('home.edit.heightLabel')" :title="$t('home.edit.heightLabel')">
+                        <wa-icon slot="start" name="arrows-up-down"></wa-icon>
+                        {{ $t(heightLevelLabelKey(cleanHeight(module.height) ?? DEFAULT_HEIGHT_LEVEL)) }}
+                    </wa-button>
+                    <wa-dropdown-item
+                        v-for="level in HEIGHT_LEVELS"
+                        :key="level.name"
+                        type="checkbox"
+                        :checked="(cleanHeight(module.height) ?? DEFAULT_HEIGHT_LEVEL) === level.name"
+                        :value="level.name"
+                    >{{ $t(heightLevelLabelKey(level.name)) }}</wa-dropdown-item>
                 </wa-dropdown>
                 <wa-button
                     data-home-no-drag
@@ -659,6 +683,7 @@ watch(() => props.editing, (editing) => {
 }
 
 .home-module-span,
+.home-module-height,
 .home-module-remove {
     flex: none;
     cursor: default;

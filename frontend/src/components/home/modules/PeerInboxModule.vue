@@ -75,13 +75,13 @@ function openManager() {
 /* No frame around the inbox: each entry (a message, a pending request) is its
    own card on the home's background, with the home cards' look, as the
    projects, the shared objects or the timeline's sessions. As high as its
-   content, up to the box of the list modules (30rem): past it, the body
+   content, up to the module's maximum height (30rem by default): past it, the body
    scrolls. */
 .peer-inbox-module-body {
     display: flex;
     flex-direction: column;
     gap: var(--wa-space-xs);
-    max-height: 30rem;
+    max-height: var(--home-module-max-height, 30rem);
     overflow-y: auto;
     /* The rows' peer, title and message at the session rows' size (PeerInboxRow). */
     --pir-text-size: var(--wa-font-size-s);
@@ -89,8 +89,8 @@ function openManager() {
     --home-view-all-gap: 0px;
 }
 
-/* The entries keep their own height: in a column limited to 30rem, flex items
-   would shrink to fit it and clip their content. Past 30rem, the body scrolls. */
+/* The entries keep their own height: in a column with a maximum height, flex items
+   would shrink to fit it and clip their content. Past the maximum height, the body scrolls. */
 .peer-inbox-module-body :deep(.peer-inbox-content > *) {
     flex-shrink: 0;
 }

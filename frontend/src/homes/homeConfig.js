@@ -2,15 +2,17 @@
 //
 // Stored shape (homes.json, mirrored by `src/twicc/homes.py`):
 //   {
-//     homes: [{ id, name, maxColumns, modules: [{ key, type, span, column? }] }],  // custom homes only
+//     homes: [{ id, name, maxColumns, modules: [{ key, type, span, column?, height? }] }],  // custom homes only
 //       maxColumns: 1..MAX_COLUMNS, the most columns the grid shows (the home's width follows it)
 //       column: { index, of }, the position the user chose (masonry.js); absent = placed automatically
+//       height: a maximum-height level name (heightLevels.js); absent = the default level
 //     defaultHomeId: string|null,   // null = DEFAULT_HOME_ID
 //     hiddenHomeIds: string[],      // left out of the home switcher
 //     order: string[],              // switcher order; missing ids are appended
 //   }
 // Official homes come from `officialHomes.js` and are merged in here.
 
+import { cleanHeight } from './heightLevels.js'
 import { cleanColumn, FULL_SPAN, MAX_COLUMNS } from './masonry.js'
 import { CUSTOM_HOME_ID_PREFIX, DEFAULT_HOME_ID, OFFICIAL_HOMES } from './officialHomes.js'
 
@@ -56,6 +58,8 @@ export function cloneModules(modules) {
         const module = { key, type, span: cleanSpan(raw.span) }
         const column = cleanColumn(raw.column)
         if (column) module.column = column
+        const height = cleanHeight(raw.height)
+        if (height) module.height = height
         result.push(module)
     }
     return result

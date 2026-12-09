@@ -71,11 +71,11 @@ function openBookmark(bookmark) {
     border-radius: var(--wa-panel-border-radius);
 }
 
-/* The list is as high as its rows, up to the box of the other list modules (30rem, the card's
+/* The list is as high as its rows, up to the module's maximum height (30rem by default, the card's
    padding and borders included): past it, the list scrolls. It sits in the card's padding, not the
    sidebar's gutter. The separator lines stop where the rows' content does. */
 .bookmarks-module-list :deep(.bookmark-list) {
-    max-height: calc(30rem - var(--wa-space-2xs) - 2 * var(--wa-panel-border-width));
+    max-height: calc(var(--home-module-max-height, 30rem) - var(--wa-space-2xs) - 2 * var(--wa-panel-border-width));
     overscroll-behavior: auto;
     padding-inline-start: 0;
     --sidebar-separator-inset: var(--wa-space-xs);

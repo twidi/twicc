@@ -136,3 +136,19 @@ def test_read_sanitizes_the_file():
         "hiddenHomeIds": [],
         "order": [],
     }
+
+
+def test_module_heights_are_kept_only_for_stored_level_names():
+    modules = [
+        {"key": "a", "type": "t", "height": "compact"},
+        {"key": "b", "type": "t", "height": "xlarge"},
+        {"key": "c", "type": "t", "height": "normal"},
+        {"key": "d", "type": "t", "height": "Large"},
+        {"key": "e", "type": "t", "height": " small"},
+        {"key": "f", "type": "t", "height": 3},
+        {"key": "g", "type": "future-module", "height": "large"},
+    ]
+    result = homes.sanitize_homes_config({"homes": [{"id": "h", "name": "H", "modules": modules}]})
+    assert [module.get("height") for module in result["homes"][0]["modules"]] == [
+        "compact", "xlarge", None, None, None, None, "large",
+    ]

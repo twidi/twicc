@@ -30,6 +30,7 @@ import {
     resolveDefaultHomeId,
     visibleHomes,
 } from '../homes/homeConfig.js'
+import { cleanHeight } from '../homes/heightLevels.js'
 import { getHomeModuleType } from '../homes/moduleRegistry.js'
 
 const CACHE_KEY = 'twicc-homes'
@@ -271,6 +272,18 @@ export const useHomesStore = defineStore('homes', {
         setModuleSpan(id, key, span, columns = null) {
             this._updateCustom(id, (home) => ({
                 modules: withColumns(home.modules, columns).map((module) => (module.key === key ? { ...module, span } : module)),
+            }))
+        },
+
+        /** `height`: a level name; the default level (or an unknown name) removes the stored value. `columns`: see `withColumns`. */
+        setModuleHeight(id, key, height, columns = null) {
+            const level = cleanHeight(height)
+            this._updateCustom(id, (home) => ({
+                modules: withColumns(home.modules, columns).map((module) => {
+                    if (module.key !== key) return module
+                    const { height: _previous, ...rest } = module
+                    return level ? { ...rest, height: level } : rest
+                }),
             }))
         },
     },

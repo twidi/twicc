@@ -44,9 +44,12 @@ function persist() {
     }
 }
 
-/** The key of one module's height: home, module, effective span, column count. */
-export function moduleHeightKey(homeId, moduleKey, span, columns) {
-    return `${homeId}|${moduleKey}|${span}|${columns}`
+/**
+ * The key of one module's height: home, module, effective span, column count, and its maximum-height
+ * level (left out for the default level, so an entry saved before the levels existed still reads).
+ */
+export function moduleHeightKey(homeId, moduleKey, span, columns, height = null) {
+    return `${homeId}|${moduleKey}|${span}|${columns}${height ? `|${height}` : ''}`
 }
 
 /** The stored height (rem) for `key`, or null. */

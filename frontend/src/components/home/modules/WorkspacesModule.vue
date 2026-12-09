@@ -72,8 +72,10 @@ function openCreate() {
             <AppTooltip :for="`${idPrefix}-create`">{{ $t('workspace.actions.create') }}</AppTooltip>
         </HomeModuleHeader>
 
-        <div v-if="workspaces.length" class="home-tile-grid">
-            <HomeWorkspaceTile v-for="workspace in workspaces" :key="workspace.id" :workspace="workspace" @select="handleSelect" @menu-select="handleMenuSelect" />
+        <div v-if="workspaces.length" class="workspaces-module-body">
+            <div class="home-tile-grid">
+                <HomeWorkspaceTile v-for="workspace in workspaces" :key="workspace.id" :workspace="workspace" @select="handleSelect" @menu-select="handleMenuSelect" />
+            </div>
         </div>
         <wa-callout v-else variant="brand" size="small">
             <wa-icon slot="icon" name="lightbulb"></wa-icon>
@@ -96,6 +98,21 @@ function openCreate() {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
     gap: var(--home-tile-gap);
+}
+
+/* As the projects module: the tiles are as high as their rows, up to the module's maximum height (30rem by
+   default). Past it, they scroll under the header. The padding, taken back by the margin, keeps the tiles' focus
+   ring, shadow and hover lift out of the scroll clip. Never a horizontal scroll. */
+.workspaces-module-body {
+    --workspaces-module-bleed: var(--wa-space-xs);
+    --workspaces-module-bleed-top: var(--wa-space-2xs);
+    max-height: var(--home-module-max-height, 30rem);
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding: var(--workspaces-module-bleed);
+    padding-top: var(--workspaces-module-bleed-top);
+    margin: calc(-1 * var(--workspaces-module-bleed));
+    margin-top: calc(-1 * var(--workspaces-module-bleed-top));
 }
 
 /* Same sizes as the named project tiles (ProjectsModule): two per row at least from 20rem

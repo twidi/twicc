@@ -10,7 +10,9 @@ the user's side only:
   where ``maxColumns`` (1 to 6) caps the number of columns of the grid and
   ``modules`` is an ordered list of ``{"key", "type", "span"}``, plus an
   optional ``"column": {"index", "of"}`` (the position the user chose: column
-  ``index`` of a grid of ``of`` columns; absent = placed automatically);
+  ``index`` of a grid of ``of`` columns; absent = placed automatically) and an
+  optional ``"height"`` (the name of a maximum-height level; absent = the
+  default level, never stored);
 - ``defaultHomeId``: the home shown when the home page opens (an official or a
   custom id, ``None`` = the frontend's built-in default);
 - ``hiddenHomeIds``: homes left out of the home switcher;
@@ -37,6 +39,8 @@ MAX_ID_LENGTH = 100
 FULL_SPAN = "full"
 MAX_SPAN = 6
 MAX_COLUMNS = 6
+# The named maximum-height levels a module can store. The default level ("normal") is never stored.
+HEIGHT_LEVELS = frozenset({"compact", "small", "large", "xlarge"})
 
 
 def _clean_id(value: object) -> str | None:
@@ -55,6 +59,10 @@ def _clean_span(value: object) -> int | str:
     if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAX_SPAN:
         return value
     return 1
+
+
+def _clean_height(value: object) -> str | None:
+    return value if isinstance(value, str) and value in HEIGHT_LEVELS else None
 
 
 def _is_int(value: object) -> bool:
@@ -82,6 +90,9 @@ def _clean_module(module: object) -> dict | None:
     column = _clean_column(module.get("column"))
     if column is not None:
         cleaned["column"] = column
+    height = _clean_height(module.get("height"))
+    if height is not None:
+        cleaned["height"] = height
     return cleaned
 
 

@@ -1,7 +1,7 @@
 <script setup>
 // Home module: the timeline of every project (the events of the "All projects" Timeline tab). Its header is the
 // one of the other modules (the title, the actions at the right): the speech controls of the global timeline, no
-// filters (the panel shows the unfiltered list, without its band). The list scrolls in a box of fixed height, under
+// filters (the panel shows the unfiltered list, without its band). The list scrolls in a box as high as its content, up to the module's maximum height, under
 // the header. Its title leads to the Timeline tab of "All projects", never to the tab that scope remembers
 // (the rail's explicit scope navigation, as the session header's "open the timeline").
 //
@@ -52,7 +52,7 @@ const short = computed(() => columns.value === 1)
 
 <style scoped>
 .timeline-module-panel {
-    height: 30rem;
+    max-height: var(--home-module-max-height, 30rem);
     display: flex;
     flex-direction: column;
     overflow: hidden;

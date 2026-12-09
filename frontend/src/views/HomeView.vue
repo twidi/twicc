@@ -172,6 +172,10 @@ function onModuleSpan(key, span, columns = null) {
     homesStore.setModuleSpan(currentHome.value.id, key, span, columns)
 }
 
+function onModuleHeight(key, height, columns = null) {
+    homesStore.setModuleHeight(currentHome.value.id, key, height, columns)
+}
+
 // The logo and the title always share one line: the title's font shrinks when
 // the line is too narrow (CSS formula in .home-header h1). The formula needs
 // the title's width in em, which depends on the language and the font: it is
@@ -351,6 +355,7 @@ onBeforeUnmount(() => {
                         @arrange="onModuleArrange"
                         @remove="onModuleRemove"
                         @span="onModuleSpan"
+                        @height="onModuleHeight"
                     />
                 </template>
             </main>
