@@ -34,6 +34,8 @@ const props = defineProps({
     navigate: { type: Function, default: null },
     /** The actions hold a control (a switch): the gap is measured from the header's box. */
     controls: { type: Boolean, default: false },
+    /** A tooltip on the label only (not on the actions, which have their own). */
+    labelTitle: { type: String, default: null },
 })
 
 const router = useRouter()
@@ -77,13 +79,13 @@ function onClick(event) {
         :class="{ 'home-module-header--controls': controls, 'home-module-header--after': slots['after-label'] }"
     >
         <span ref="startRef" class="home-module-header-start">
-            <a v-if="href" :href="href" class="home-module-header-label home-module-header-link" @click="onClick">
+            <a v-if="href" :href="href" class="home-module-header-label home-module-header-link" :title="labelTitle || undefined" @click="onClick">
                 <span class="home-module-header-text">{{ label }}</span><wa-icon name="arrow-right" class="home-module-header-arrow" aria-hidden="true"></wa-icon>
             </a>
-            <button v-else-if="navigate" type="button" class="home-module-header-label home-module-header-link home-module-header-link--button" @click="navigate()">
+            <button v-else-if="navigate" type="button" class="home-module-header-label home-module-header-link home-module-header-link--button" :title="labelTitle || undefined" @click="navigate()">
                 <span class="home-module-header-text">{{ label }}</span><wa-icon name="arrow-right" class="home-module-header-arrow" aria-hidden="true"></wa-icon>
             </button>
-            <span v-else class="home-module-header-label"><span class="home-module-header-text">{{ label }}</span></span>
+            <span v-else class="home-module-header-label" :title="labelTitle || undefined"><span class="home-module-header-text">{{ label }}</span></span>
             <span v-if="slots['after-label']" ref="afterRef" class="home-module-header-after"><slot name="after-label" :compact="compact" /></span>
         </span>
         <div ref="actionsRef" class="home-module-header-actions"><slot /></div>

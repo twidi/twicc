@@ -60,12 +60,22 @@ const widgetsStore = useArtifactWidgetsStore()
 const dataStore = useDataStore()
 const framePool = useFramePoolStore()
 
+// The widget modules' names (`key -> name`), from the widgets store, else their file names: computed
+// once per change of the modules, the discovery or the bookmarks, not at each render.
+const widgetLabels = computed(() => {
+    const labels = {}
+    for (const module of props.modules) {
+        if (module.type !== WIDGET_MODULE_TYPE || !module.widget) continue
+        const { bookmarkId, path } = module.widget
+        labels[module.key] = widgetsStore.widget(bookmarkId, path)?.name
+            || widgetFallbackName(path, dataStore.artifactBookmarks[bookmarkId]?.name)
+    }
+    return labels
+})
+
 /** A module's name, in edit mode and for accessibility: a widget's own name, else its type's label. */
 function moduleLabel(module) {
-    if (module.type !== WIDGET_MODULE_TYPE || !module.widget) return t(homeModuleLabelKey(module.type))
-    const { bookmarkId, path } = module.widget
-    return widgetsStore.widget(bookmarkId, path)?.name
-        || widgetFallbackName(path, dataStore.artifactBookmarks[bookmarkId]?.name)
+    return widgetLabels.value[module.key] ?? t(homeModuleLabelKey(module.type))
 }
 
 // The gap between two modules and the minimum width of a column, in CSS pixels:
@@ -269,8 +279,9 @@ function onModuleTransitionEnd(event) {
 }
 
 function onModuleAnimationEnd(event) {
-    // The module's entrance runs on its content (HomeModuleHost) and moves it after it was placed.
-    if (event.animationName === 'home-card-in') bumpFrames()
+    // The module's entrance runs on its host's content (HomeModuleHost) and moves it after it was
+    // placed. The same animation also runs on the cards inside a module (their cascade): not a move.
+    if (event.animationName === 'home-card-in' && event.target.classList?.contains('home-module-content')) bumpFrames()
 }
 
 /**

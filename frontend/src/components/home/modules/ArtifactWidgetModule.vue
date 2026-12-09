@@ -92,9 +92,11 @@ const persistentFrameRef = ref(null)
 const frameEl = computed(() => persistentFrameRef.value?.frameEl ?? null)
 
 function reload() {
-    // No frame for a missing file: look for it again (an agent may have created it since).
-    if (missing.value) discover({ force: true })
-    else remountKey.value++
+    // A missing file or a failed discovery: look for the widget again (an agent may have created the
+    // file since, or the failure was transient).
+    if (missing.value || discoveryFailed.value) discover({ force: true })
+    // No frame for a missing file.
+    if (!missing.value) remountKey.value++
 }
 
 function open() {
@@ -164,7 +166,7 @@ const openButtonId = useId()
 
 <template>
     <div class="artifact-widget">
-        <HomeModuleHeader :label="name" :title="bookmarkName || undefined">
+        <HomeModuleHeader :label="name" :label-title="bookmarkName || null">
             <wa-button :id="reloadButtonId" variant="neutral" appearance="plain" size="small" @click="reload">
                 <wa-icon name="rotate-right" :label="t('artifacts.widgets.reload')"></wa-icon>
             </wa-button>
