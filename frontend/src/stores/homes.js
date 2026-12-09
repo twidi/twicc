@@ -198,12 +198,6 @@ export const useHomesStore = defineStore('homes', {
             return id
         },
 
-        /** Create the artifacts board if absent (outside the switcher order). Returns its id. */
-        ensureBoard() {
-            if (!this.board) this._commit({ ...this.config, homes: [...this.config.homes, newBoard()] })
-            return ARTIFACTS_BOARD_HOME_ID
-        },
-
         /** Copy any home (official or custom) into a new custom home. Returns its id. */
         copyHome(sourceId, name) {
             const source = this.getHome(sourceId)
@@ -316,11 +310,11 @@ export const useHomesStore = defineStore('homes', {
         },
 
         /**
-         * Add a widget module at the end of a custom home or the board (created, in the same
-         * write, when absent). Returns its key, or null, with no write (and no board created),
-         * when the module would not be kept: an invalid target, a
-         * bookmark absent from the loaded bookmark list, a widget already in the home, or a
-         * home that holds MAX_MODULES_PER_HOME modules.
+         * Add a widget module at the end of a custom home or the board. An absent board is
+         * created with its first widget, in the same write. Returns the module's key, or null,
+         * with no write and no board created, when the module would not be kept: an invalid
+         * target, a bookmark absent from the loaded bookmark list, a widget already in the
+         * home, or a home that holds MAX_MODULES_PER_HOME modules.
          * `span` and `height`: the size the widget declares. `column`, `columns`: see `addModule`.
          */
         addWidgetModule(id, target, { span = 1, height = null, column = null, columns = null } = {}) {

@@ -186,18 +186,10 @@ test('a remote configuration replaces the local one', (context) => {
     assert.equal(sent.length, 0, 'applying a remote configuration sends nothing back')
 })
 
-test('the board is created on demand and never listed', (context) => {
-    const { store } = setup(context)
-    assert.equal(store.board, null)
-    const id = store.ensureBoard()
-    assert.equal(id, ARTIFACTS_BOARD_HOME_ID)
-    assert.equal(store.ensureBoard(), id)
-    assert.equal(store.allHomes.some((home) => home.id === id), false)
-})
-
-test('the first widget creates the board in the same single write', (context) => {
+test('the first widget creates the board in the same single write; the board is never listed', (context) => {
     const { store, sent } = setup(context)
     known([5])
+    assert.equal(store.board, null)
     const key = store.addWidgetModule(ARTIFACTS_BOARD_HOME_ID, { bookmarkId: 5, path: 'twicc_widget.html' })
     assert.ok(key)
     assert.equal(sent.length, 1)
@@ -205,6 +197,7 @@ test('the first widget creates the board in the same single write', (context) =>
     assert.deepEqual(stored.modules.map((module) => module.key), [key])
     assert.equal(stored.name, 'Artifacts')
     assert.equal(store.board.modules.length, 1)
+    assert.equal(store.allHomes.some((home) => home.id === ARTIFACTS_BOARD_HOME_ID), false)
 })
 
 test('a refused first widget writes nothing and creates no board', (context) => {
@@ -219,7 +212,7 @@ test('a refused first widget writes nothing and creates no board', (context) => 
 test('a widget is added once per home with its declared size', (context) => {
     const { store } = setup(context)
     known([5])
-    const id = store.ensureBoard()
+    const id = ARTIFACTS_BOARD_HOME_ID
     const key = store.addWidgetModule(id, { bookmarkId: 5, path: 'twicc_widget.html' }, { span: 2, height: 'small' })
     assert.ok(key)
     assert.equal(store.addWidgetModule(id, { bookmarkId: 5, path: 'twicc_widget.html' }), null)
@@ -230,7 +223,7 @@ test('a widget is added once per home with its declared size', (context) => {
 test('never prunes before a successful snapshot, prunes after', (context) => {
     const { store } = setup(context)
     unknown()
-    const id = store.ensureBoard()
+    const id = ARTIFACTS_BOARD_HOME_ID
     store.addWidgetModule(id, { bookmarkId: 7, path: 'twicc_widget.html' })
     store.setModuleSpan(id, store.board.modules[0].key, 2)
     assert.equal(store.board.modules.length, 1)
@@ -242,7 +235,7 @@ test('never prunes before a successful snapshot, prunes after', (context) => {
 test('a move keeps the places of modules the page does not show', (context) => {
     const { store } = setup(context)
     known([1, 2, 3])
-    const id = store.ensureBoard()
+    const id = ARTIFACTS_BOARD_HOME_ID
     const a = store.addWidgetModule(id, { bookmarkId: 1, path: 'twicc_widget.html' })
     const hidden = store.addWidgetModule(id, { bookmarkId: 2, path: 'twicc_widget.html' })
     const c = store.addWidgetModule(id, { bookmarkId: 3, path: 'twicc_widget.html' })
@@ -254,7 +247,9 @@ test('a move keeps the places of modules the page does not show', (context) => {
 test('a widget is not added when it would be dropped at once', (context) => {
     const { store, sent } = setup(context)
     known([1])
-    const id = store.ensureBoard()
+    // An existing, empty board (as received from the backend: no write).
+    store.applyConfig({ homes: [{ id: ARTIFACTS_BOARD_HOME_ID, name: 'Artifacts', modules: [] }] })
+    const id = ARTIFACTS_BOARD_HOME_ID
     const before = sent.length
     // Invalid target, bookmark absent from the loaded list.
     assert.equal(store.addWidgetModule(id, { bookmarkId: 0, path: 'twicc_widget.html' }), null)
@@ -270,7 +265,7 @@ test('a widget is not added when it would be dropped at once', (context) => {
 test('a widget is stored with a clean span', (context) => {
     const { store } = setup(context)
     known([1])
-    const id = store.ensureBoard()
+    const id = ARTIFACTS_BOARD_HOME_ID
     store.addWidgetModule(id, { bookmarkId: 1, path: 'twicc_widget.html' }, { span: 'wide' })
     assert.equal(store.board.modules[0].span, 1)
 })
