@@ -3,7 +3,9 @@
 Date: 2026-12-09. Status: implemented (2026-12-09). Measured in Chrome, Vite dev, on the reference session (806
 subagents): 8 to 17 cards in the DOM instead of 806; tab paint ~270 ms after the click on first open (re-open: frame
 ends at 300–420 ms, mostly the route view transition, not the panel); panel task after the paint 94–190 ms on re-open
-(was ~1 s), 107–252 ms on first open (one sample above the 200 ms target: Vue mount of ~8 cards plus the first layout),
+(was ~1 s), 107–252 ms on first open (one sample above the 200 ms target. In one 149 ms first-open sample, Vue
+patches took 65 ms in total. Of these, the mount of 8 AgentTreeNode cards took 40 ms, with Vue perf-mode overhead.
+The rest of the task was outside Vue patches: layout and computeds. The 252 ms sample was not attributed),
 85–88 ms on a first view switch; row building 0.2 ms (cold) / 0.6 ms (with `previous`) for 806 rows, agent tree 4 ms.
 
 ## 1. Problem
