@@ -1023,6 +1023,7 @@
     "help.dialog.dontShowAgain": "Nicht mehr anzeigen",
     "help.dialog.loadError": "Hilfeinhalt konnte nicht geladen werden.",
     "help.dialog.loading": "Wird geladen…",
+    "help.entries.artifactWidgets.title": "Artefakt-Widgets",
     "help.entries.browserTab.title": "Der Browser-Tab",
     "help.entries.externalMcp.title": "Externer MCP",
     "help.entries.externalUrl.title": "TwiCC von überall erreichen",

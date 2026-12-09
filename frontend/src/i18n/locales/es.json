@@ -1023,6 +1023,7 @@
     "help.dialog.dontShowAgain": "No volver a mostrar",
     "help.dialog.loadError": "No se pudo cargar el contenido de la ayuda.",
     "help.dialog.loading": "Cargando…",
+    "help.entries.artifactWidgets.title": "Widgets de artefactos",
     "help.entries.browserTab.title": "La pestaña Navegador",
     "help.entries.externalMcp.title": "MCP externo",
     "help.entries.externalUrl.title": "Acceder a TwiCC desde cualquier lugar",

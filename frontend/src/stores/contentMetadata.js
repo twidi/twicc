@@ -3,6 +3,9 @@ import { i18n } from '../i18n/index.js'
 // Stable frontmatter ids select UI metadata only. Markdown bodies remain external content.
 const CONTENT_METADATA = {
     "help": {
+        "artifact-widgets": {
+            "titleKey": "help.entries.artifactWidgets.title"
+        },
         "browser-tab": {
             "titleKey": "help.entries.browserTab.title"
         },

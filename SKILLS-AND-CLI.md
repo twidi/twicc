@@ -359,7 +359,7 @@ List bookmarked artifacts (viewable files saved from a session's Artifacts tab),
 - Skill: [`twicc-artifacts`](src/twicc/agent/plugin/twicc/skills/twicc-artifacts/SKILL.md).
 
 ### Authoring artifacts (no CLI command)
-How an agent writes the artifacts TwiCC renders: inline images, Artifacts-tab documents and HTML pages (light/dark support, brokered network, `data/` persistence), and inline HTML artifacts published in the chat with `<twicc:inline-artifact … />`. The system-prompt addendum only lists what artifacts are for and tells the agent to load this skill before writing one.
+How an agent writes the artifacts TwiCC renders: inline images, Artifacts-tab documents and HTML pages (light/dark support, brokered network, `data/` persistence), widgets of a bookmarked HTML artifact (`twicc_widget.html`, `twicc_widgets/<name>.html`, placed by the user on the Artifacts widget board or a custom home), and inline HTML artifacts published in the chat with `<twicc:inline-artifact … />`. The system-prompt addendum only lists what artifacts are for and tells the agent to load this skill before writing one.
 - Skill: [`twicc-artifact-authoring`](src/twicc/agent/plugin/twicc/skills/twicc-artifact-authoring/SKILL.md).
 
 ## Sharing

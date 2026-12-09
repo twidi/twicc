@@ -1,6 +1,6 @@
-# HTML pages — network and saved data
+# HTML pages — network, saved data and widgets
 
-How an HTML artifact talks to the network and saves data. Read `SKILL.md` first: it holds the directory, folder, and link rules. For the look, read `design.md`.
+How an HTML artifact talks to the network, saves data, and ships widgets. Read `SKILL.md` first: it holds the directory, folder, and link rules. For the look, read `design.md`.
 
 ## Network
 
@@ -13,3 +13,31 @@ An HTML artifact can save files under its own `data/` subfolder: `await window.t
 - Use it to let the user make choices you read back later: seed `<artifact dir>/data/config.json` yourself, have the page load it, edit it, save it — then Read the file.
 - This turns an artifact into a rich form for decisions, settings, selections on ANY topic: hand the user the link, ask them to tell you when they are done, then read their choices from `data/`.
 - Writes are silent, confined to `data/`, and capped (10 MB per file, 100 MB total). The user sees the files in the Artifacts tab.
+
+## Widgets
+
+A widget is a small HTML page that shows one part of a bookmarked HTML artifact. The user places it on the widget board of the Artifacts mode or on a custom home. TwiCC finds widgets only for a bookmark of an HTML file.
+
+- **Files**, in the directory of the bookmarked HTML file:
+  - `twicc_widget.html`: one widget;
+  - `twicc_widgets/<name>.html`: one widget per file, direct children only.
+- Put an artifact with widgets in its **own subfolder** (see `SKILL.md`): every HTML bookmark of a directory shows the same widgets.
+- **Name**: the `<title>` text in `<head>`. Without it: the file name without `.html`; for `twicc_widget.html`, the bookmark's name.
+- **Default size**, in `<head>`, next to the `<title>`: `<meta name="twicc-widget" content="span=2; height=small">`.
+  - `span`: `1`, `2`, `3` or `full` (grid columns). Default `1`. The width follows the span and the screen: keep the layout fluid.
+  - `height`: `compact` (15rem), `small` (22rem), `normal` (30rem, default), `large` (45rem) or `xlarge` (60rem). It is the frame's **fixed** height: fit the page to it.
+  - A missing or invalid value uses the default. The size applies when the user adds the widget only: a later change does not move a placed widget.
+- **Same rights as the artifact**: the network rules above (the user's host grants and denials cover the artifact and all its widgets), the saved data, the theme (`design.md`).
+- **Artifact files** from `twicc_widgets/`: relative URLs with `../` (`../app.js`, `../style.css`).
+- **Saved data**: plain `data/…` URLs and `window.twicc.data`, exactly as in the artifact, never `../data/`. From `twicc_widgets/` they reach the artifact's own `data/`, also when the widget file is opened directly.
+- **Refresh**: TwiCC never refreshes a widget, and its frame exists only while its page is shown. For fresh data, refresh with your own timer, and pause it while the browser tab is hidden:
+
+```js
+let timer = null;
+function start() { if (!timer) { refresh(); timer = setInterval(refresh, 5 * 60 * 1000); } }
+function stop() { clearInterval(timer); timer = null; }
+document.addEventListener('visibilitychange', () => (document.hidden ? stop() : start()));
+start();
+```
+
+- **Placement**: the user places widgets; no command does it. Tell the user to add the widget with **Add a widget** on the widget board (Artifacts mode, no artifact selected) or with **Add a module** → **Widget** on a custom home.

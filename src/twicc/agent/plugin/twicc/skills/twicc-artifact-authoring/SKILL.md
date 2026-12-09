@@ -1,6 +1,6 @@
 ---
 name: twicc-artifact-authoring
-description: "Load before writing any artifact TwiCC renders: an image in your reply, a file in the Artifacts tab (image, PDF, audio/video, Markdown, Mermaid, HTML page), or an HTML page inline in the chat."
+description: "Load before writing any artifact TwiCC renders: an image in your reply, a file in the Artifacts tab (image, PDF, audio/video, Markdown, Mermaid, HTML page or widget), or an HTML page inline in the chat."
 ---
 
 # TwiCC Artifact Authoring
@@ -50,7 +50,7 @@ The tab browses the directory as a tree and **renders** images (incl. SVG), PDFs
 
 | Topic | Purpose | File |
 |---|---|---|
-| HTML pages | Network calls and saved data (`window.twicc.data`) | `html.md` |
+| HTML pages | Network calls, saved data (`window.twicc.data`), and widgets (`twicc_widget.html`, `twicc_widgets/<name>.html`) | `html.md` |
 | HTML design | Light/dark, TwiCC design tokens, page backgrounds, the kit, user preferences (font size, reduced motion and effects) | `design.md` |
 | Inline HTML artifacts | Publishing a page in the conversation: files, IDs, the tag, blending into the chat, memory | `inline.md` |
 
