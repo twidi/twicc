@@ -33,15 +33,20 @@ const groups = computed(() => (status.value === 'ready'
  * @param {{ bookmarks: Array<Object>, placed: Set<string> }} options
  */
 function open({ bookmarks: pageBookmarks = [], placed: pagePlaced = new Set() } = {}) {
-    const token = ++opening
     bookmarks.value = widgetPickerBookmarks(pageBookmarks)
     placed.value = new Set(pagePlaced)
+    load()
+    if (dialogRef.value) dialogRef.value.open = true
+}
+
+/** Ask discovery for the current bookmarks. Open and Retry both start a new token. */
+function load() {
+    const token = ++opening
     status.value = 'loading'
     widgetsStore.request(bookmarks.value.map((bookmark) => bookmark.id), { force: true }).then(
         () => { if (token === opening) status.value = 'ready' },
         () => { if (token === opening) status.value = 'error' },
     )
-    if (dialogRef.value) dialogRef.value.open = true
 }
 
 function close() {
@@ -70,9 +75,15 @@ defineExpose({ open, close })
                 <wa-spinner></wa-spinner>
             </div>
 
-            <wa-callout v-else-if="status === 'error'" variant="danger" size="small">
-                {{ $t('artifacts.widgets.loadError') }}
-            </wa-callout>
+            <div v-else-if="status === 'error'" class="picker-error">
+                <wa-callout variant="danger" size="small">
+                    {{ $t('artifacts.widgets.loadError') }}
+                </wa-callout>
+                <wa-button size="small" variant="neutral" appearance="outlined" @click="load">
+                    <wa-icon slot="start" name="rotate-right"></wa-icon>
+                    {{ $t('artifacts.widgets.retry') }}
+                </wa-button>
+            </div>
 
             <div v-else-if="!groups.length" class="picker-empty">
                 <p>{{ $t('artifacts.widgets.none') }}</p>
@@ -129,6 +140,13 @@ defineExpose({ open, close })
     justify-content: center;
     padding: var(--wa-space-l) 0;
     font-size: var(--wa-font-size-xl);
+}
+
+.picker-error {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--wa-space-s);
 }
 
 .picker-empty p {
