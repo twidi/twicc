@@ -31,8 +31,9 @@ export function createWidgetPromptQueue() {
 
     /**
      * Add `entry` under `id` (replacing a previous one); returns its removal
-     * function. A replacement is a new entry: its pending prompt queues after
-     * the prompts already pending.
+     * function. A replacement is a new entry: re-registering the same id moves
+     * the entry to the end of the list, and its pending prompt queues after the
+     * prompts already pending.
      */
     function register(id, entry) {
         const record = { id, entry, arrival: shallowRef(0), stop: null }

@@ -28,6 +28,7 @@ import { holdHomeModuleUntil } from '../../../composables/useHomeModuleReady'
 import { useWidgetPromptQueue } from '../../../composables/useWidgetPromptQueue'
 import { HOME_FRAME_CLIP, HOME_GRID_EDITING } from '../../../homes/gridColumns.js'
 import { widgetFallbackName } from '../../../homes/homeConfig.js'
+import { isWidgetFileMissing, showsWidgetFrame } from '../../../homes/widgetModule.js'
 import { useArtifactWidgetsStore } from '../../../stores/artifactWidgets'
 import { useDataStore } from '../../../stores/data'
 import { apiFetch } from '../../../utils/api'
@@ -55,8 +56,10 @@ const bookmark = computed(() => dataStore.artifactBookmarks[bookmarkId.value] ??
 const discoveryFailed = ref(false)
 const discovered = computed(() => widgetsStore.widget(bookmarkId.value, path.value))
 const known = computed(() => widgetsStore.known(bookmarkId.value))
-const missing = computed(() => known.value && !discovered.value)
-const showFrame = computed(() => !!discovered.value || (discoveryFailed.value && !known.value))
+const missing = computed(() => isWidgetFileMissing({ known: known.value, discovered: discovered.value }))
+const showFrame = computed(() => showsWidgetFrame({
+    known: known.value, discovered: discovered.value, discoveryFailed: discoveryFailed.value,
+}))
 
 function discover(options) {
     widgetsStore.request([bookmarkId.value], options).then(

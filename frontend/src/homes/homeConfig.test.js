@@ -14,6 +14,7 @@ import {
     normalizeHomesConfig,
     resolveDefaultHomeId,
     visibleHomes,
+    artifactDataDirLabel,
     widgetFallbackName,
 } from './homeConfig.js'
 import { cleanColumn, FULL_SPAN } from './masonry.js'
@@ -223,4 +224,32 @@ test('an undiscovered widget is named after its file, or its bookmark for twicc_
     // The bookmark not known (yet): its file name.
     assert.equal(widgetFallbackName('twicc_widget.html', null), 'twicc_widget')
     assert.equal(widgetFallbackName('twicc_widget.html', ''), 'twicc_widget')
+})
+
+test('the data-write prompt names the data/ folder of the page; a widget uses its artifact\'s folder', () => {
+    assert.equal(artifactDataDirLabel('reports/sales.html'), 'reports/data/')
+    assert.equal(artifactDataDirLabel('index.html'), 'data/')
+    assert.equal(artifactDataDirLabel(''), 'data/')
+    assert.equal(artifactDataDirLabel(null), 'data/')
+    // A widget in twicc_widgets/ shares the data/ of its artifact (the server's own rule).
+    assert.equal(artifactDataDirLabel('reports/twicc_widgets/kpi.html'), 'reports/data/')
+    assert.equal(artifactDataDirLabel('twicc_widgets/kpi.html'), 'data/')
+    assert.equal(artifactDataDirLabel('/abs/dir/twicc_widgets/kpi.html'), '/abs/dir/data/')
+    assert.equal(artifactDataDirLabel('reports/twicc_widget.html'), 'reports/data/')
+    // Only a folder named exactly twicc_widgets.
+    assert.equal(artifactDataDirLabel('my_twicc_widgets/kpi.html'), 'my_twicc_widgets/data/')
+    assert.match(readFileSync(new URL('../components/files/FilePane.vue', import.meta.url), 'utf8'),
+        /getDataDirLabel: \(\) => artifactDataDirLabel\(props\.filePath\)/)
+})
+
+test('a repeated widget is dropped before its column and height are cleaned', () => {
+    const reads = []
+    const tracked = (key) => ({
+        key, type: 'widget', span: 1, widget: { bookmarkId: 1, path: 'twicc_widget.html' },
+        get column() { reads.push([key, 'column']); return null },
+        get height() { reads.push([key, 'height']); return null },
+    })
+    const modules = cloneModules([tracked('a'), tracked('b')])
+    assert.deepEqual(modules.map((module) => module.key), ['a'])
+    assert.deepEqual(reads, [['a', 'column'], ['a', 'height']], 'no work on the dropped repeat')
 })

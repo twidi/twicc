@@ -201,6 +201,11 @@ export function getHomeModuleType(type) {
     return BY_TYPE.get(type) || null
 }
 
+/** True when the component of a module type receives the stored module as its `module` prop (`moduleProp`). */
+export function takesModuleProp(type) {
+    return !!getHomeModuleType(type)?.moduleProp
+}
+
 /** i18n key of a module type's label. */
 export function homeModuleLabelKey(type) {
     return `home.modules.${type}.label`

@@ -96,6 +96,20 @@ export function widgetFallbackName(path, bookmarkName = null) {
     return name.endsWith(WIDGET_SUFFIX) ? name.slice(0, -WIDGET_SUFFIX.length) : name
 }
 
+/**
+ * The `data/` folder of the page at `filePath` (its directory + `data/`), shown in
+ * the broker's data-write prompt. A widget in `twicc_widgets/` shares the `data/`
+ * of its artifact's folder (the server's own rule).
+ */
+export function artifactDataDirLabel(filePath) {
+    const file = String(filePath ?? '')
+    let dir = file.slice(0, file.lastIndexOf('/') + 1)
+    if (dir === WIDGETS_DIR_PREFIX || dir.endsWith(`/${WIDGETS_DIR_PREFIX}`)) {
+        dir = dir.slice(0, -WIDGETS_DIR_PREFIX.length)
+    }
+    return `${dir}data/`
+}
+
 /** The identity of a widget module (`"<bookmarkId>:<path>"`), or null for any other module. */
 export function widgetIdentity(module) {
     const widget = module && module.type === WIDGET_MODULE_TYPE ? module.widget : null
@@ -120,18 +134,17 @@ export function cloneModules(modules) {
         if (type === WIDGET_MODULE_TYPE) {
             widget = cleanWidget(raw.widget)
             if (!widget) continue
+            // Checked before any other cleaning: no work on a module that is dropped.
+            const identity = widgetIdentity({ type, widget })
+            if (seenWidgets.has(identity)) continue
+            seenWidgets.add(identity)
         }
         const module = { key, type, span: cleanSpan(raw.span) }
         const column = cleanColumn(raw.column)
         if (column) module.column = column
         const height = cleanHeight(raw.height)
         if (height) module.height = height
-        if (widget) {
-            module.widget = widget
-            const identity = widgetIdentity(module)
-            if (seenWidgets.has(identity)) continue
-            seenWidgets.add(identity)
-        }
+        if (widget) module.widget = widget
         seenKeys.add(key)
         result.push(module)
         if (result.length >= MAX_MODULES_PER_HOME) break

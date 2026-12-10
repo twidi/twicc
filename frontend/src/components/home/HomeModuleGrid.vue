@@ -29,7 +29,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { columnCount, columnWidth, effectiveSpan, FULL_SPAN, layoutMasonry, MAX_COLUMNS, pickDrop } from '../../homes/masonry.js'
-import { getHomeModuleType, homeModuleLabelKey } from '../../homes/moduleRegistry.js'
+import { getHomeModuleType, homeModuleLabelKey, takesModuleProp } from '../../homes/moduleRegistry.js'
 import { cleanHeight, DEFAULT_HEIGHT_LEVEL, heightCapRem, HEIGHT_LEVELS, heightLevelLabelKey, nominalHeightRem } from '../../homes/heightLevels.js'
 import { moduleHeightKey, readModuleHeight, writeModuleHeight } from '../../homes/moduleHeightCache.js'
 import { createEnterCounter, HOME_MODULE_ENTER } from '../../homes/moduleEnter.js'
@@ -37,6 +37,7 @@ import HomeModuleHost from './HomeModuleHost.vue'
 import { startDragGesture } from '../../homes/dragGesture.js'
 import { HOME_GRID_COLUMNS, HOME_GRID_EDITING } from '../../homes/gridColumns.js'
 import { WIDGET_MODULE_TYPE, widgetFallbackName } from '../../homes/homeConfig.js'
+import { isModuleEntranceEnd, isModuleMoveEnd } from '../../homes/widgetModule.js'
 import { useArtifactWidgetsStore } from '../../stores/artifactWidgets.js'
 import { useDataStore } from '../../stores/data.js'
 import { useFramePoolStore } from '../../stores/framePool.js'
@@ -275,13 +276,13 @@ watch(() => props.editing, bumpFrames, { flush: 'post' })
 
 function onModuleTransitionEnd(event) {
     // The event bubbles from every transition inside the module (a hover): its own move only.
-    if (event.target === event.currentTarget && event.propertyName === 'transform') bumpFrames()
+    if (isModuleMoveEnd(event)) bumpFrames()
 }
 
 function onModuleAnimationEnd(event) {
-    // The module's entrance runs on its host's content (HomeModuleHost) and moves it after it was
-    // placed. The same animation also runs on the cards inside a module (their cascade): not a move.
-    if (event.animationName === 'home-card-in' && event.target.classList?.contains('home-module-content')) bumpFrames()
+    // The module's entrance (on its host's content) moves it after it was placed; a card
+    // cascade inside the module is not a move.
+    if (isModuleEntranceEnd(event)) bumpFrames()
 }
 
 /**
@@ -597,7 +598,7 @@ watch(() => props.editing, (editing) => {
                     v-if="getHomeModuleType(module.type)"
                     :type="module.type"
                     :placeholder-rem="placeholderRem(module)"
-                    :module="getHomeModuleType(module.type).moduleProp ? module : null"
+                    :module="takesModuleProp(module.type) ? module : null"
                     @ready="onModuleReady(module.key)"
                 />
             </div>

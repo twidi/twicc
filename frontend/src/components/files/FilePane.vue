@@ -21,6 +21,7 @@ import ArchivePreview from './ArchivePreview.vue'
 import DocumentPreview from './DocumentPreview.vue'
 import { isArchivePath } from '../../utils/archiveListing'
 import { formatSize } from '../../utils/formatSize'
+import { artifactDataDirLabel } from '../../homes/homeConfig.js'
 import AppTooltip from '../ui/AppTooltip.vue'
 import CodeEditor from '../editor/CodeEditor.vue'
 import DiffEditor from '../editor/DiffEditor.vue'
@@ -430,14 +431,7 @@ const { brokerPrompt, onBrokerDecision } = useArtifactBroker(
                   // Human-readable location for the data-write prompt: the
                   // page's real directory on disk, not the /api/file-raw URL.
                   // A widget in `twicc_widgets/` uses its parent folder's data/.
-                  getDataDirLabel: () => {
-                      const fp = props.filePath || ''
-                      let dir = fp.slice(0, fp.lastIndexOf('/') + 1)
-                      if (dir === 'twicc_widgets/' || dir.endsWith('/twicc_widgets/')) {
-                          dir = dir.slice(0, -'twicc_widgets/'.length)
-                      }
-                      return dir + 'data/'
-                  },
+                  getDataDirLabel: () => artifactDataDirLabel(props.filePath),
                   // Record a prompt denial server-side (fire-and-forget).
                   onDenied: (url, kind) => {
                       const id = artifactBookmark.value?.id

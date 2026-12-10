@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
+import * as Vue from 'vue'
 import { ref } from 'vue'
+import { parse, compileTemplate } from '@vue/compiler-sfc'
+import { parse as parseTemplate } from '@vue/compiler-dom'
+import { renderToString } from '@vue/server-renderer'
+import { createAppI18n } from '../i18n/index.js'
 
 import { createWidgetPromptQueue } from './useWidgetPromptQueue.js'
 
@@ -90,4 +97,35 @@ test('the prompt dialog names the widget and its bookmark', async () => {
     const html = await render({ prompt, source: { bookmarkName: 'Board', widgetName: 'Clock' } })
     assert.match(html, /Widget “Clock” of “Board” asks:/)
     assert.doesNotMatch(await render({ prompt, source: null }), /broker-prompt-source/)
+})
+
+test('the source line of the queued prompt shows widget and bookmark names as text, never markup', async () => {
+    // The prompt dialog's own source line, rendered from the queue's current entry.
+    const source = readFileSync(new URL('../components/artifacts/ArtifactBrokerPrompt.vue', import.meta.url), 'utf8')
+    const { descriptor } = parse(source)
+    let line = null
+    const visit = node => {
+        if (!line && node.props?.some(prop => prop.name === 'class' && prop.value?.content === 'broker-prompt-source')) line = node
+        for (const child of node.children ?? []) visit(child)
+    }
+    visit(parseTemplate(descriptor.template.content))
+    assert.ok(line, 'the source line')
+    const compiled = compileTemplate({ source: line.loc.source, filename: 'ArtifactBrokerPrompt.vue', id: 'prompt-source-test',
+        compilerOptions: { mode: 'function' } })
+    assert.deepEqual(compiled.errors, [])
+    const render = runInNewContext(`(function() { ${compiled.code} })()`, { Vue })
+
+    const queue = createWidgetPromptQueue()
+    queue.register('w', {
+        prompt: ref({ type: 'network', host: 'h' }),
+        source: { bookmarkName: '<img src=x onerror="alert(1)">', widgetName: '<b>KPI</b>' },
+        decide() {},
+    })
+    const { prompt, source: widgetSource } = queue.current.value
+    const app = Vue.createSSRApp({ render, setup: () => ({ prompt, source: widgetSource }) })
+    app.use(createAppI18n('en'))
+    const html = await renderToString(app)
+    assert.match(html, /&lt;b&gt;KPI&lt;\/b&gt;/)
+    assert.match(html, /&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;/)
+    assert.doesNotMatch(html, /<b>|<img/)
 })

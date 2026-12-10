@@ -16,7 +16,7 @@
 import { computed, inject, onBeforeUnmount, onMounted, provide, ref, shallowRef } from 'vue'
 import { HOME_MODULE_READY } from '../../composables/useHomeModuleReady'
 import { loadedHomeModuleComponent, loadHomeModuleComponent } from '../../homes/moduleComponents.js'
-import { getHomeModuleType } from '../../homes/moduleRegistry.js'
+import { takesModuleProp } from '../../homes/moduleRegistry.js'
 import { HOME_MODULE_ENTER } from '../../homes/moduleEnter.js'
 
 /** The placeholder shows only past this delay (keep in sync with the CSS below). */
@@ -39,7 +39,7 @@ const enter = inject(HOME_MODULE_ENTER, null)
 
 const component = shallowRef(loadedHomeModuleComponent(props.type))
 // The type never changes for a host: read once. Other types get no `module` (it would fall through as an attribute).
-const takesModule = !!getHomeModuleType(props.type)?.moduleProp
+const takesModule = takesModuleProp(props.type)
 const componentProps = computed(() => (takesModule ? { module: props.module } : null))
 const ready = ref(false)
 const entering = ref(false)
