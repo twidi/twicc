@@ -15,6 +15,7 @@ import pytest
 from django.test import AsyncClient
 from django.utils import timezone
 
+from tests.path_work_watch import watch_path_work
 from twicc import paths
 from twicc.core.models import Project, Session, SessionType
 
@@ -408,32 +409,6 @@ def test_bookmark_route_never_reads_a_real_twicc_widgets_data(client, bookmark, 
 # ── event loop: path resolution off the loop, one thread hop ─────────────────
 
 
-def _watch_path_work(monkeypatch):
-    """Count thread hops, and the realpaths run on the event loop."""
-    import os
-
-    calls = {"hops": 0, "realpaths_on_loop": 0}
-    real_to_thread = asyncio.to_thread
-    real_realpath = os.path.realpath
-
-    async def to_thread(func, /, *args, **kwargs):
-        calls["hops"] += 1
-        return await real_to_thread(func, *args, **kwargs)
-
-    def realpath(path, *args, **kwargs):
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            pass
-        else:
-            calls["realpaths_on_loop"] += 1
-        return real_realpath(path, *args, **kwargs)
-
-    monkeypatch.setattr(asyncio, "to_thread", to_thread)
-    monkeypatch.setattr(os.path, "realpath", realpath)
-    return calls
-
-
 @pytest.mark.parametrize(
     "method, asset, with_header",
     [
@@ -448,12 +423,12 @@ def _watch_path_work(monkeypatch):
 def test_bookmark_route_resolves_paths_in_one_thread_hop(client, bookmark, artifacts_root, monkeypatch,
                                                          method, asset, with_header):
     (artifacts_root / bookmark.session_id / "demo" / "style.css").write_bytes(b"x")
-    calls = _watch_path_work(monkeypatch)
+    calls = watch_path_work(monkeypatch)
     headers = _bm_headers(bookmark) if with_header else {}
     url = f"/artifacts/{bookmark.id}/{asset}"
     resp = _run(client.put(url, b"1", headers=headers) if method == "put" else client.get(url, headers=headers))
     assert resp.status_code == 200
-    assert calls == {"hops": 1, "realpaths_on_loop": 0}
+    assert calls == {"hops": 1, "misplaced": []}
 
 
 def test_bookmark_route_sibling_asset_does_not_resolve_the_bookmark(client, bookmark, artifacts_root, monkeypatch):
@@ -483,20 +458,20 @@ def test_bookmark_route_sibling_asset_does_not_resolve_the_bookmark(client, book
     ],
 )
 def test_standalone_route_resolves_paths_in_one_thread_hop(client, artifact, monkeypatch, method, rel, with_header):
-    calls = _watch_path_work(monkeypatch)
+    calls = watch_path_work(monkeypatch)
     headers = {"x-twicc-artifact-doc": _doc(artifact)} if with_header else {}
     url = _url(artifact, rel)
     resp = _run(client.put(url, b"1", headers=headers) if method == "put" else client.get(url, headers=headers))
     assert resp.status_code == 200
-    assert calls == {"hops": 1, "realpaths_on_loop": 0}
+    assert calls == {"hops": 1, "misplaced": []}
 
 
 def test_bookmark_detail_resolves_the_file_off_the_loop(client, bookmark, monkeypatch):
-    calls = _watch_path_work(monkeypatch)
+    calls = watch_path_work(monkeypatch)
     resp = _run(client.get(f"/api/artifact-bookmarks/{bookmark.id}/"))
     assert resp.status_code == 200
     assert orjson.loads(resp.content)["available"] is True
-    assert calls == {"hops": 1, "realpaths_on_loop": 0}
+    assert calls == {"hops": 1, "misplaced": []}
 
 
 def test_bookmark_create_resolves_the_file_off_the_loop(client, session, artifacts_root, monkeypatch):
@@ -507,11 +482,11 @@ def test_bookmark_create_resolves_the_file_off_the_loop(client, session, artifac
         return await coro_factory()
 
     monkeypatch.setattr("twicc.core.services.artifact_bookmark_mutation.run_under_db_write_lock", passthrough)
-    calls = _watch_path_work(monkeypatch)
+    calls = watch_path_work(monkeypatch)
     body = orjson.dumps({"session_id": session.id, "relative_path": "other/page.html", "name": "P", "scope": "all"})
     resp = _run(client.post("/api/artifact-bookmarks/", body, content_type="application/json"))
     assert resp.status_code == 201
-    assert calls["realpaths_on_loop"] == 0
+    assert calls == {"hops": 1, "misplaced": []}
 
 
 # ── a symlink alias never reaches a real twicc_widgets/data/ folder ──────────
