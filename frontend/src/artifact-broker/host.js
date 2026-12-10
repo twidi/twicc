@@ -459,6 +459,12 @@ export function createBrokerHost({ documentUrl, consentKey, getBookmarkId, getAl
             // serialized run.
             if (isSessionDenied(key)) throw new Error('denied by user')
             await gate(key, target, req.url)
+            // A persisted deny that landed while the prompt was shown (or while a
+            // shared answer was pending) wins over that answer, for every follower.
+            if (deniedNow()[key]) {
+                delete sessionGranted[key]
+                throw new Error('denied by owner')
+            }
         }
 
         // Same-origin runs host-direct (browser attaches your TwiCC session →
