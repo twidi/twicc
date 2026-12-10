@@ -8,6 +8,7 @@
 // To add a module: write its component in `components/home/modules/`, add an
 // entry here, and add its `home.modules.<type>.label` message to every catalog.
 
+import { WIDGET_HEIGHT_SCALE } from './heightLevels.js'
 import { FULL_SPAN } from './masonry.js'
 
 const ALL_SPANS = [1, 2, 3, FULL_SPAN]
@@ -22,6 +23,8 @@ const ALL_SPANS = [1, 2, 3, FULL_SPAN]
  *   (homes/heightLevels.js). The module's CSS then caps its body at `--home-module-max-height`.
  * @property {boolean} [fixedHeight] - With `height`: the level is the module's fixed height,
  *   not a maximum.
+ * @property {Object<string, number>} [heightScale] - With `height`: the type's own rem per
+ *   level name (homes/heightLevels.js `WIDGET_HEIGHT_SCALE`), instead of the shared levels.
  * @property {boolean} [multiple] - True when a home can hold this type more than once
  *   (every other type appears at most once per home).
  * @property {boolean} [moduleProp] - True when the component receives the stored module
@@ -179,17 +182,19 @@ export const HOME_MODULE_TYPES = [
     },
     {
         // A widget of a bookmarked artifact (docs/plans/2026-12-09-artifact-widgets-design.md).
-        // Its nominal height is the largest level (60) plus the title allowance: the grid
-        // weight then follows the fixed height, `level + 1.5`.
+        // Its heights are its own, smaller scale. Its nominal height is the largest of them
+        // (30) plus the title allowance: the grid weight then follows the fixed height,
+        // `level + 1.5`.
         type: 'widget',
         icon: 'puzzle-piece',
         spans: ALL_SPANS,
         defaultSpan: 1,
         height: true,
         fixedHeight: true,
+        heightScale: WIDGET_HEIGHT_SCALE,
         multiple: true,
         moduleProp: true,
-        placeholderHeight: 61.5,
+        placeholderHeight: 31.5,
         load: () => import('../components/home/modules/ArtifactWidgetModule.vue'),
     },
 ]

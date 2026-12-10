@@ -160,7 +160,7 @@ function heightKey(module) {
 function nominalRem(module) {
     const entry = getHomeModuleType(module.type)
     const rem = entry?.placeholderHeight ?? 15
-    return entry?.height ? nominalHeightRem(rem, module.height) : rem
+    return entry?.height ? nominalHeightRem(rem, module.height, entry.heightScale) : rem
 }
 
 /** The placeholder's height (rem): the module's last measured height here, else its type's estimate. */
@@ -349,7 +349,8 @@ function moduleStyle(module) {
     const position = placement.value.positions[module.key]
     if (!position) return { visibility: 'hidden' }
     // The module's maximum height, for the CSS of the modules that take one.
-    const cap = getHomeModuleType(module.type)?.height ? { '--home-module-max-height': `${heightCapRem(module.height)}rem` } : null
+    const entry = getHomeModuleType(module.type)
+    const cap = entry?.height ? { '--home-module-max-height': `${heightCapRem(module.height, entry.heightScale)}rem` } : null
     if (module.key === drag.key) {
         return { ...cap, width: `${position.width}px`, transform: `translate(${drag.x}px, ${drag.y}px)` }
     }

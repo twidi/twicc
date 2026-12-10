@@ -25,7 +25,7 @@ A widget is a small HTML page that shows one part of a bookmarked HTML artifact.
 - **Name**: the `<title>` text in `<head>`. Without it: the file name without `.html`; for `twicc_widget.html`, the bookmark's name.
 - **Default size**, in `<head>`, next to the `<title>`: `<meta name="twicc-widget" content="span=2; height=small">`.
   - `span`: `1`, `2`, `3` or `full` (grid columns). Default `1`. The width follows the span and the screen: keep the layout fluid.
-  - `height`: `compact` (15rem), `small` (22rem), `normal` (30rem, default), `large` (45rem) or `xlarge` (60rem). It is the frame's **fixed** height: fit the page to it.
+  - `height`: `compact` (6rem), `small` (10rem), `normal` (15rem, default), `large` (22rem) or `xlarge` (30rem). It is the frame's **fixed** height: fit the page to it.
   - A missing or invalid value uses the default. The size applies when the user adds the widget only: a later change does not move a placed widget.
 - **Same rights as the artifact**: the network rules above (the user's host grants and denials cover the artifact and all its widgets), the saved data, the theme (`design.md`).
 - **Artifact files** from `twicc_widgets/`: relative URLs with `../` (`../app.js`, `../style.css`).

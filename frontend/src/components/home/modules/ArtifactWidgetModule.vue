@@ -216,7 +216,7 @@ const openButtonId = useId()
     /* Own stacking context: the edit cover's z-index stays inside the body, under the grid's edit
        toolbar (its second row, on a narrow module, lies over the body). */
     isolation: isolate;
-    height: var(--home-module-max-height, 30rem);
+    height: var(--home-module-max-height, 15rem);
     overflow: hidden;
     background-color: var(--block-card-bg);
     border: var(--wa-panel-border-width) var(--wa-panel-border-style) var(--block-card-border);

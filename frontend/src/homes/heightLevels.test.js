@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cleanHeight, DEFAULT_HEIGHT_LEVEL, effectiveHeightLevel, heightCapRem, HEIGHT_LEVELS, nominalHeightRem } from './heightLevels.js'
+import { cleanHeight, DEFAULT_HEIGHT_LEVEL, effectiveHeightLevel, heightCapRem, HEIGHT_LEVELS, nominalHeightRem, WIDGET_HEIGHT_SCALE } from './heightLevels.js'
 import { cloneModules } from './homeConfig.js'
-import { HOME_MODULE_TYPES } from './moduleRegistry.js'
+import { getHomeModuleType, HOME_MODULE_TYPES } from './moduleRegistry.js'
 import { moduleHeightKey } from './moduleHeightCache.js'
 
 test('only the exact non-default level names are stored', () => {
@@ -21,6 +21,19 @@ test('the nominal height is capped by the level, never raised', () => {
     assert.equal(nominalHeightRem(10, 'compact'), 10)
     assert.equal(nominalHeightRem(31.5, undefined), 31.5)
     assert.equal(nominalHeightRem(31.5, 'xlarge'), 31.5)
+})
+
+test('a widget has its own, smaller fixed heights, for the same level names', () => {
+    const scale = getHomeModuleType('widget').heightScale
+    assert.equal(scale, WIDGET_HEIGHT_SCALE)
+    assert.deepEqual(HEIGHT_LEVELS.map((level) => heightCapRem(level.name, scale)), [6, 10, 15, 22, 30])
+    assert.equal(heightCapRem(undefined, scale), 15)
+    // The type's nominal height never lowers a level: the grid weight follows the fixed height.
+    const placeholder = getHomeModuleType('widget').placeholderHeight
+    assert.equal(nominalHeightRem(placeholder, 'xlarge', scale), 31.5)
+    assert.equal(nominalHeightRem(placeholder, 'compact', scale), 7.5)
+    // The other modules keep the shared scale.
+    assert.equal(getHomeModuleType('timeline').heightScale, undefined)
 })
 
 test('modules keep a valid height and drop the others', () => {

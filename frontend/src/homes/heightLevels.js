@@ -18,6 +18,10 @@ export const HEIGHT_LEVELS = [
     { name: 'xlarge', rem: 60 },
 ]
 
+/** A widget's own heights (rem) for the same level names: widgets are small by nature, and the level is their
+ *  fixed height, not a cap (design: docs/plans/2026-12-09-artifact-widgets-design.md). */
+export const WIDGET_HEIGHT_SCALE = Object.freeze({ compact: 6, small: 10, normal: 15, large: 22, xlarge: 30 })
+
 const BY_NAME = new Map(HEIGHT_LEVELS.map((level) => [level.name, level]))
 
 /** A stored level name: exactly one of the non-default names, else null. */
@@ -30,14 +34,15 @@ export function effectiveHeightLevel(value) {
     return cleanHeight(value) ?? DEFAULT_HEIGHT_LEVEL
 }
 
-/** The cap (rem) of a stored level value. */
-export function heightCapRem(value) {
-    return BY_NAME.get(effectiveHeightLevel(value)).rem
+/** The cap (rem) of a stored level value, on the type's own `scale` (name → rem) when it has one. */
+export function heightCapRem(value, scale) {
+    const name = effectiveHeightLevel(value)
+    return scale?.[name] ?? BY_NAME.get(name).rem
 }
 
 /** The nominal height (rem) of a module of a type whose own value is `typeRem`, at a stored level value. */
-export function nominalHeightRem(typeRem, value) {
-    return Math.min(typeRem, heightCapRem(value) + TITLE_ALLOWANCE_REM)
+export function nominalHeightRem(typeRem, value, scale) {
+    return Math.min(typeRem, heightCapRem(value, scale) + TITLE_ALLOWANCE_REM)
 }
 
 /** i18n key of a level's label. */
