@@ -49,7 +49,15 @@ export const useArtifactWidgetsStore = defineStore('artifactWidgets', () => {
         const batches = pending
         pending = []
         for (const batch of batches) {
-            widgetsTransport.fetch(batch.ids).then(
+            // A synchronous throw is a failure like a rejection: it must still clean
+            // the in-flight ids and reject the callers (and never stop the other batches).
+            let result
+            try {
+                result = widgetsTransport.fetch(batch.ids)
+            } catch (error) {
+                result = Promise.reject(error)
+            }
+            Promise.resolve(result).then(
                 (widgets) => {
                     const cache = byBookmark.value
                     for (const id of batch.ids) {
@@ -85,8 +93,10 @@ export const useArtifactWidgetsStore = defineStore('artifactWidgets', () => {
 
     /**
      * Load the widgets of these bookmarks. Cached ids are skipped unless `force`.
+     * Invalid ids (not a positive integer) are skipped: never requested, and
+     * `known()` stays false for them.
      * Rejects if a request carrying one of the ids fails (the cache is then left
-     * unchanged for those ids).
+     * unchanged for those ids, which a later call requests again).
      * @param {Array<number|string>} ids
      * @param {{ force?: boolean }} [options]
      * @returns {Promise<void>}

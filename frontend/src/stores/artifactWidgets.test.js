@@ -67,3 +67,59 @@ test('more than 200 ids are split into requests of 200 at most', async (context)
     assert.deepEqual(calls.map((chunk) => chunk.length), [200, 1])
     assert.equal(store.known(201), true)
 })
+
+test('a failed request can be retried: the failed ids leave the in-flight set', async (context) => {
+    const calls = []
+    let fail = true
+    const original = widgetsTransport.fetch
+    widgetsTransport.fetch = async (ids) => {
+        calls.push(ids)
+        if (fail) throw new Error('offline')
+        return { 5: [] }
+    }
+    context.after(() => { widgetsTransport.fetch = original })
+    setActivePinia(createPinia())
+    const store = useArtifactWidgetsStore()
+    await assert.rejects(store.request([5]), /offline/)
+    fail = false
+    await store.request([5])
+    assert.deepEqual(calls, [[5], [5]])
+    assert.equal(store.known(5), true)
+})
+
+test('a synchronous throw of the transport rejects like a failure, and a retry works', async (context) => {
+    const calls = []
+    let fail = true
+    const original = widgetsTransport.fetch
+    widgetsTransport.fetch = (ids) => {
+        calls.push(ids)
+        if (fail) throw new Error('broken')
+        return Promise.resolve({ 6: [] })
+    }
+    context.after(() => { widgetsTransport.fetch = original })
+    setActivePinia(createPinia())
+    const store = useArtifactWidgetsStore()
+    // Two requests over the 200-id limit: both batches are flushed, both reject.
+    const ids = Array.from({ length: 201 }, (_, index) => index + 1)
+    const results = await Promise.allSettled([store.request(ids.slice(0, 200)), store.request([201])])
+    assert.deepEqual(results.map((result) => result.status), ['rejected', 'rejected'])
+    assert.match(results[0].reason.message, /broken/)
+    assert.equal(calls.length, 2, 'a throw does not stop the other batches')
+    fail = false
+    await store.request([6])
+    assert.equal(store.known(6), true)
+    assert.equal(store.known(201), false)
+})
+
+test('invalid ids are skipped and never known', async (context) => {
+    const calls = []
+    const original = widgetsTransport.fetch
+    widgetsTransport.fetch = async (ids) => { calls.push(ids); return {} }
+    context.after(() => { widgetsTransport.fetch = original })
+    setActivePinia(createPinia())
+    const store = useArtifactWidgetsStore()
+    await store.request([0, -1, 'x', '07', 8])
+    assert.deepEqual(calls, [[8]])
+    assert.equal(store.known('x'), false)
+    assert.equal(store.known(8), true)
+})
