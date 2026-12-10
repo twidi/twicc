@@ -512,3 +512,73 @@ def test_bookmark_create_resolves_the_file_off_the_loop(client, session, artifac
     resp = _run(client.post("/api/artifact-bookmarks/", body, content_type="application/json"))
     assert resp.status_code == 201
     assert calls["realpaths_on_loop"] == 0
+
+
+# ── a symlink alias never reaches a real twicc_widgets/data/ folder ──────────
+
+
+def test_is_in_real_widget_data_dir():
+    from twicc.artifacts.data_store import is_in_real_widget_data_dir as inside
+    assert inside("/a/demo/twicc_widgets/data")
+    assert inside("/a/demo/twicc_widgets/data/x.json")
+    assert inside("/a/demo/data/twicc_widgets/data/x.json")
+    assert not inside("/a/demo/data/x.json")
+    assert not inside("/a/demo/twicc_widgets/sales.html")
+    assert not inside("/a/demo/twicc_widgets/database.json")
+    assert not inside("/a/demo/twicc_widgets/data2/x.json")
+    assert not inside("/a/demo/my_twicc_widgets/data/x.json")
+
+
+def _alias_to_real_widget_data(doc_dir: Path) -> Path:
+    """``<doc_dir>/sub -> <doc_dir>/twicc_widgets``, with a real
+    ``twicc_widgets/data/x.json``. Returns that real file."""
+    real = doc_dir / "twicc_widgets" / "data" / "x.json"
+    real.parent.mkdir(parents=True)
+    real.write_bytes(b"real")
+    (doc_dir / "sub").symlink_to(doc_dir / "twicc_widgets", target_is_directory=True)
+    return real
+
+
+def test_bookmark_route_alias_never_reads_a_real_twicc_widgets_data(client, bookmark, artifacts_root):
+    _alias_to_real_widget_data(artifacts_root / bookmark.session_id / "demo")
+    resp = _run(client.get(f"/artifacts/{bookmark.id}/sub/data/x.json"))
+    assert resp.status_code == 404
+    resp = _run(client.get(f"/artifacts/{bookmark.id}/sub/data/x.json", headers=_bm_headers(bookmark)))
+    assert resp.status_code == 404
+
+
+def test_bookmark_route_alias_never_writes_a_real_twicc_widgets_data(client, bookmark, artifacts_root):
+    real = _alias_to_real_widget_data(artifacts_root / bookmark.session_id / "demo")
+    headers = {"x-twicc-artifact-doc": f"/artifacts/{bookmark.id}/sub/w.html"}
+    resp = _run(client.put(f"/artifacts/{bookmark.id}/sub/data/x.json", b"pwned", headers=headers))
+    assert resp.status_code == 403
+    assert orjson.loads(resp.content)["error"] == "outside_root"
+    assert real.read_bytes() == b"real"
+
+
+def test_standalone_route_alias_never_reaches_a_real_twicc_widgets_data(client, artifact):
+    real = _alias_to_real_widget_data(artifact["doc_dir"])
+    resp = _run(client.get(_url(artifact, "sub/data/x.json")))
+    assert resp.status_code == 404
+    doc = _url(artifact, "sub/w.html")
+    resp = _run(client.put(_url(artifact, "sub/data/x.json"), b"pwned", headers={"x-twicc-artifact-doc": doc}))
+    assert resp.status_code == 404
+    resp = _run(client.get(_url(artifact, "sub/data"), headers={"x-twicc-artifact-doc": doc}))
+    assert resp.status_code == 404
+    assert real.read_bytes() == b"real"
+
+
+def test_project_route_alias_never_reaches_a_real_twicc_widgets_data(client, project):
+    doc_dir = Path(project.directory) / "widget"
+    doc_dir.mkdir()
+    real = _alias_to_real_widget_data(doc_dir)
+    base = f"/api/projects/{project.id}/file-raw{doc_dir}"
+    resp = _run(client.get(f"{base}/sub/data/x.json"))
+    assert resp.status_code == 404
+    headers = {"x-twicc-artifact-doc": f"{base}/sub/w.html"}
+    resp = _run(client.put(f"{base}/sub/data/x.json", b"pwned", headers=headers))
+    assert resp.status_code == 403
+    assert orjson.loads(resp.content)["error"] == "outside_data"
+    resp = _run(client.get(f"{base}/sub/data", headers=headers))
+    assert resp.status_code == 404
+    assert real.read_bytes() == b"real"

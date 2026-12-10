@@ -2752,21 +2752,53 @@ async def _raw_serve_response(request, normalized_path: str):
     artifact broker wrap**: an ``<a download>`` click is a navigation, so the
     browser sends ``Sec-Fetch-Dest: document`` and the HTML would otherwise
     arrive shim-injected + CSP-gated instead of as written on disk.
+
+    The path is checked with :func:`_raw_target_allowed` (no confinement root)
+    in the same thread hop.
     """
     if request.GET.get("download") in ("1", "true"):
-        return await prepare_download_response(
-            lambda: _raw_file_response(normalized_path, as_attachment=True, head=request.method == "HEAD")
-        )
+        head = request.method == "HEAD"
+
+        def prepare_download():
+            if not _raw_target_allowed(normalized_path):
+                return None
+            return _raw_file_response(normalized_path, as_attachment=True, head=head)
+
+        return await prepare_download_response(prepare_download)
 
     from twicc.artifacts.broker_html import is_artifact_document_request
 
     as_document = is_artifact_document_request(request.headers.get("Sec-Fetch-Dest"))
-    return await asyncio.to_thread(_serve_artifact_file, normalized_path, as_document=as_document)
+
+    def serve():
+        if not _raw_target_allowed(normalized_path):
+            return None
+        return _serve_artifact_file(normalized_path, as_document=as_document)
+
+    return await asyncio.to_thread(serve)
 
 
 def _normalize_raw_filepath(filepath: str) -> str:
     """Turn a ``<path:filepath>`` capture into a normalized absolute path."""
     return os.path.normpath("/" + filepath.lstrip("/"))
+
+
+def _raw_target_allowed(normalized: str, root: str = "") -> bool:
+    """Whether a raw route may serve, read or write ``normalized``.
+
+    After symlink resolution, the path must stay inside ``root`` (when set),
+    and never be in a real ``twicc_widgets/data/`` folder: the lexical widget
+    remap cannot see a symlink alias (design 2026-12-09). Sync (realpath):
+    call it inside the request's thread hop.
+    """
+    from twicc.artifacts.data_store import is_in_real_widget_data_dir
+
+    resolved = os.path.realpath(normalized)
+    if root:
+        resolved_root = os.path.realpath(root)
+        if resolved != resolved_root and not resolved.startswith(resolved_root + os.sep):
+            return False
+    return not is_in_real_widget_data_dir(resolved)
 
 
 def _doc_dir_from_header(request, *, prefix: str) -> str | None:
@@ -2810,6 +2842,10 @@ def _dispatch_data_request(request, doc_dir: str, target: str):
     data_root = os.path.join(os.path.realpath(doc_dir), "data")
     if request.method in ("GET", "HEAD"):
         resolved = os.path.realpath(target)
+        if data_store.is_in_real_widget_data_dir(resolved):
+            # A symlink alias to a real twicc_widgets/data/ folder: never
+            # listed (the caller's serving path refuses it too).
+            return None
         # The data/ root itself lists even when it does not exist yet (empty
         # store — the artifact probes before its first write); an existing
         # subdirectory under it lists its own subtree. Files stay raw-served.
@@ -3015,16 +3051,6 @@ async def standalone_file_raw(request, root_b64, filepath):
     if error:
         return error
 
-    def target_allowed() -> bool:
-        # Defense in depth: after symlink resolution the real path must still
-        # live inside the confinement root. Sync (realpath): runs in the
-        # request's single thread hop below.
-        if not root:
-            return True
-        resolved_root = os.path.realpath(root)
-        resolved = os.path.realpath(normalized)
-        return resolved == resolved_root or resolved.startswith(resolved_root + os.sep)
-
     doc_dir = _doc_dir_from_header(request, prefix=f"/api/file-raw/{root_b64}/")
     is_write = request.method in ("PUT", "DELETE")
     download = request.GET.get("download") in ("1", "true")
@@ -3033,7 +3059,7 @@ async def standalone_file_raw(request, root_b64, filepath):
     if download and not is_write and doc_dir is None:
         # A plain download: the preparation hop also resolves the target.
         def prepare_download():
-            if not target_allowed():
+            if not _raw_target_allowed(normalized, root):
                 return None
             return _raw_file_response(normalized, as_attachment=True, head=head)
 
@@ -3049,7 +3075,10 @@ async def standalone_file_raw(request, root_b64, filepath):
     def handle():
         # One thread hop. Order: target confinement (404), write
         # authorization (405), doc confinement (403), data dispatch, serving.
-        if not target_allowed():
+        # Defense in depth: after symlink resolution the real path must still
+        # live inside the confinement root, and never in a real
+        # twicc_widgets/data/ folder.
+        if not _raw_target_allowed(normalized, root):
             return None
         if is_write and doc_dir is None:
             # Writes are only ever authorized by a document this route serves.
@@ -5094,7 +5123,11 @@ async def artifact_serve(request, bookmark_id, asset=""):
         artifact_shell_response,
         is_artifact_document_request,
     )
-    from twicc.artifacts.data_store import remap_widget_data_path, widget_document_dir
+    from twicc.artifacts.data_store import (
+        is_in_real_widget_data_dir,
+        remap_widget_data_path,
+        widget_document_dir,
+    )
     from twicc.core.services.artifact_bookmark_mutation import confined_artifact_path
     from twicc.paths import get_session_artifacts_dir
 
@@ -5123,6 +5156,8 @@ async def artifact_serve(request, bookmark_id, asset=""):
         # ""), and runs BEFORE the confinement: a symlinked ``twicc_widgets`` or
         # ``twicc_widgets/data`` is never followed, and the confinement's
         # realpath still catches a symlinked ``<dir>/data`` escaping the dir.
+        # A symlink alias resolving into a real ``twicc_widgets/data/`` folder
+        # is refused like an escape.
         lexical = os.path.normpath(
             os.path.join(
                 get_session_artifacts_dir(bookmark.session_id),
@@ -5130,7 +5165,10 @@ async def artifact_serve(request, bookmark_id, asset=""):
                 asset,
             )
         )
-        return confined_artifact_path(bookmark.session_id, remap_widget_data_path(lexical))
+        path = confined_artifact_path(bookmark.session_id, remap_widget_data_path(lexical))
+        if path is None or is_in_real_widget_data_dir(path):
+            return None
+        return path
 
     def handle():
         # One thread hop for every path: the confinement realpaths, the data

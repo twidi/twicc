@@ -42,6 +42,18 @@ def remap_widget_data_path(path: str) -> str:
     return path
 
 
+def is_in_real_widget_data_dir(resolved: str) -> bool:
+    """Whether ``resolved`` is a real ``twicc_widgets/data`` folder or lies in one.
+
+    ``resolved`` is a symlink-resolved absolute path. The lexical remap of
+    :func:`remap_widget_data_path` cannot see a symlink alias (``<dir>/sub``
+    pointing to ``<dir>/twicc_widgets``): apply this check after the realpath,
+    on every path that went through the remap. The match is segment-exact
+    (``twicc_widgets/database.json`` is not concerned).
+    """
+    return _WIDGET_DATA_INFIX in resolved or resolved.endswith(_WIDGET_DATA_SUFFIX)
+
+
 def widget_document_dir(doc_dir: str) -> str:
     """The directory a document in ``doc_dir`` uses for its files and data.
 
@@ -58,11 +70,15 @@ def resolve_data_target(doc_dir: str, target: str) -> str | None:
 
     Symlinks are resolved on both sides before comparison (a link under
     ``data/`` pointing outside must not escape). The ``data/`` directory
-    itself is accepted (the listing endpoint targets it). Returns the
-    resolved path, or ``None`` when the target falls outside.
+    itself is accepted (the listing endpoint targets it). A target in a real
+    ``twicc_widgets/data/`` folder is refused (see
+    :func:`is_in_real_widget_data_dir`). Returns the resolved path, or ``None``
+    when the target falls outside.
     """
     data_root = os.path.join(os.path.realpath(doc_dir), "data")
     resolved = os.path.realpath(target)
+    if is_in_real_widget_data_dir(resolved):
+        return None
     if resolved == data_root or resolved.startswith(data_root + os.sep):
         return resolved
     return None
