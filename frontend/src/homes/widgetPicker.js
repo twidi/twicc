@@ -5,7 +5,7 @@
  */
 
 import { isHtmlArtifactPath } from '../utils/artifactBookmark.js'
-import { WIDGET_MODULE_TYPE, widgetFallbackName, widgetIdentity } from './homeConfig.js'
+import { WIDGET_MODULE_TYPE, widgetIdentity } from './homeConfig.js'
 
 /** The bookmarks that can offer widgets: the HTML ones, in the given order. */
 export function widgetPickerBookmarks(bookmarks) {
@@ -36,7 +36,8 @@ export function widgetPickerGroups(bookmarks, byBookmark, placed) {
                 return {
                     identity,
                     path: widget.path,
-                    name: widget.name || widgetFallbackName(widget.path, bookmark.name),
+                    // The backend always names a widget (`_widget` in src/twicc/artifacts/widgets.py).
+                    name: widget.name,
                     span: widget.span,
                     height: widget.height,
                     placed: !!placed?.has(identity),

@@ -5,8 +5,9 @@
 // after an add (the row turns "Added") so the user can add several widgets;
 // the page may still close it. The page answers each `add` through its `done`
 // callback: the row turns "Added" only when the page accepted the widget, else
-// the dialog says it could not be added.
-import { ref, computed, onBeforeUnmount } from 'vue'
+// the dialog says it could not be added (scrolled into view: the list can be long).
+// One add at a time: a click while the page has not answered yet does nothing.
+import { ref, computed, nextTick, onBeforeUnmount } from 'vue'
 import { useArtifactWidgetsStore } from '../../stores/artifactWidgets'
 import { widgetPickerBookmarks, widgetPickerGroups } from '../../homes/widgetPicker.js'
 import HelpTextLink from '../help/HelpTextLink.vue'
@@ -23,6 +24,11 @@ const bookmarks = ref([])
 const placed = ref(new Set())
 // True after the page refused the last add (a full home, a bookmark deleted meanwhile).
 const addRefused = ref(false)
+// The refusal callout (scrolled into view when a refusal shows).
+const refusedRef = ref(null)
+// True while the page has not answered the last add. Reset at each open and hide: the
+// answer of an older open is ignored, so it never frees the guard.
+let addInFlight = false
 
 // Bumped at each open and hide: a discovery answer for an older open is ignored.
 let opening = 0
@@ -40,6 +46,7 @@ function open({ bookmarks: pageBookmarks = [], placed: pagePlaced = new Set() } 
     bookmarks.value = widgetPickerBookmarks(pageBookmarks)
     placed.value = new Set(pagePlaced)
     addRefused.value = false
+    addInFlight = false
     load()
     if (dialogRef.value) dialogRef.value.open = true
 }
@@ -62,17 +69,24 @@ function handleDialogHide(event) {
     // Custom events of nested wa-* elements bubble: only the dialog's own hide counts.
     if (event.target !== event.currentTarget) return
     opening++
+    addInFlight = false
 }
 
 function addWidget(group, widget) {
-    if (placed.value.has(widget.identity)) return
+    if (addInFlight || placed.value.has(widget.identity)) return
+    addInFlight = true
     addRefused.value = false
     // An answer for an older open (the dialog closed or opened again since) is ignored.
     const token = opening
     const done = (accepted) => {
         if (token !== opening) return
-        if (accepted) placed.value.add(widget.identity)
-        else addRefused.value = true
+        addInFlight = false
+        if (accepted) {
+            placed.value.add(widget.identity)
+            return
+        }
+        addRefused.value = true
+        nextTick(() => refusedRef.value?.scrollIntoView({ block: 'nearest' }))
     }
     emit('add', { bookmarkId: group.bookmarkId, path: widget.path, span: widget.span, height: widget.height, done })
 }
@@ -103,7 +117,7 @@ defineExpose({ open, close })
             </div>
 
             <template v-else>
-                <wa-callout v-if="addRefused" variant="danger" size="small">
+                <wa-callout v-if="addRefused" ref="refusedRef" variant="danger" size="small">
                     {{ $t('artifacts.widgets.addRefused') }}
                 </wa-callout>
                 <section v-for="group in groups" :key="group.bookmarkId" class="picker-group">

@@ -14,7 +14,8 @@ test('only HTML bookmarks are asked for widgets, in the given order', () => {
 test('groups keep bookmarks with widgets and mark the placed ones', () => {
     const byBookmark = {
         4: [
-            { path: 'twicc_widget.html', name: '', span: 1, height: 'normal' },
+            // The backend always names a widget (its title, else the bookmark or file name).
+            { path: 'twicc_widget.html', name: 'Sales board', span: 1, height: 'normal' },
             { path: 'twicc_widgets/kpi.html', name: 'KPI', span: 2, height: 'small' },
         ],
         7: [],
@@ -24,7 +25,7 @@ test('groups keep bookmarks with widgets and mark the placed ones', () => {
         bookmarkId: 4,
         name: 'Sales',
         widgets: [
-            { identity: '4:twicc_widget.html', path: 'twicc_widget.html', name: 'Sales', span: 1, height: 'normal', placed: false },
+            { identity: '4:twicc_widget.html', path: 'twicc_widget.html', name: 'Sales board', span: 1, height: 'normal', placed: false },
             { identity: '4:twicc_widgets/kpi.html', path: 'twicc_widgets/kpi.html', name: 'KPI', span: 2, height: 'small', placed: true },
         ],
     }])
