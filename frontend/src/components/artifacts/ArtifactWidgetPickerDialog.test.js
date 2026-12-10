@@ -70,13 +70,16 @@ test('a second add while one is in flight does nothing', () => {
     state.addWidget(group, other)
     state.addWidget(group, widget)
     assert.equal(emitted.length, 1)
-    emitted[0][1].done(true)
+    emitted[0][1].done(false)
     state.addWidget(group, other)
-    assert.equal(emitted.length, 2, 'free again once the page answered')
+    assert.equal(emitted.length, 2, 'free again once the page answered, even a refusal')
+    emitted[1][1].done(true)
     // A new open frees it too (the answer of the older open never comes back).
-    state.open({ bookmarks: [], placed: new Set() })
     state.addWidget(group, widget)
     assert.equal(emitted.length, 3)
+    state.open({ bookmarks: [], placed: new Set() })
+    state.addWidget(group, widget)
+    assert.equal(emitted.length, 4)
 })
 
 test('a refusal scrolls its callout into view', async () => {

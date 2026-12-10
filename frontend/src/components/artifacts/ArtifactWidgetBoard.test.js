@@ -180,3 +180,14 @@ test('a full board disables every Add a widget button and its tooltip says why',
         assert.match(tooltip.children.map(child => child.content?.content ?? '').join(''), /artifacts\.widgets\.boardFull', \{ count: MAX_MODULES_PER_HOME \}/)
     }
 })
+
+test('a failing add answers the picker with a refusal (its guard frees)', (context) => {
+    const errors = []
+    context.mock.method(console, 'error', (...args) => errors.push(args))
+    const { state, homes } = setup({ bookmarks: { 1: { id: 1 } } })
+    homes.addWidgetModule = () => { throw new Error('boom') }
+    const answers = []
+    state.onWidgetAdd({ bookmarkId: 1, path: 'twicc_widget.html', span: null, height: null, done: accepted => answers.push(accepted) })
+    assert.deepEqual(answers, [false])
+    assert.equal(errors.length, 1)
+})

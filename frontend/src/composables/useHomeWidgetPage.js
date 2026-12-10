@@ -63,12 +63,18 @@ export function useHomeWidgetPage({ modules, isShown, homeId, gridRef, topRef, h
         }
         const grid = gridRef.value
         const widgetSpan = span ?? 1
-        const key = homesStore.addWidgetModule(id, { bookmarkId, path }, {
-            span: widgetSpan,
-            height: height ?? null,
-            column: grid?.newModuleColumn(WIDGET_MODULE_TYPE, widgetSpan) ?? null,
-            columns: grid?.shownColumns() ?? null,
-        })
+        // The picker waits for this answer before it takes another add: a failure is a refusal.
+        let key = null
+        try {
+            key = homesStore.addWidgetModule(id, { bookmarkId, path }, {
+                span: widgetSpan,
+                height: height ?? null,
+                column: grid?.newModuleColumn(WIDGET_MODULE_TYPE, widgetSpan) ?? null,
+                columns: grid?.shownColumns() ?? null,
+            })
+        } catch (error) {
+            console.error('[home widgets] the widget could not be added', error)
+        }
         done?.(key !== null)
     }
 
