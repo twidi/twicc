@@ -5,6 +5,7 @@ file convention, and the batched ``/api/artifact-bookmarks/widgets/`` endpoint."
 from __future__ import annotations
 
 import asyncio
+import os
 
 import orjson
 import pytest
@@ -81,6 +82,32 @@ def test_parse_head_full_span_and_normal_height():
     assert parse_widget_head(html) == (None, "full", "normal")
 
 
+def test_parse_head_reads_a_meta_after_link_style_and_script():
+    html = (
+        b'<head><link rel="stylesheet" href="a.css"><style>p { color: red; }</style>'
+        b'<script>const x = "<div>";</script>'
+        b'<meta name="twicc-widget" content="span=3; height=small"></head>'
+    )
+    assert parse_widget_head(html) == (None, 3, "small")
+
+
+def test_parse_head_reads_title_and_meta_after_a_template():
+    html = (
+        b"<head><template><div><p>row</p></div></template>"
+        b'<title>Sales</title><meta name="twicc-widget" content="span=2"></head><body><div></div></body>'
+    )
+    assert parse_widget_head(html) == ("Sales", 2, None)
+
+
+def test_parse_head_ignores_title_and_meta_inside_a_template():
+    html = (
+        b'<head><template><title>Inner</title><meta name="twicc-widget" content="span=3">'
+        b"<template><div></div></template><div></div></template>"
+        b'<title>Outer</title></head><body><meta name="twicc-widget" content="span=1"></body>'
+    )
+    assert parse_widget_head(html) == ("Outer", None, None)
+
+
 def test_discover_lists_both_forms_sorted(tmp_path):
     (tmp_path / "index.html").write_bytes(b"<title>App</title>")
     (tmp_path / "twicc_widget.html").write_bytes(b"<p>no title</p>")
@@ -103,6 +130,14 @@ def test_discover_excludes_the_bookmarked_file_and_non_html(tmp_path):
     assert discover_widgets(str(tmp_path / "twicc_widget.html"), "x") == []
     (tmp_path / "doc.pdf").write_bytes(b"")
     assert discover_widgets(str(tmp_path / "doc.pdf"), "x") == []
+
+
+def test_discover_excludes_the_bookmarked_file_under_another_name(tmp_path):
+    # A case-insensitive filesystem (macOS default) sees ``TWICC_WIDGET.html``
+    # and ``twicc_widget.html`` as one file: a hard link stands for it here.
+    (tmp_path / "twicc_widget.html").write_bytes(b"<title>W</title>")
+    os.link(tmp_path / "twicc_widget.html", tmp_path / "TWICC_WIDGET.html")
+    assert discover_widgets(str(tmp_path / "TWICC_WIDGET.html"), "x") == []
 
 
 def test_discover_ignores_a_body_title(tmp_path):

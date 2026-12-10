@@ -53,8 +53,16 @@ class _WidgetHeadParser(HTMLParser):
         self._title_seen = False
         self._title_parts: list[str] | None = None
         self._meta_seen = False
+        # Depth of the open ``<template>`` elements: their content (body tags
+        # included) is inert, never the end of the head, never a title or meta.
+        self._template_depth = 0
 
     def handle_starttag(self, tag, attrs):
+        if tag == "template":
+            self._template_depth += 1
+            return
+        if self._template_depth:
+            return
         if tag not in _HEAD_TAGS:
             # The body started, with or without a ``<body>`` tag: only the head counts
             # (an ``<svg><title>`` in the body never names the widget).
@@ -77,6 +85,12 @@ class _WidgetHeadParser(HTMLParser):
             self._title_parts.append(data)
 
     def handle_endtag(self, tag):
+        if tag == "template":
+            if self._template_depth:
+                self._template_depth -= 1
+            return
+        if self._template_depth:
+            return
         if tag == "title" and self._title_parts is not None:
             self.title = "".join(self._title_parts).strip() or None
             self._title_parts = None
@@ -108,7 +122,8 @@ def parse_widget_head(html: bytes) -> tuple[str | None, int | str | None, str | 
     """The ``(title, span, height)`` declared in the head of ``html``.
 
     Only the first ``MAX_HEAD_BYTES`` bytes are read, and parsing stops at the
-    first start tag that cannot be in ``<head>``. The title is the stripped
+    first start tag that cannot be in ``<head>``. The content of a ``<template>``
+    is inert: it neither stops the parsing nor names the widget. The title is the stripped
     text of the first head ``<title>`` (``None`` when empty or absent). ``span`` and
     ``height`` come from the first ``<meta name="twicc-widget">``; a missing or
     invalid value is ``None``.
@@ -132,12 +147,23 @@ def _read_head(path: str) -> bytes | None:
         return None
 
 
-def _is_regular_file(path: str) -> bool:
+def _regular_file_stat(path: str) -> os.stat_result | None:
     # ``lstat``: a symlinked widget is never followed (its target may sit outside the artifacts dir).
     try:
-        return stat.S_ISREG(os.lstat(path).st_mode)
+        result = os.lstat(path)
+    except OSError:
+        return None
+    return result if stat.S_ISREG(result.st_mode) else None
+
+
+def _is_same_file(file_stat: os.stat_result, path: str) -> bool:
+    # File identity, not name: a case-insensitive filesystem (macOS default)
+    # gives one file several spellings.
+    try:
+        other = os.stat(path)
     except OSError:
         return False
+    return (file_stat.st_dev, file_stat.st_ino) == (other.st_dev, other.st_ino)
 
 
 def _widget(path: str, relative_path: str, fallback_name: str) -> WidgetInfo | None:
@@ -168,10 +194,12 @@ def discover_widgets(bookmark_file: str, bookmark_name: str) -> list[WidgetInfo]
     widgets: list[WidgetInfo] = []
 
     single = os.path.join(directory, SINGLE_WIDGET_FILE_NAME)
-    if single != bookmark_file and _is_regular_file(single):
-        widget = _widget(single, SINGLE_WIDGET_FILE_NAME, bookmark_name)
-        if widget is not None:
-            widgets.append(widget)
+    if single != bookmark_file:
+        single_stat = _regular_file_stat(single)
+        if single_stat is not None and not _is_same_file(single_stat, bookmark_file):
+            widget = _widget(single, SINGLE_WIDGET_FILE_NAME, bookmark_name)
+            if widget is not None:
+                widgets.append(widget)
 
     widgets_dir = os.path.join(directory, WIDGETS_DIR_NAME)
     try:
