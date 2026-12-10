@@ -5,7 +5,7 @@
 import { ALL_PROJECTS_ID } from '../stores/data'
 import { isWorkspaceProjectId } from './workspaceIds'
 import { getArtifactBookmarkVisibilitySource } from './sessionArtifactBookmarks'
-import { sharedComputed } from './sharedComputed.js'
+import { createScopedArtifactBookmarks } from './scopedArtifactBookmarks.js'
 
 /**
  * Filter + sort the bookmarks visible in the current sidebar scope.
@@ -58,22 +58,11 @@ export function computeArtifactBookmarkList({
 
 // One computation per scope (project, workspace, "Show all") for every consumer:
 // the sidebar list and the widget board are mounted together in the Artifacts mode.
-const useSharedArtifactBookmarkList = sharedComputed(
-    ({ effectiveProjectId, activeWorkspaceId, showAll }) =>
-        JSON.stringify([effectiveProjectId ?? null, activeWorkspaceId ?? null, !!showAll]),
-    ({ dataStore, workspacesStore, effectiveProjectId, activeWorkspaceId, showAll }) => computeArtifactBookmarkList({
-        bookmarks: dataStore.artifactBookmarks,
-        workspaces: workspacesStore,
-        effectiveProjectId,
-        activeWorkspaceId,
-        mainProjectId: dataStore.getMainRepoProjectId(effectiveProjectId),
-        showAll: !!showAll,
-    }),
-)
+const useSharedArtifactBookmarkList = createScopedArtifactBookmarks(computeArtifactBookmarkList)
 
 /**
  * The bookmarks of a sidebar scope (`computeArtifactBookmarkList`), as a computed
- * shared by every consumer with the same scope (see `sharedComputed`). Call it in a
+ * shared by every consumer with the same scope (see `scopedArtifactBookmarks.js`). Call it in a
  * component's setup. The list is shared: never mutate it.
  *
  * @param {() => {dataStore: Object, workspacesStore: Object, effectiveProjectId: string, activeWorkspaceId: ?string, showAll: boolean}} getInputs
