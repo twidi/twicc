@@ -49,9 +49,14 @@ def is_in_real_widget_data_dir(resolved: str) -> bool:
     :func:`remap_widget_data_path` cannot see a symlink alias (``<dir>/sub``
     pointing to ``<dir>/twicc_widgets``): apply this check after the realpath,
     on every path that went through the remap. The match is segment-exact
-    (``twicc_widgets/database.json`` is not concerned).
+    (``twicc_widgets/database.json`` is not concerned) and case-insensitive:
+    on a case-insensitive filesystem (macOS default), ``realpath`` keeps the
+    request's case, and ``TWICC_WIDGETS/data`` is the real folder. On a
+    case-sensitive filesystem, a distinct ``TWICC_WIDGETS/data`` folder is
+    refused too (accepted).
     """
-    return _WIDGET_DATA_INFIX in resolved or resolved.endswith(_WIDGET_DATA_SUFFIX)
+    lowered = resolved.lower()
+    return _WIDGET_DATA_INFIX in lowered or lowered.endswith(_WIDGET_DATA_SUFFIX)
 
 
 def widget_document_dir(doc_dir: str) -> str:

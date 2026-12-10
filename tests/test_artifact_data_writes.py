@@ -502,6 +502,10 @@ def test_is_in_real_widget_data_dir():
     assert not inside("/a/demo/twicc_widgets/database.json")
     assert not inside("/a/demo/twicc_widgets/data2/x.json")
     assert not inside("/a/demo/my_twicc_widgets/data/x.json")
+    # Case-insensitive: realpath keeps the request's case on a case-insensitive filesystem.
+    assert inside("/a/demo/TWICC_WIDGETS/data/x.json")
+    assert inside("/a/demo/Twicc_Widgets/DATA")
+    assert not inside("/a/demo/TWICC_WIDGETS/Database.json")
 
 
 def _alias_to_real_widget_data(doc_dir: Path) -> Path:
@@ -514,11 +518,16 @@ def _alias_to_real_widget_data(doc_dir: Path) -> Path:
     return real
 
 
-def test_bookmark_route_alias_never_reads_a_real_twicc_widgets_data(client, bookmark, artifacts_root):
+@pytest.mark.parametrize("rel, with_header", [
+    ("sub/data/x.json", False),
+    ("sub/data/x.json", True),
+    ("sub/data", True),  # data listing
+])
+def test_bookmark_route_alias_never_reads_a_real_twicc_widgets_data(client, bookmark, artifacts_root, rel,
+                                                                     with_header):
     _alias_to_real_widget_data(artifacts_root / bookmark.session_id / "demo")
-    resp = _run(client.get(f"/artifacts/{bookmark.id}/sub/data/x.json"))
-    assert resp.status_code == 404
-    resp = _run(client.get(f"/artifacts/{bookmark.id}/sub/data/x.json", headers=_bm_headers(bookmark)))
+    headers = _bm_headers(bookmark) if with_header else {}
+    resp = _run(client.get(f"/artifacts/{bookmark.id}/{rel}", headers=headers))
     assert resp.status_code == 404
 
 
@@ -535,6 +544,8 @@ def test_standalone_route_alias_never_reaches_a_real_twicc_widgets_data(client, 
     real = _alias_to_real_widget_data(artifact["doc_dir"])
     resp = _run(client.get(_url(artifact, "sub/data/x.json")))
     assert resp.status_code == 404
+    resp = _run(client.get(_url(artifact, "sub/data/x.json") + "?download=1"))
+    assert resp.status_code == 404
     doc = _url(artifact, "sub/w.html")
     resp = _run(client.put(_url(artifact, "sub/data/x.json"), b"pwned", headers={"x-twicc-artifact-doc": doc}))
     assert resp.status_code == 404
@@ -550,10 +561,30 @@ def test_project_route_alias_never_reaches_a_real_twicc_widgets_data(client, pro
     base = f"/api/projects/{project.id}/file-raw{doc_dir}"
     resp = _run(client.get(f"{base}/sub/data/x.json"))
     assert resp.status_code == 404
+    resp = _run(client.get(f"{base}/sub/data/x.json?download=1"))
+    assert resp.status_code == 404
     headers = {"x-twicc-artifact-doc": f"{base}/sub/w.html"}
     resp = _run(client.put(f"{base}/sub/data/x.json", b"pwned", headers=headers))
     assert resp.status_code == 403
     assert orjson.loads(resp.content)["error"] == "outside_data"
     resp = _run(client.get(f"{base}/sub/data", headers=headers))
+    assert resp.status_code == 404
+    assert real.read_bytes() == b"real"
+
+
+@pytest.mark.parametrize("method", ["get", "put"])
+def test_standalone_route_never_reaches_a_case_alias_of_twicc_widgets_data(client, artifact, method):
+    # On a case-insensitive filesystem ``TWICC_WIDGETS/data`` IS the real
+    # ``twicc_widgets/data``. On Linux a distinct folder with that name stands
+    # for it: it is refused too (accepted).
+    real = artifact["doc_dir"] / "TWICC_WIDGETS" / "data" / "x.json"
+    real.parent.mkdir(parents=True)
+    real.write_bytes(b"real")
+    url = _url(artifact, "TWICC_WIDGETS/data/x.json")
+    if method == "get":
+        resp = _run(client.get(url))
+    else:
+        doc = _url(artifact, "TWICC_WIDGETS/w.html")
+        resp = _run(client.put(url, b"pwned", headers={"x-twicc-artifact-doc": doc}))
     assert resp.status_code == 404
     assert real.read_bytes() == b"real"
