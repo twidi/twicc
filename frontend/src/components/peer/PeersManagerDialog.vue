@@ -48,9 +48,21 @@ const reconnectReceived = computed(() => peersStore.peers.filter(p => p.reconnec
 const reconnectSent = computed(() => peersStore.peers.filter(p => p.reconnect_direction === 'sent'))
 const incomingRequests = computed(() => [...pendingReceived.value, ...reconnectReceived.value])
 const sentRequests = computed(() => [...pendingSent.value, ...reconnectSent.value])
+const peerSortMode = ref('recent')  // 'recent' | 'name' | 'created'
+const peerDisplayLabel = (p) => p.name || p.remote_display_name || ''
+// ISO strings of one format compare correctly as text. Missing dates sort last.
+const compareDatesDesc = (a, b) => (b || '').localeCompare(a || '')
+const peerComparators = {
+    // Last interaction first; peers never contacted fall back to creation date.
+    recent: (a, b) => compareDatesDesc(a.last_contact_at, b.last_contact_at)
+        || compareDatesDesc(a.created_at, b.created_at),
+    name: (a, b) => peerDisplayLabel(a).localeCompare(peerDisplayLabel(b), undefined, { sensitivity: 'base' })
+        || compareDatesDesc(a.created_at, b.created_at),
+    created: (a, b) => compareDatesDesc(a.created_at, b.created_at),
+}
 const establishedPeers = computed(() => peersStore.peers.filter(p =>
     ['active', 'broken', 'revoked'].includes(p.state) && !p.reconnect_direction
-))
+).sort(peerComparators[peerSortMode.value]))
 
 // Timestamps follow the global time-format setting, like every other list
 // (PeerInboxRow is the reference). One set of computeds for the whole dialog.
@@ -477,6 +489,21 @@ function onAfterShow(event) {
 
             <!-- Established peers -->
             <h4 class="pm-section-title">{{ $t('peer.manager.title') }}</h4>
+            <div v-if="establishedPeers.length > 1" class="pm-sort">
+                <span class="pm-sort__label">{{ $t('peer.manager.sort.label') }}</span>
+                <wa-button-group
+                    class="pm-sort__group" :label="$t('peer.manager.sort.label')"
+                >
+                    <wa-button
+                        v-for="mode in ['recent', 'name', 'created']" :key="mode"
+                        size="small"
+                        :variant="peerSortMode === mode ? 'brand' : 'neutral'"
+                        :appearance="peerSortMode === mode ? 'accent' : 'outlined'"
+                        :aria-pressed="peerSortMode === mode"
+                        @click="peerSortMode = mode"
+                    >{{ $t(`peer.manager.sort.${mode}`) }}</wa-button>
+                </wa-button-group>
+            </div>
             <p v-if="!establishedPeers.length" class="pm-empty">{{ $t('peer.manager.noPeers') }}</p>
             <div v-for="peer in establishedPeers" :key="peer.id" class="pm-peer" :data-peer-id="peer.id">
                 <div class="pm-peer__main">
@@ -602,6 +629,8 @@ wa-dialog > wa-callout { margin-block: var(--wa-space-s); }
     padding-bottom: 0.35rem;
 }
 .pm-section-title:first-of-type { margin-top: 0; }
+.pm-sort { display: flex; align-items: center; gap: var(--wa-space-s); margin-bottom: var(--wa-space-s); }
+.pm-sort__label { color: var(--wa-color-text-quiet); font-size: var(--wa-font-size-s); }
 .pm-empty { color: var(--wa-color-text-quiet); }
 
 .pm-request, .pm-peer {
