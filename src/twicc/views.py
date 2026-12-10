@@ -5059,6 +5059,59 @@ async def artifact_bookmark_denied_hosts(request, bookmark_id):
     return JsonResponse(serialize_artifact_bookmark(bookmark))
 
 
+async def _artifact_bookmark_link_hosts(request, bookmark_id, state):
+    """Shared body of the two link-consent endpoints (design
+    2026-12-10-artifact-link-opening §5). POST adds the url's host key to the
+    ``state`` list (and drops it from the other one); DELETE removes it from
+    the ``state`` list only. Body ``{"url": ...}``. Human-only: no CLI/MCP
+    surface. Returns the updated bookmark."""
+    import httpx
+
+    if request.method not in ("POST", "DELETE"):
+        return HttpResponseNotAllowed(["POST", "DELETE"])
+    try:
+        bookmark = await ArtifactBookmark.objects.aget(id=bookmark_id)
+    except ArtifactBookmark.DoesNotExist:
+        raise Http404("Bookmark not found")
+    try:
+        data = orjson.loads(request.body)
+    except orjson.JSONDecodeError:
+        return JsonResponse(ui_error("Invalid JSON", 'backend.request.invalid_json'), status=400)
+    url = data.get("url") if isinstance(data, dict) else None
+    url = url.strip() if isinstance(url, str) else ""
+    if not url:
+        return JsonResponse(ui_error("url is required", 'backend.bookmarks.url_required'), status=400)
+
+    from twicc.core.services.artifact_bookmark_mutation import (
+        add_artifact_link_host,
+        remove_artifact_link_host,
+    )
+
+    try:
+        if request.method == "POST":
+            await add_artifact_link_host(bookmark=bookmark, url=url, state=state)
+        else:  # DELETE
+            await remove_artifact_link_host(bookmark=bookmark, url=url, state=state)
+    except ValueError as exc:
+        return JsonResponse({"error": str(exc), "ui_message": _exception_ui_message(exc)}, status=400)
+    except httpx.InvalidURL:
+        return JsonResponse(ui_error("Invalid URL", 'backend.artifacts.invalidUrl'), status=400)
+
+    return JsonResponse(serialize_artifact_bookmark(bookmark))
+
+
+async def artifact_bookmark_link_allowed_hosts(request, bookmark_id):
+    """POST/DELETE /api/artifact-bookmarks/<id>/link-allowed-hosts/ — hosts the
+    artifact may open in a new tab. Never affects the network allowlist."""
+    return await _artifact_bookmark_link_hosts(request, bookmark_id, "allowed")
+
+
+async def artifact_bookmark_link_denied_hosts(request, bookmark_id):
+    """POST/DELETE /api/artifact-bookmarks/<id>/link-denied-hosts/ — hosts the
+    artifact may never open. Never affects the network denylist."""
+    return await _artifact_bookmark_link_hosts(request, bookmark_id, "denied")
+
+
 async def artifact_bookmark_network_denials(request, bookmark_id):
     """GET  /api/artifact-bookmarks/<id>/network-denials/ — denial provenance
     rows (newest last_at first).
@@ -5229,6 +5282,8 @@ async def artifact_serve(request, bookmark_id, asset=""):
                     bookmark_id=bookmark.id,
                     allowed_hosts=bookmark.allowed_hosts,
                     denied_hosts=bookmark.denied_hosts,
+                    link_allowed_hosts=bookmark.link_allowed_hosts,
+                    link_denied_hosts=bookmark.link_denied_hosts,
                 )
             path = abs_root
         elif is_document:

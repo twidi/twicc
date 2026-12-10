@@ -9,7 +9,7 @@ import { ref, computed, reactive, nextTick, useId, onMounted, onBeforeUnmount } 
 import { useDataStore } from '../../stores/data'
 import { useSettingsStore } from '../../stores/settings'
 import { useWorkspacesStore } from '../../stores/workspaces'
-import { getSessionGrantsForBookmark } from '../../artifact-broker/host'
+import { getSessionGrantsForBookmark, getSessionLinkDecisionsForBookmark } from '../../artifact-broker/host'
 import { apiFetch } from '../../utils/api'
 import { isHtmlArtifactPath, suggestArtifactBookmarkName } from '../../utils/artifactBookmark'
 import ShareDialog from '../share/ShareDialog.vue'
@@ -212,6 +212,43 @@ async function removeAllowed(h) {
     }
 }
 
+// Links (edit mode, HTML artifacts): hosts the artifact may open in a new tab
+// (design 2026-12-10 §7). A separate pair of lists from the network ones above:
+// nothing here allows or denies fetch(). The "this tab" rows are a snapshot of
+// the broker's unsaved link decisions, taken at open and after each action
+// (module state, not reactive); persisted rows come live from the store.
+const existingLinkHosts = ref({ allowed: {}, denied: {} })
+const sessionLinkDecisions = ref({ allowed: [], denied: [] })
+const linkSectionError = ref('')
+const linkAllowedHosts = computed(() => liveBookmark.value?.link_allowed_hosts || existingLinkHosts.value.allowed)
+const linkDeniedHosts = computed(() => liveBookmark.value?.link_denied_hosts || existingLinkHosts.value.denied)
+function snapshotLinkDecisions() {
+    sessionLinkDecisions.value = getSessionLinkDecisionsForBookmark(existingId.value)
+}
+const LINK_STATE_ORDER = { session: 0, sessionDenied: 1, denied: 2, allowed: 3 }
+const linkRows = computed(() => {
+    const rows = new Map()
+    for (const host of Object.keys(linkAllowedHosts.value)) rows.set(host, 'allowed')
+    for (const host of Object.keys(linkDeniedHosts.value)) rows.set(host, 'denied')
+    for (const host of sessionLinkDecisions.value.allowed) if (!rows.has(host)) rows.set(host, 'session')
+    for (const host of sessionLinkDecisions.value.denied) if (!rows.has(host)) rows.set(host, 'sessionDenied')
+    return [...rows].map(([host, state]) => ({ host, state }))
+        .sort((a, b) => LINK_STATE_ORDER[a.state] - LINK_STATE_ORDER[b.state] || a.host.localeCompare(b.host))
+})
+async function setLinkHost(list, method, host) {
+    linkSectionError.value = ''
+    const res = await apiFetch(`/api/artifact-bookmarks/${existingId.value}/link-${list}-hosts/`, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ url: host }),
+    })
+    if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        linkSectionError.value = remoteUiMessage(err, err.error || localUiMessage('artifacts.network.errors.request', { status: res.status }))
+    }
+    snapshotLinkDecisions()
+}
+
 const dialogRef = ref(null)
 const nameInputRef = ref(null)
 const saveButtonRef = ref(null)
@@ -311,6 +348,9 @@ function open(existing = null) {
         localScope.value = existing.scope || 'project'
         openedScope.value = localScope.value
         existingAllowedHosts.value = existing.allowed_hosts || {}
+        existingLinkHosts.value = { allowed: existing.link_allowed_hosts || {}, denied: existing.link_denied_hosts || {} }
+        linkSectionError.value = ''
+        snapshotLinkDecisions()
         // Only HTML artifacts have a network surface; skip the denials fetch otherwise
         // (the section is hidden anyway).
         if (isHtmlArtifactPath(existing.relative_path)) fetchDenials()
@@ -507,6 +547,45 @@ defineExpose({ open, close })
                 </template>
                 <div class="form-hint">
                     {{ $t('artifacts.network.hostsHint') }}
+                </div>
+            </div>
+            <div v-if="isEditMode && isHtmlArtifact" class="form-group network-section">
+                <label class="form-label">{{ $t('artifacts.links.title') }}</label>
+                <p v-if="!linkRows.length" class="muted">{{ $t('artifacts.links.empty') }}</p>
+                <div v-for="row in linkRows" :key="row.host" class="host-row">
+                    <div class="host-row-main">
+                        <wa-tag
+                            size="small"
+                            :variant="row.state === 'allowed' || row.state === 'session' ? 'success' : 'danger'"
+                            :appearance="row.state === 'session' || row.state === 'sessionDenied' ? 'outlined' : undefined"
+                        >{{ $t(`artifacts.links.state.${row.state}`) }}</wa-tag>
+                        <code class="host-key">{{ row.host }}</code>
+                        <span class="host-actions">
+                            <wa-button
+                                v-if="row.state !== 'allowed'"
+                                size="small"
+                                appearance="outlined"
+                                @click="setLinkHost('allowed', 'POST', row.host)"
+                            >{{ $t('artifacts.network.allow') }}</wa-button>
+                            <wa-button
+                                v-if="row.state !== 'denied'"
+                                size="small"
+                                appearance="outlined"
+                                @click="setLinkHost('denied', 'POST', row.host)"
+                            >{{ $t('artifacts.network.deny') }}</wa-button>
+                            <wa-button
+                                v-if="row.state === 'allowed' || row.state === 'denied'"
+                                size="small"
+                                appearance="plain"
+                                variant="danger"
+                                @click="setLinkHost(row.state, 'DELETE', row.host)"
+                            >{{ $t('artifacts.bookmarks.removeAction') }}</wa-button>
+                        </span>
+                    </div>
+                </div>
+                <wa-callout v-if="linkSectionError" variant="danger" size="small">{{ resolveUiMessage(linkSectionError) }}</wa-callout>
+                <div class="form-hint">
+                    {{ $t('artifacts.links.hint') }}
                 </div>
             </div>
             <wa-callout v-if="errorMessage" variant="danger" size="small">{{ resolveUiMessage(errorMessage) }}</wa-callout>

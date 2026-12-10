@@ -67,7 +67,10 @@ async function callProxy(proxyUrl, body) {
 // (design §13). Cleared only when the host page itself reloads (this module
 // re-evaluates) or the tab closes. Shared by both run contexts (this file is the
 // one host core).
-const sessionGrants = new Map() // consentKey ?? artifactKey -> { "scheme://host:port": { kind } }
+// One map per consent channel (design 2026-12-10 §4.2): `fetch` (network
+// requests, `{ kind }` values) and `link` (link opening, `{}` values). A grant
+// on one channel never covers the other.
+const sessionGrants = { fetch: new Map(), link: new Map() } // channel -> consentKey ?? artifactKey -> { "scheme://host:port": {...} }
 
 // Tab-lifetime "this page may write its data/" grants for documents OUTSIDE an
 // artifacts root (design 2026-08-05 §6). Module scope like sessionGrants: a
@@ -94,7 +97,7 @@ export function artifactBaseDir(documentUrl) {
 }
 
 // Pending consent decisions shared by every host of one consent unit (a
-// bookmark: the artifact and all its widgets), keyed "<consentKey>|<hostKey>".
+// bookmark: the artifact and all its widgets), keyed "<channel>|<consentKey>|<hostKey>".
 // Each host that needs the host key JOINS the entry and shows the prompt
 // through its OWN showPrompt (a prompt only a hidden view shows must never
 // leave a joiner waiting). The first USER answer ('session', 'forever',
@@ -104,11 +107,11 @@ export function artifactBaseDir(documentUrl) {
 // The entry is dropped once its outcome is known (a "Forever" persists
 // first), or when its last participant leaves before any answer.
 // Module scope, like the grants: unreachable from the artifact iframe.
-const sharedDecisions = new Map() // "<consentKey>|<hostKey>" -> entry
+const sharedDecisions = new Map() // "<channel>|<consentKey>|<hostKey>" -> entry
 
 // "Deny" remembered per consent unit until the page reloads (symmetric to the
 // "This session" grant): a self-refreshing widget must not re-prompt.
-const sessionDenials = new Map() // consentKey -> Set<hostKey>
+const sessionDenials = { fetch: new Map(), link: new Map() } // channel -> consentKey -> Set<hostKey>
 
 const USER_ANSWERS = new Set(['session', 'forever', 'deny'])
 // A participant's early exit that does not depend on the shared answer.
@@ -167,9 +170,49 @@ export function getSessionGrantsForBookmark(bookmarkId) {
         let id = null
         try { id = getBookmarkId() } catch { continue } // stale getter
         if (id !== bookmarkId) continue
-        Object.assign(out, sessionGrants.get(key))
+        Object.assign(out, sessionGrants.fetch.get(key))
     }
     return out
+}
+
+/**
+ * The "This session" link-opening decisions of the artifact(s) bound to this
+ * bookmark, not persisted: `{ allowed: [hostKey…], denied: [hostKey…] }`. Feeds
+ * the bookmark dialog's Links section (a snapshot: module state is not
+ * reactive). Denials exist only for a consent unit (design 2026-12-10 §4.2).
+ */
+export function getSessionLinkDecisionsForBookmark(bookmarkId) {
+    const allowed = new Set()
+    const denied = new Set()
+    if (bookmarkId == null) return { allowed: [], denied: [] }
+    for (const [key, getBookmarkId] of hostBookmarkGetters) {
+        let id = null
+        try { id = getBookmarkId() } catch { continue } // stale getter
+        if (id !== bookmarkId) continue
+        for (const host of Object.keys(sessionGrants.link.get(key) || {})) allowed.add(host)
+        for (const host of sessionDenials.link.get(key) || []) denied.add(host)
+    }
+    for (const host of allowed) denied.delete(host)
+    return { allowed: [...allowed], denied: [...denied] }
+}
+
+const LINK_SCHEMES = new Set(['http:', 'https:'])
+
+function defaultOpenWindow(url) {
+    // `noopener`: the opened page gets no handle on TwiCC; `noreferrer`: no
+    // Referer. window.open then always returns null, so a popup the browser
+    // blocks cannot be detected (design 2026-12-10 §4.1).
+    window.open(url, '_blank', 'noopener,noreferrer')
+}
+
+// A real click in the artifact frame activates its ancestor frames too, so a
+// genuine link click leaves the host with transient activation. A forged call
+// without a gesture is refused before any prompt or server request. Browsers
+// without the UserActivation API skip the check (their popup blocker still
+// applies to window.open).
+function hasUserActivation() {
+    const activation = globalThis.navigator?.userActivation
+    return !activation || activation.isActive
 }
 
 /**
@@ -183,12 +226,19 @@ export function getSessionGrantsForBookmark(bookmarkId) {
  * @param {(target: {host: string, ip: string, kind: string, canRemember: boolean}, options?: {signal?: AbortSignal}) => Promise<'session'|'forever'|'deny'|'dismiss'>} opts.showPrompt  On `signal` abort (the decision was settled elsewhere), withdraw the prompt and resolve 'dismiss'. 'dismiss' (teardown) refuses without recording anything. Only 'session'/'forever' grant a network host, only 'session' grants a data write.
  * @param {string} [opts.consentKey]  The consent unit (`bookmark:<id>`): hosts with the same key share "This session" grants, pending decisions and "Deny" until reload. Without it, the per-document key and per-instance decisions (no remembered denial).
  * @param {(url: string, kind: string) => Promise<void>} [opts.persistAllow]  Persist "allow forever" (bookmarked only).
- * @param {(url: string, kind: string) => void} [opts.onDenied]  Owner mode: called (fire-and-forget) when the user denies a prompt, so the caller can record the denial server-side.
+ * @param {(url: string, kind: string) => void} [opts.onDenied]  Owner mode: called (fire-and-forget) when the user denies a network prompt, so the caller can record the denial server-side.
+ * @param {() => object} [opts.getLinkAllowedHosts]  Live persisted link-opening allowlist `{ "scheme://host:port": {} }` (separate from the network one).
+ * @param {() => object} [opts.getLinkDeniedHosts]  Live persisted link-opening denylist, same shape.
+ * @param {(url: string) => Promise<void>} [opts.persistLinkAllow]  Persist a link "allow forever" (bookmarked only).
+ * @param {string} [opts.linkCheckUrl]  Share mode: the endpoint answering `{allowed}` for a link URL. Without it, share mode opens nothing.
+ * @param {(hostKey: string) => void} [opts.onLinkBlocked]  Share mode: called when the owner never allowed links to that host.
+ * @param {(url: string) => void} [opts.openWindow]  Opens a URL in a new tab (injectable for tests).
  * @param {(hostKey: string) => void} [opts.onBlocked]  Share mode only: called with the normalized host key when the server proxy refuses a host the owner never allowed (`not_allowed`).
  * @param {boolean} [opts.inArtifactsRoot]  True when the document lives under a session's artifacts root: its `data/` writes are silent (that folder is the agent's own workspace). False (the default) prompts once per tab (design 2026-08-05 §6).
  * @param {() => string} [opts.getDataDirLabel]  Human-readable location of the store, shown in the data-write prompt (the real directory on disk, not the serving URL). Falls back to the document URL's own `data/`.
  */
-export function createBrokerHost({ documentUrl, consentKey, getBookmarkId, getAllowedHosts, getDeniedHosts, showPrompt, persistAllow, onDenied, mode = 'owner', proxyUrl = DEFAULT_PROXY_URL, onBlocked, inArtifactsRoot = false, getDataDirLabel }) {
+export function createBrokerHost({ documentUrl, consentKey, getBookmarkId, getAllowedHosts, getDeniedHosts, showPrompt, persistAllow, onDenied, mode = 'owner', proxyUrl = DEFAULT_PROXY_URL, onBlocked, inArtifactsRoot = false, getDataDirLabel,
+    getLinkAllowedHosts, getLinkDeniedHosts, persistLinkAllow, linkCheckUrl, onLinkBlocked, openWindow = defaultOpenWindow }) {
     // Per-artifact "This session" grants persist across host re-mounts via the
     // module cache. They pair with the LIVE persisted lists below (never merged
     // into a snapshot): the DB-backed grants are re-read through the getters on
@@ -197,23 +247,54 @@ export function createBrokerHost({ documentUrl, consentKey, getBookmarkId, getAl
     // consent unit (the bookmark) when there is one.
     const artifactKey = artifactKeyFor(documentUrl)
     const grantKey = consentKey ?? artifactKey
-    let sessionGranted = sessionGrants.get(grantKey)
-    if (!sessionGranted) {
-        sessionGranted = {}
-        sessionGrants.set(grantKey, sessionGranted)
+    function grantsFor(channel) {
+        let granted = sessionGrants[channel].get(grantKey)
+        if (!granted) {
+            granted = {}
+            sessionGrants[channel].set(grantKey, granted)
+        }
+        return granted
     }
+    const sessionGranted = grantsFor('fetch')
     // Shared across hosts only for a consent unit; otherwise this instance's own.
     const decisions = consentKey ? sharedDecisions : new Map()
-    const isSessionDenied = key => !!consentKey && !!sessionDenials.get(consentKey)?.has(key)
-    function rememberDenial(key) {
+    const isSessionDenied = (key, channel = 'fetch') => !!consentKey && !!sessionDenials[channel].get(consentKey)?.has(key)
+    function rememberDenial(key, channel = 'fetch') {
         if (!consentKey) return
-        let denied = sessionDenials.get(consentKey)
-        if (!denied) sessionDenials.set(consentKey, denied = new Set())
+        let denied = sessionDenials[channel].get(consentKey)
+        if (!denied) sessionDenials[channel].set(consentKey, denied = new Set())
         denied.add(key)
     }
-    const allowedNow = () => (typeof getAllowedHosts === 'function' ? getAllowedHosts() : {}) || {}
-    const deniedNow = () => (typeof getDeniedHosts === 'function' ? getDeniedHosts() : {}) || {}
+    const read = getter => (typeof getter === 'function' ? getter() : {}) || {}
+    const allowedNow = () => read(getAllowedHosts)
+    const deniedNow = () => read(getDeniedHosts)
     const canPersist = typeof persistAllow === 'function'
+    // The per-channel inputs of the one consent machinery (design 2026-12-10
+    // §4.2). `fetch` keeps exactly its previous behavior.
+    const channels = {
+        fetch: {
+            granted: sessionGranted,
+            allowed: allowedNow,
+            denied: deniedNow,
+            covers: (entry, target) => entry.kind === target.kind,
+            persist: canPersist ? (url, target) => persistAllow(url, target.kind) : null,
+            onDenied: (url, target) => onDenied?.(url, target.kind),
+            prompt: (key, target, url, canRemember) => ({
+                type: 'network', host: key, ip: target.ip, kind: target.kind, canRemember,
+            }),
+            grant: target => ({ kind: target.kind }),
+        },
+        link: {
+            granted: grantsFor('link'),
+            allowed: () => read(getLinkAllowedHosts),
+            denied: () => read(getLinkDeniedHosts),
+            covers: () => true, // no kind: the browser opens the link, not the server
+            persist: typeof persistLinkAllow === 'function' ? url => persistLinkAllow(url) : null,
+            onDenied: null, // the denial-row inbox stays network-only
+            prompt: (key, target, url, canRemember) => ({ type: 'link', host: key, url, canRemember }),
+            grant: () => ({}),
+        },
+    }
     const currentBookmarkId = () => (typeof getBookmarkId === 'function' ? getBookmarkId() : null)
     // Owner hosts register for the bookmark-id grant lookup above (a share page
     // has no bookmark and nothing to promote).
@@ -226,9 +307,10 @@ export function createBrokerHost({ documentUrl, consentKey, getBookmarkId, getAl
     // this artifact's `sessionGranted` cache (the "This session" grants, which
     // survive a host re-mount — same shape, just not written to the DB) and the
     // live persisted "Forever" allowlist read through `allowedNow()`.
-    function isAllowed(key, kind) {
-        const entry = sessionGranted[key] || allowedNow()[key]
-        return !!(entry && entry.kind === kind)
+    function isAllowed(key, target, channel = 'fetch') {
+        const c = channels[channel]
+        const entry = c.granted[key] || c.allowed()[key]
+        return !!(entry && c.covers(entry, target))
     }
 
     // Consent gate. Serializes this instance's prompts (one at a time per host
@@ -240,9 +322,11 @@ export function createBrokerHost({ documentUrl, consentKey, getBookmarkId, getAl
     // `isAllowed`; a denied one re-asks, or stays refused for a consent unit).
     let gateChain = Promise.resolve()
     const pendingGate = {}
-    function gate(key, target, url) {
-        if (pendingGate[key]) return pendingGate[key]
-        const entryKey = `${grantKey}|${key}`
+    function gate(key, target, url, channel = 'fetch') {
+        const c = channels[channel]
+        const pendingKey = `${channel}|${key}`
+        if (pendingGate[pendingKey]) return pendingGate[pendingKey]
+        const entryKey = `${channel}|${grantKey}|${key}`
         let entry = decisions.get(entryKey)
         if (!entry) {
             entry = createSharedDecision(decisions, entryKey)
@@ -263,36 +347,34 @@ export function createBrokerHost({ documentUrl, consentKey, getBookmarkId, getAl
             // A persisted deny wins over everything (same rule as `proxyFetch`):
             // the owner can refuse the host in the bookmark dialog while this
             // request waits behind another prompt. The catch above leaves the entry.
-            if (deniedNow()[key]) {
-                delete sessionGranted[key]
+            if (c.denied()[key]) {
+                delete c.granted[key]
                 throw new Error('denied by owner')
             }
             // A grant wins over a remembered "Deny": the bookmark dialog can
             // allow the host after the prompt refused it.
-            if (isAllowed(key, target.kind)) { // approved while we waited
+            if (isAllowed(key, target, channel)) { // approved while we waited
                 entry.leave(controller)
                 return ALREADY_ALLOWED
             }
-            if (isSessionDenied(key)) throw new Error('denied by user')
+            if (isSessionDenied(key, channel)) throw new Error('denied by user')
             // Evaluated per prompt: "Forever" is offered only if there is a
             // bookmark to persist onto *right now* — un-bookmarking while the
             // artifact stays open must drop the option (and bookmarking must add
             // it) without a reload.
-            const canRemember = canPersist && currentBookmarkId() != null
-            const decision = await showPrompt({
-                type: 'network', host: key, ip: target.ip, kind: target.kind, canRemember,
-            }, { signal: controller.signal })
+            const canRemember = !!c.persist && currentBookmarkId() != null
+            const decision = await showPrompt(c.prompt(key, target, url, canRemember), { signal: controller.signal })
             if (entry.settled) return // answered elsewhere: this prompt was withdrawn
             // 'dismiss' (teardown) or unknown: not an answer. Only this
             // participant leaves; the others keep their prompts.
             if (!USER_ANSWERS.has(decision)) throw new Error('denied by user')
             if (decision === 'deny') {
-                rememberDenial(key)
-                delete sessionGranted[key]
+                rememberDenial(key, channel)
+                delete c.granted[key]
                 entry.settle('deny')
                 // Fire-and-forget: the caller records the denial server-side
                 // (once per consent unit: only the answering participant).
-                try { onDenied?.(url, target.kind) } catch { /* recording is best effort */ }
+                try { c.onDenied?.(url, target) } catch { /* recording is best effort */ }
                 return
             }
             // "Forever" additionally persists onto the bookmark (survives a tab
@@ -303,7 +385,7 @@ export function createBrokerHost({ documentUrl, consentKey, getBookmarkId, getAl
             entry.settle((async () => {
                 if (decision === 'forever' && canRemember) {
                     try {
-                        await persistAllow(url, target.kind)
+                        await c.persist(url, target)
                     } catch (error) {
                         // Nothing granted, nothing denied: every waiting
                         // request rejects with this error (warned once here).
@@ -311,7 +393,7 @@ export function createBrokerHost({ documentUrl, consentKey, getBookmarkId, getAl
                         return error instanceof Error ? error : new Error('consent could not be saved', { cause: error })
                     }
                 }
-                sessionGranted[key] = { kind: target.kind }
+                c.granted[key] = c.grant(target)
                 return decision
             })())
         }
@@ -329,9 +411,9 @@ export function createBrokerHost({ documentUrl, consentKey, getBookmarkId, getAl
                 throw new Error('denied by user')
             }
         }).finally(() => {
-            if (pendingGate[key] === settled) delete pendingGate[key]
+            if (pendingGate[pendingKey] === settled) delete pendingGate[pendingKey]
         })
-        pendingGate[key] = settled
+        pendingGate[pendingKey] = settled
         return settled
     }
 
@@ -453,7 +535,7 @@ export function createBrokerHost({ documentUrl, consentKey, getBookmarkId, getAl
         // serialized, per-host-coalesced consent (which may prompt, and throws
         // "denied by user" on refusal). A kind change (rebind) is not "allowed" →
         // it re-prompts.
-        if (!isAllowed(key, target.kind)) {
+        if (!isAllowed(key, target)) {
             // Remembered "Deny" (also set during this request's preflight):
             // refuse without a new prompt. Checked again inside the gate's
             // serialized run.
@@ -483,7 +565,65 @@ export function createBrokerHost({ documentUrl, consentKey, getBookmarkId, getAl
         return res
     }
 
-    return { proxyFetch }
+    // Link opening (design 2026-12-10 §4.1). The shim forwards a real click on
+    // an external http(s) link; everything is re-checked here (the artifact can
+    // call this RPC directly). Resolves once the tab is opened (or the browser
+    // silently blocked it); rejects on refusal.
+    async function openLink(req) {
+        if (typeof req?.url !== 'string') throw new Error('broker: invalid link')
+        let url
+        try {
+            url = new URL(req.url)
+        } catch {
+            throw new Error('broker: invalid link')
+        }
+        if (!LINK_SCHEMES.has(url.protocol) || url.username || url.password) {
+            throw new Error('broker: invalid link')
+        }
+        if (!hasUserActivation()) throw new Error('broker: link without user activation')
+        const href = url.href
+        const key = normalizeHostKey(href)
+
+        // Share mode: never prompts. Only the owner's persisted link list counts,
+        // checked server-side. Only an explicit `allowed: false` is "blocked by
+        // the owner"; any other failure (password, revoked, network) just fails.
+        if (mode === 'share') {
+            if (!linkCheckUrl) throw new Error('broker: links unavailable')
+            const res = await fetch(linkCheckUrl, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ url: href }),
+                credentials: 'same-origin',
+            })
+            if (!res.ok) throw new Error(`broker: link check failed (${res.status})`)
+            const body = await res.json()
+            if (body?.allowed !== true) {
+                if (body?.allowed === false) onLinkBlocked?.(key)
+                throw new Error('broker: link not allowed')
+            }
+            openWindow(href)
+            return
+        }
+
+        const c = channels.link
+        const deniedByOwner = () => {
+            if (!c.denied()[key]) return false
+            delete c.granted[key]
+            return true
+        }
+        if (deniedByOwner()) throw new Error('denied by owner')
+        // Fast path: an allowed host opens at once, never queued behind
+        // another prompt (the click's activation would expire meanwhile).
+        if (!isAllowed(key, null, 'link')) {
+            if (isSessionDenied(key, 'link')) throw new Error('denied by user')
+            await gate(key, {}, href, 'link')
+        }
+        // A dialog-side deny that landed while the prompt was shown wins.
+        if (deniedByOwner()) throw new Error('denied by owner')
+        openWindow(href)
+    }
+
+    return { proxyFetch, openLink }
 }
 
 /**
@@ -497,7 +637,11 @@ export function mountBrokerHost(iframe, opts) {
         remoteWindow: iframe.contentWindow,
         allowedOrigins: ['*'], // same-origin in practice; the window target is the real bound
     })
-    const connection = connect({ messenger, methods: { proxyFetch: (req) => host.proxyFetch(req), ...createInlineBrokerMethods(opts) } })
+    const connection = connect({ messenger, methods: {
+        proxyFetch: (req) => host.proxyFetch(req),
+        openLink: (req) => host.openLink(req),
+        ...createInlineBrokerMethods(opts),
+    } })
     // The host only serves methods and never awaits the handshake. Penpal 8
     // rejects `promise` when the connection is destroyed before the shim
     // answers (the artifact unmounts early): swallow it, nothing waits on it.

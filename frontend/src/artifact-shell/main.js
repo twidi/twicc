@@ -58,6 +58,8 @@ async function initializeArtifactShell() {
         bookmarkId: shellData.bookmarkId ?? null,
         allowedHosts: shellData.allowedHosts ?? {},
         deniedHosts: shellData.deniedHosts ?? {},
+        linkAllowedHosts: shellData.linkAllowedHosts ?? {},
+        linkDeniedHosts: shellData.linkDeniedHosts ?? {},
         // Share mode: no bookmark id, no persistence, proxy through the share token.
         mode: shellData.mode === 'share' ? 'share' : 'owner',
         proxyUrl: shellData.mode === 'share' ? `${shellData.tokenPath}/api/proxy/` : undefined,

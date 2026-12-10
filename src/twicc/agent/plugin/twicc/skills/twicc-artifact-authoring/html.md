@@ -6,6 +6,14 @@ How an HTML artifact talks to the network, saves data, and ships widgets. Read `
 
 Call `fetch` / `XMLHttpRequest` normally. Requests run server-side, so there is no browser CORS. The first contact with a host prompts the user to approve it.
 
+## Links
+
+Write external links as plain `<a href="https://…" target="_blank">`. A click opens the URL in a new browser tab. The first link to a host prompts the user to approve it. That approval is separate from network access: it never allows `fetch` to the host.
+
+- Only real clicks on `<a href>` / `<area href>` to an `http(s)` URL of another origin open a tab. A cross-origin link without `target` also opens a new tab: the page never navigates away.
+- `window.open()`, `mailto:` and other schemes do nothing. Same-origin links (the artifact's own pages, `#anchors`) keep their normal behavior.
+- In a public share, viewers open only the hosts the owner allowed.
+
 ## Saved data
 
 An HTML artifact can save files under its own `data/` subfolder: `await window.twicc.data.set('config.json', obj)`, `.get`, `.list()`, `.remove` — or plain `fetch('data/x.json', {method: 'PUT', body})`.

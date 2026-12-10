@@ -7,6 +7,7 @@ import { ref, onMounted, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useArtifactBroker } from '../composables/useArtifactBroker'
 import ArtifactBrokerPrompt from '../components/artifacts/ArtifactBrokerPrompt.vue'
+import { bookmarkLinkConsent, jsonPoster } from '../artifact-broker/linkConsent.js'
 import ShareFooter from '../share-session/ShareFooter.vue'
 
 const props = defineProps({
@@ -15,6 +16,8 @@ const props = defineProps({
     bookmarkId: { type: Number, default: null },
     allowedHosts: { type: Object, default: () => ({}) },
     deniedHosts: { type: Object, default: () => ({}) },
+    linkAllowedHosts: { type: Object, default: () => ({}) },
+    linkDeniedHosts: { type: Object, default: () => ({}) },
     mode: { type: String, default: 'owner' },
     proxyUrl: { type: String, default: undefined },
     snapshotAt: { type: [String, null], default: null },
@@ -58,6 +61,22 @@ const blockedHostList = computed(() => new Intl.ListFormat(locale.value, { style
 function noteBlockedHost(hostKey) {
     if (!blockedHosts.value.includes(hostKey)) blockedHosts.value.push(hostKey)
 }
+// Share mode: link hosts the owner never allowed (design 2026-12-10 §6).
+const blockedLinkHosts = ref([])
+const blockedLinkHostList = computed(() => new Intl.ListFormat(locale.value, { style: 'long', type: 'conjunction' }).format(blockedLinkHosts.value))
+function noteBlockedLinkHost(hostKey) {
+    if (!blockedLinkHosts.value.includes(hostKey)) blockedLinkHosts.value.push(hostKey)
+}
+function dismissBlocked() {
+    blockedHosts.value = []
+    blockedLinkHosts.value = []
+}
+// Link opening on the owner page: the bookmark's link lists. Static like the
+// network ones (reload-only); "Forever" persists through the same-origin API.
+const linkConsent = bookmarkLinkConsent(
+    () => ({ id: props.bookmarkId, link_allowed_hosts: props.linkAllowedHosts, link_denied_hosts: props.linkDeniedHosts }),
+    jsonPoster((...args) => fetch(...args)),
+)
 
 const { brokerPrompt, onBrokerDecision } = useArtifactBroker(
     iframeRef,
@@ -75,6 +94,11 @@ const { brokerPrompt, onBrokerDecision } = useArtifactBroker(
         mode: props.mode,
         proxyUrl: props.proxyUrl,
         onBlocked: props.mode === 'share' ? noteBlockedHost : undefined,
+        // Links: owner → the bookmark's link lists + prompt; share → server
+        // check of the owner's persisted link list, never a prompt.
+        ...(props.mode === 'share'
+            ? { linkCheckUrl: props.tokenPath ? `${props.tokenPath}/api/link-check/` : undefined, onLinkBlocked: noteBlockedLinkHost }
+            : linkConsent),
         // The dedicated page serves bookmarks, which live under a session's
         // artifacts root by construction → data/ writes are silent (design
         // 2026-08-05 §6). Share mode never reaches the write path: the host
@@ -123,11 +147,19 @@ onMounted(() => {
     <ShareFooter v-if="mode === 'share'" solid />
     <!-- Share mode never prompts (server enforces the owner allowlist, D6). -->
     <ArtifactBrokerPrompt v-if="mode !== 'share'" :prompt="brokerPrompt" @decision="onBrokerDecision" />
-    <div v-if="blockedHosts.length" class="share-blocked-banner">
-        <i18n-t keypath="artifacts.shell.blockedHosts" scope="global" :plural="blockedHosts.length">
-            <template #hosts><code>{{ blockedHostList }}</code></template>
-        </i18n-t>
-        <a href="#" @click.prevent="blockedHosts = []">{{ $t('artifacts.shell.dismiss') }}</a>
+    <!-- One bottom banner for both notices (network and links), stacked. -->
+    <div v-if="blockedHosts.length || blockedLinkHosts.length" class="share-blocked-banner">
+        <div v-if="blockedHosts.length">
+            <i18n-t keypath="artifacts.shell.blockedHosts" scope="global" :plural="blockedHosts.length">
+                <template #hosts><code>{{ blockedHostList }}</code></template>
+            </i18n-t>
+        </div>
+        <div v-if="blockedLinkHosts.length">
+            <i18n-t keypath="artifacts.shell.blockedLinkHosts" scope="global" :plural="blockedLinkHosts.length">
+                <template #hosts><code>{{ blockedLinkHostList }}</code></template>
+            </i18n-t>
+        </div>
+        <a href="#" @click.prevent="dismissBlocked">{{ $t('artifacts.shell.dismiss') }}</a>
     </div>
 </template>
 

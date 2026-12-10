@@ -187,3 +187,15 @@ async def share_artifact_proxy(request, token):
     return await artifact_proxy_mod.artifact_proxy(
         request, enforced_allowlist=allowed, on_not_allowed=_on_not_allowed,
     )
+
+
+async def share_artifact_link_check(request, token):
+    """Link-opening check for a shared artifact (design 2026-12-10 §6): is the
+    URL's host in the owner's persisted link allowlist? Read live, like the
+    proxy's network allowlist. Never prompts, never fetches."""
+    from twicc.artifacts.link_check import link_check_response
+
+    ctx, resp = await _ctx(request, token)
+    if resp:
+        return resp
+    return apply_share_headers(link_check_response(request, ctx.bookmark.link_allowed_hosts))

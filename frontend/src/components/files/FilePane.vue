@@ -6,6 +6,7 @@ const { t, locale } = useI18n()
 
 import { ref, watch, computed, nextTick, useId, inject, onMounted, onBeforeUnmount } from 'vue'
 import { apiFetch } from '../../utils/api'
+import { bookmarkLinkConsent, jsonPoster } from '../../artifact-broker/linkConsent.js'
 import { buildFileDownloadUrl, encodeRootSegment, encodeFilePathSegments, triggerDownload } from '../../utils/download'
 import { useArtifactBroker } from '../../composables/useArtifactBroker'
 import { useSettingsStore } from '../../stores/settings'
@@ -424,6 +425,9 @@ const { brokerPrompt, onBrokerDecision } = useArtifactBroker(
                   getAllowedHosts: () => artifactBookmark.value?.allowed_hosts ?? {},
                   getDeniedHosts: () => artifactBookmark.value?.denied_hosts ?? {},
                   persistAllow: persistBrokerAllow,
+                  // Link opening: its own allow/deny lists on the bookmark,
+                  // separate from the network ones (design 2026-12-10).
+                  ...bookmarkLinkConsent(() => artifactBookmark.value, jsonPoster(apiFetch)),
                   // Silent data/ writes only when the previewed doc lives under
                   // a session's artifacts root (design 2026-08-05 §6); the
                   // project Files tab prompts.

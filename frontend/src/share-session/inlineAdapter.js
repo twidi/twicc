@@ -57,6 +57,8 @@ export function makeShareInlineAdapter({ api, tokenPath, store, canAcceptManifes
         validate(descriptor)
         return { mode: 'share', documentUrl: documentUrl(descriptor),
             proxyUrl: `${base}/api/inline-artifacts/${identityPath(descriptor)}/proxy/`,
+            // Links open only for hosts the owner allowed (server check, no prompt).
+            linkCheckUrl: `${base}/api/inline-artifacts/${identityPath(descriptor)}/link-check/`,
             inArtifactsRoot: true }
     }
     async function probe(descriptor, { signal }) {

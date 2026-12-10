@@ -12,6 +12,7 @@ import { WindowMessenger, connect } from 'penpal'
 import { createAppPreferencesMirror } from './appPreferences.js'
 import { createDisplayMirror } from '../inline-artifacts/displayMirror.js'
 import { createInlineHeightObserver } from '../inline-artifacts/heightObserver.js'
+import { linkToForward } from './linkClicks.js'
 
 // Arbitrary bytes <-> base64 (btoa/atob only handle binary strings). Bodies
 // cross postMessage as base64 because Request/Response aren't structured-clone.
@@ -147,11 +148,16 @@ function main() {
     // request kicks off a fresh retry cycle, instead of staying wedged on one
     // rejected promise forever (the old behaviour that forced a manual refresh).
     let hostPromise = null
+    // The connected host, set synchronously once a handshake succeeded. A click
+    // handler must decide synchronously whether to take over a link: it does so
+    // only when a host is known to answer (design 2026-12-10 §3). A nested page
+    // framed by the artifact itself never gets one, so its links stay untouched.
+    let connectedHost = null
     function getHost() {
         if (isTopLevel) return Promise.reject(new Error('no host'))
         if (!hostPromise) {
             hostPromise = connectToHost()
-            hostPromise.catch(() => {
+            hostPromise.then(host => { connectedHost = host }, () => {
                 hostPromise = null
             })
         }
@@ -164,6 +170,20 @@ function main() {
         const preferences = createAppPreferencesMirror({ document, window })
         const displayMirror = createDisplayMirror({ document, window })
         const observer = createInlineHeightObserver({ document, window, getHost })
+        // Links: the sandbox has no allow-popups, so a link leaving the frame
+        // does nothing. A real click on an external http(s) link is handed to
+        // the host, which asks for consent and opens it in a new tab (design
+        // 2026-12-10). Bubble phase on window: runs after the artifact's own
+        // handlers, so a handled click (defaultPrevented) is left alone.
+        const onLinkClick = event => {
+            if (!connectedHost) return
+            const url = linkToForward(event, document)
+            if (!url) return
+            event.preventDefault()
+            connectedHost.openLink({ url }).catch(() => {})
+        }
+        window.addEventListener('click', onLinkClick)
+        window.addEventListener('auxclick', onLinkClick)
         window.addEventListener('pagehide', () => {
             preferences.dispose()
             displayMirror.dispose()

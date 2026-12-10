@@ -172,3 +172,23 @@ async def inline_proxy(request, token, source_session_id, artifact_id):
         return _json({'error': 'session_not_ready'}, 409)
     except InlineArtifactUnavailable:
         raise Http404('Inline artifact unavailable') from None
+
+
+async def inline_link_check(request, token, source_session_id, artifact_id):
+    """Link-opening check for an inline artifact of a shared session (design
+    2026-12-10 §6). Validates the selection like ``inline_proxy``, then reads
+    the source bookmark's persisted link allowlist (no bookmark: nothing)."""
+    if request.method != 'POST':
+        return HttpResponseNotAllowed(['POST'])
+    context, response = await _context(request, token)
+    if response is not None:
+        return response
+    try:
+        _, record = await _selected(context, source_session_id, artifact_id)
+    except SelectionNotReady:
+        return _json({'error': 'session_not_ready'}, 409)
+    bookmark = await ArtifactBookmark.objects.filter(
+        session_id=source_session_id, relative_path=record['src'],
+    ).only('link_allowed_hosts').afirst()
+    from twicc.artifacts.link_check import link_check_response
+    return apply_share_headers(link_check_response(request, bookmark.link_allowed_hosts if bookmark else {}))

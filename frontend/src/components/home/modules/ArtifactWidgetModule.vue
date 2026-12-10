@@ -32,6 +32,7 @@ import { isWidgetFileMissing, showsWidgetFrame } from '../../../homes/widgetModu
 import { useArtifactWidgetsStore } from '../../../stores/artifactWidgets'
 import { useDataStore } from '../../../stores/data'
 import { apiFetch } from '../../../utils/api'
+import { bookmarkLinkConsent, jsonPoster } from '../../../artifact-broker/linkConsent.js'
 import { artifactBookmarkRouteLocation } from '../../../utils/artifactBookmark'
 import PersistentFrame from '../../frames/PersistentFrame.vue'
 import AppTooltip from '../../ui/AppTooltip.vue'
@@ -131,6 +132,8 @@ const { brokerPrompt, onBrokerDecision } = useArtifactBroker(
                   getAllowedHosts: () => bookmark.value?.allowed_hosts ?? {},
                   getDeniedHosts: () => bookmark.value?.denied_hosts ?? {},
                   persistAllow: persistBrokerAllow,
+                  // Link opening: the bookmark's own link lists (design 2026-12-10).
+                  ...bookmarkLinkConsent(() => bookmark.value, jsonPoster(apiFetch)),
                   // A widget lives in its artifact's directory, under the session's artifacts root.
                   inArtifactsRoot: true,
                   // Record a prompt denial server-side (fire-and-forget).

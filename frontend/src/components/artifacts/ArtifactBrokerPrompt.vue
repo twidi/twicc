@@ -5,13 +5,15 @@ const { t } = useI18n()
 // `prompt` is set and emits the user's choice. The parent owns the pending
 // fetch's promise and settles it (idempotently) on `decision`.
 //
-// Two prompt types share this dialog: `network` (a cross-origin/brokered
-// request) and `data-write` (the page wants to store data next to itself,
+// Three prompt types share this dialog: `network` (a cross-origin/brokered
+// request), `link` (the page wants to open a link in a new tab, design
+// 2026-12-10) and `data-write` (the page wants to store data next to itself,
 // design 2026-08-05 §6 — tab-lifetime only, hence no "Forever").
 import { computed, watch, ref, nextTick } from 'vue'
 
 const props = defineProps({
     // { type: 'network', host, ip, kind, canRemember }
+    // | { type: 'link', host, url, canRemember }
     // | { type: 'data-write', path }
     // | null
     prompt: { type: Object, default: null },
@@ -45,7 +47,10 @@ function onDialogHide(event) {
     if (controlled) return
     if (props.visible && props.prompt) {
         dismissedPrompt = props.prompt
-        emit('decision', 'deny')
+        // Closing a link prompt without an answer only refuses this click: a
+        // remembered "Deny" would make later clicks silently do nothing.
+        // Network and data-write prompts keep "dismiss == deny".
+        emit('decision', props.prompt.type === 'link' ? 'dismiss' : 'deny')
     }
 }
 
@@ -61,6 +66,12 @@ async function onDialogAfterHide() {
 }
 
 const isDataWrite = computed(() => props.prompt?.type === 'data-write')
+const isLink = computed(() => props.prompt?.type === 'link')
+const dialogLabel = computed(() => {
+    if (isDataWrite.value) return t('artifacts.broker.storeTitle')
+    if (isLink.value) return t('artifacts.broker.linkTitle')
+    return t('artifacts.broker.networkTitle')
+})
 
 const KIND_LABEL = {
     public: 'artifacts.broker.kind.public',
@@ -116,7 +127,7 @@ const calloutText = computed(() => {
     <wa-dialog
         ref="dialogRef"
         :open="dialogOpen"
-        :label="isDataWrite ? $t('artifacts.broker.storeTitle') : $t('artifacts.broker.networkTitle')"
+        :label="dialogLabel"
         @wa-hide.self="onDialogHide"
         @wa-after-hide.self="onDialogAfterHide"
     >
@@ -127,6 +138,12 @@ const calloutText = computed(() => {
             <p>{{ $t('artifacts.broker.storeLocation') }}</p>
             <p class="broker-prompt-host"><strong>{{ prompt.path }}</strong></p>
             <p class="broker-prompt-target">{{ $t('artifacts.broker.storeLocationHint') }}</p>
+        </div>
+        <div v-else-if="prompt && isLink" class="broker-prompt">
+            <p>{{ $t('artifacts.broker.openLinkHost') }}</p>
+            <p class="broker-prompt-host"><strong>{{ prompt.host }}</strong></p>
+            <p class="broker-prompt-url"><code>{{ prompt.url }}</code></p>
+            <p class="broker-prompt-target">{{ $t('artifacts.broker.openLinkHint') }}</p>
         </div>
         <div v-else-if="prompt" class="broker-prompt">
             <p>{{ $t('artifacts.broker.connectHost') }}</p>
@@ -154,15 +171,15 @@ const calloutText = computed(() => {
             <p class="broker-prompt-hint">{{ $t('artifacts.broker.allowTabHint') }}</p>
         </div>
         <div v-else slot="footer" class="broker-prompt-footer">
-            <p class="broker-prompt-question">{{ $t('artifacts.broker.allowConnectionQuestion') }}</p>
+            <p class="broker-prompt-question">{{ isLink ? $t('artifacts.broker.allowLinkQuestion') : $t('artifacts.broker.allowConnectionQuestion') }}</p>
             <div class="broker-prompt-actions">
                 <wa-button @click="emit('decision', 'deny')">{{ $t('artifacts.broker.deny') }}</wa-button>
                 <wa-button v-if="prompt?.canRemember" @click="emit('decision', 'forever')">{{ $t('artifacts.broker.allowForever') }}</wa-button>
                 <wa-button variant="brand" @click="emit('decision', 'session')">{{ $t('artifacts.broker.allowSession') }}</wa-button>
             </div>
-            <p class="broker-prompt-hint">{{ $t('artifacts.broker.allowSessionHint') }}</p>
+            <p class="broker-prompt-hint">{{ isLink ? $t('artifacts.broker.allowLinkSessionHint') : $t('artifacts.broker.allowSessionHint') }}</p>
             <p v-if="prompt?.canRemember" class="broker-prompt-hint">
-                {{ $t('artifacts.broker.allowForeverHint') }}
+                {{ isLink ? $t('artifacts.broker.allowLinkForeverHint') : $t('artifacts.broker.allowForeverHint') }}
             </p>
             <p v-else class="broker-prompt-hint">
                 {{ $t('artifacts.broker.bookmarkHint') }}
@@ -189,6 +206,13 @@ wa-dialog {
 .broker-prompt-host {
     word-break: break-all;
     font-size: 1.05em;
+}
+.broker-prompt-url {
+    margin-top: 0;
+    word-break: break-all;
+    font-size: var(--wa-font-size-s, 0.875rem);
+    max-height: 6em;
+    overflow: auto;
 }
 .broker-prompt-target {
     color: var(--wa-color-neutral-on-quiet, #666);

@@ -867,6 +867,13 @@ class ArtifactBookmark(models.Model):
     # Mutually exclusive with allowed_hosts (the services enforce it). Human-only,
     # same as allowed_hosts. Design: 2026-07-10-artifact-network-access-design.md.
     denied_hosts = models.JSONField(default=dict, blank=True)
+    # Link-opening consent (design 2026-12-10-artifact-link-opening-design.md):
+    # hosts this artifact may open in a new browser tab, {host_key: {}}. A
+    # separate pair from the network lists above: allowing a link host never
+    # allows fetch() to it, and the reverse. No DNS kind (the browser opens the
+    # link, not the server). Mutually exclusive, human-only, like the fetch pair.
+    link_allowed_hosts = models.JSONField(default=dict, blank=True)
+    link_denied_hosts = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

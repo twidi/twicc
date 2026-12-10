@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { artifactBaseDir, createBrokerHost, getSessionGrantsForBookmark } from './host.js'
+import { artifactBaseDir, createBrokerHost, getSessionGrantsForBookmark, getSessionLinkDecisionsForBookmark } from './host.js'
 
 // The broker host keeps module-level maps (grants, shared decisions, session
 // denials): every test uses its own consentKey and documentUrl.
@@ -405,4 +405,154 @@ test('a persisted deny that lands during the preflight of a granted host refuses
     assert.equal(showPrompt.calls.length, 1, 'no new prompt')
     assert.equal('https://g.example:443' in getSessionGrantsForBookmark(20), false, 'the grant is cleared')
     assert.equal(fetchLog.some(entry => entry.proxy === 'fetch' && entry.url === 'https://g.example/y'), false, 'nothing reached the host')
+})
+
+// ── Link opening (design 2026-12-10) ─────────────────────────────────────────
+
+function makeLinkHost({ n, showPrompt = promptSpy(), linkAllowedHosts = {}, linkDeniedHosts = {},
+    allowedHosts = {}, persistLinkAllow, consent = true, ...rest }) {
+    const opened = []
+    const host = createBrokerHost({
+        documentUrl: `http://twicc/artifacts/${n}/index.html`,
+        consentKey: consent ? `bookmark:${n}` : undefined,
+        showPrompt, inArtifactsRoot: true,
+        getBookmarkId: () => n,
+        getAllowedHosts: () => allowedHosts,
+        getDeniedHosts: () => ({}),
+        getLinkAllowedHosts: () => linkAllowedHosts,
+        getLinkDeniedHosts: () => linkDeniedHosts,
+        persistLinkAllow,
+        openWindow: url => opened.push(url),
+        ...rest,
+    })
+    return { host, showPrompt, opened }
+}
+
+const PR = 'https://github.com/twidi/twicc/pull/1'
+
+test('a link prompts once per host, then opens; a link grant never covers fetch', async () => {
+    const { host, showPrompt, opened } = makeLinkHost({ n: 101 })
+    const first = track(host.openLink({ url: PR }))
+    await waitFor(() => showPrompt.calls.length === 1)
+    assert.deepEqual(showPrompt.calls[0].target, { type: 'link', host: 'https://github.com:443', url: PR, canRemember: false })
+    showPrompt.calls[0].resolve('session')
+    await first.promise
+    assert.equal(first.error, undefined)
+    await host.openLink({ url: 'https://github.com/other' })
+    assert.deepEqual(opened, [PR, 'https://github.com/other'])
+    assert.equal(showPrompt.calls.length, 1, 'no second prompt')
+    assert.deepEqual(getSessionLinkDecisionsForBookmark(101), { allowed: ['https://github.com:443'], denied: [] })
+    assert.deepEqual(getSessionGrantsForBookmark(101), {}, 'no fetch grant')
+    // fetch to the same host still asks its own (network) question.
+    const request = track(host.proxyFetch(get('https://github.com/api')))
+    await waitFor(() => showPrompt.calls.length === 2)
+    assert.equal(showPrompt.calls[1].target.type, 'network')
+    showPrompt.calls[1].resolve('deny')
+    await request.promise
+})
+
+test('a fetch grant or a pending fetch prompt never answers a link', async () => {
+    const allowedHosts = { 'https://api.example:443': { kind: 'public' } }
+    const { host, showPrompt, opened } = makeLinkHost({ n: 102, allowedHosts })
+    const link = track(host.openLink({ url: 'https://api.example/page' }))
+    await waitFor(() => showPrompt.calls.length === 1)
+    assert.equal(showPrompt.calls[0].target.type, 'link', 'a persisted fetch allow does not cover a link')
+    showPrompt.calls[0].resolve('deny')
+    await link.promise
+    assert.match(link.error?.message ?? '', /denied by user/)
+
+    const request = track(host.proxyFetch(get('https://other.example/x')))
+    await waitFor(() => showPrompt.calls.length === 2)
+    const link2 = track(host.openLink({ url: 'https://other.example/page' }))
+    showPrompt.calls[1].resolve('session') // the fetch prompt
+    await request.promise
+    await waitFor(() => showPrompt.calls.length === 3)
+    assert.equal(showPrompt.calls[2].target.type, 'link', 'the link gets its own prompt')
+    showPrompt.calls[2].resolve('deny')
+    await link2.promise
+    assert.match(link2.error?.message ?? '', /denied by user/)
+    assert.deepEqual(opened, [])
+})
+
+test('persisted link lists: deny refuses, allow opens at once even behind another prompt', async () => {
+    const { host, showPrompt, opened } = makeLinkHost({
+        n: 103, linkAllowedHosts: { 'https://ok.example:443': {} }, linkDeniedHosts: { 'https://no.example:443': {} },
+    })
+    await assert.rejects(host.openLink({ url: 'https://no.example/' }), /denied by owner/)
+    const pending = track(host.proxyFetch(get('https://slow.example/x')))
+    await waitFor(() => showPrompt.calls.length === 1)
+    await host.openLink({ url: 'https://ok.example/a' })
+    assert.deepEqual(opened, ['https://ok.example/a'])
+    showPrompt.calls[0].resolve('deny')
+    await pending.promise
+})
+
+test('"Forever" persists the link host only; "Deny" is remembered for the consent unit', async () => {
+    const persisted = []
+    const { host, showPrompt, opened } = makeLinkHost({ n: 104, persistLinkAllow: async url => { persisted.push(url) } })
+    const first = track(host.openLink({ url: PR }))
+    await waitFor(() => showPrompt.calls.length === 1)
+    assert.equal(showPrompt.calls[0].target.canRemember, true)
+    showPrompt.calls[0].resolve('forever')
+    await first.promise
+    assert.deepEqual(persisted, [PR])
+    assert.deepEqual(opened, [PR])
+
+    const denied = track(host.openLink({ url: 'https://evil.example/' }))
+    await waitFor(() => showPrompt.calls.length === 2)
+    showPrompt.calls[1].resolve('deny')
+    await denied.promise
+    await assert.rejects(host.openLink({ url: 'https://evil.example/again' }), /denied by user/)
+    assert.equal(showPrompt.calls.length, 2, 'no new prompt')
+    assert.deepEqual(getSessionLinkDecisionsForBookmark(104).denied, ['https://evil.example:443'])
+})
+
+test('a dismissed link prompt refuses without remembering anything', async () => {
+    const { host, showPrompt } = makeLinkHost({ n: 105 })
+    const first = track(host.openLink({ url: PR }))
+    await waitFor(() => showPrompt.calls.length === 1)
+    showPrompt.calls[0].resolve('dismiss')
+    await first.promise
+    assert.match(first.error?.message ?? '', /denied by user/)
+    const second = track(host.openLink({ url: PR }))
+    await waitFor(() => showPrompt.calls.length === 2)
+    showPrompt.calls[1].resolve('deny')
+    await second.promise
+})
+
+test('links need http(s) and a user activation', async (context) => {
+    const { host, showPrompt } = makeLinkHost({ n: 106 })
+    for (const url of ['javascript:alert(1)', 'mailto:a@b.c', 'https://u:p@x.example/', 'not a url', 42]) {
+        await assert.rejects(host.openLink({ url }), /invalid link/, String(url))
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+    context.after(() => {
+        if (descriptor) Object.defineProperty(globalThis, 'navigator', descriptor)
+        else delete globalThis.navigator
+    })
+    Object.defineProperty(globalThis, 'navigator', { value: { userActivation: { isActive: false } }, configurable: true })
+    await assert.rejects(host.openLink({ url: PR }), /user activation/)
+    assert.equal(showPrompt.calls.length, 0, 'no prompt without a gesture')
+})
+
+test('share mode asks the server, never prompts, and reports only an owner refusal', async (context) => {
+    const realFetch = globalThis.fetch
+    context.after(() => { globalThis.fetch = realFetch })
+    const answers = { 'https://github.com/a': [200, { allowed: true }], 'https://evil.example/': [200, { allowed: false }],
+        'https://locked.example/': [401, { error: 'share_password_required' }] }
+    globalThis.fetch = async (url, init) => {
+        assert.equal(url, '/share/t/api/link-check/')
+        const [status, body] = answers[JSON.parse(init.body).url]
+        return { ok: status === 200, status, json: async () => body }
+    }
+    const blocked = []
+    const { host, showPrompt, opened } = makeLinkHost({
+        n: 107, consent: false, mode: 'share', linkCheckUrl: '/share/t/api/link-check/', onLinkBlocked: key => blocked.push(key),
+    })
+    await host.openLink({ url: 'https://github.com/a' })
+    await assert.rejects(host.openLink({ url: 'https://evil.example/' }), /not allowed/)
+    await assert.rejects(host.openLink({ url: 'https://locked.example/' }), /link check failed/)
+    assert.deepEqual(opened, ['https://github.com/a'])
+    assert.deepEqual(blocked, ['https://evil.example:443'])
+    assert.equal(showPrompt.calls.length, 0)
 })

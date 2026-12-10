@@ -109,15 +109,23 @@ def artifact_html_response(html: bytes) -> HttpResponse:
     return response
 
 
-def _shell_html(bookmark_id: int, allowed_hosts: dict | None, denied_hosts: dict | None) -> bytes:
+def _shell_html(
+    bookmark_id: int,
+    allowed_hosts: dict | None,
+    denied_hosts: dict | None,
+    link_allowed_hosts: dict | None = None,
+    link_denied_hosts: dict | None = None,
+) -> bytes:
     """The trusted shell page's markup. It carries, for its Vue bundle to read,
     the inner-doc URL to iframe, the bookmark id, and the persisted allow/deny
-    lists."""
+    lists (network and link-opening)."""
     data = {
         "innerDocUrl": f"/artifacts/{bookmark_id}/{ARTIFACT_INNER_DOC_PATH}",
         "bookmarkId": bookmark_id,
         "allowedHosts": allowed_hosts or {},
         "deniedHosts": denied_hosts or {},
+        "linkAllowedHosts": link_allowed_hosts or {},
+        "linkDeniedHosts": link_denied_hosts or {},
     }
     # Embed as JSON in a <script type="application/json">. Escaping '<' to its
     # JSON unicode form is enough to neutralize a "</script>" breakout while
@@ -141,7 +149,12 @@ def _shell_html(bookmark_id: int, allowed_hosts: dict | None, denied_hosts: dict
 
 
 def artifact_shell_response(
-    *, bookmark_id: int, allowed_hosts: dict | None, denied_hosts: dict | None = None
+    *,
+    bookmark_id: int,
+    allowed_hosts: dict | None,
+    denied_hosts: dict | None = None,
+    link_allowed_hosts: dict | None = None,
+    link_denied_hosts: dict | None = None,
 ) -> HttpResponse:
     """Build the trusted **shell** page for the dedicated artifact tab
     (``/artifacts/<id>/``). The shell is TwiCC's own code: it iframes the
@@ -153,7 +166,8 @@ def artifact_shell_response(
     No artifact CSP here and no shim injection: this page runs trusted TwiCC code
     only; the untrusted artifact stays locked down in its own iframe."""
     response = HttpResponse(
-        _shell_html(bookmark_id, allowed_hosts, denied_hosts), content_type="text/html; charset=utf-8"
+        _shell_html(bookmark_id, allowed_hosts, denied_hosts, link_allowed_hosts, link_denied_hosts),
+        content_type="text/html; charset=utf-8",
     )
     response["X-Content-Type-Options"] = "nosniff"
     add_never_cache_headers(response)

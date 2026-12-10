@@ -103,6 +103,8 @@ def serialize_artifact_bookmark(bookmark):
         "file_ext": os.path.splitext(rel)[1].lstrip(".").lower(),
         "allowed_hosts": bookmark.allowed_hosts,
         "denied_hosts": bookmark.denied_hosts,
+        "link_allowed_hosts": bookmark.link_allowed_hosts,
+        "link_denied_hosts": bookmark.link_denied_hosts,
         "created_at": bookmark.created_at.isoformat() if bookmark.created_at else None,
         "updated_at": bookmark.updated_at.isoformat() if bookmark.updated_at else None,
     }

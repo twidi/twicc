@@ -285,6 +285,62 @@ async def remove_artifact_denied_host(*, bookmark, url: str) -> bool:
 
 
 # ──────────────────────────────────────────────────────────────────────────
+# Link-opening consent (link_allowed_hosts / link_denied_hosts) — REST-only
+# ──────────────────────────────────────────────────────────────────────────
+#
+# Hosts an artifact may open in a new browser tab. A separate pair from the
+# network lists: these never touch allowed_hosts / denied_hosts, and the fetch
+# services never touch these. No kind (the browser opens the link). Design:
+# docs/plans/2026-12-10-artifact-link-opening-design.md §5.
+
+_LINK_FIELDS = {"allowed": "link_allowed_hosts", "denied": "link_denied_hosts"}
+
+
+async def add_artifact_link_host(*, bookmark, url: str, state: str) -> str:
+    """Put ``url``'s normalized ``scheme://host:port`` in the link list named by
+    ``state`` ("allowed" or "denied") and drop it from the other one (the two
+    are mutually exclusive). Writes only on a change. Returns the key. Raises
+    ``ValueError`` (bad scheme) or ``httpx.InvalidURL`` (malformed URL)."""
+    from twicc.artifacts.proxy import normalize_host_key
+
+    field = _LINK_FIELDS[state]
+    other = _LINK_FIELDS["denied" if state == "allowed" else "allowed"]
+    key = normalize_host_key(url)
+    target = dict(getattr(bookmark, field) or {})
+    opposite = dict(getattr(bookmark, other) or {})
+    if key in target and key not in opposite:
+        return key
+    target[key] = {}
+    opposite.pop(key, None)
+    setattr(bookmark, field, target)
+    setattr(bookmark, other, opposite)
+    await run_under_db_write_lock(
+        lambda: bookmark.asave(update_fields=[field, other, "updated_at"])
+    )
+    await broadcast_artifact_bookmark_updated(bookmark)
+    return key
+
+
+async def remove_artifact_link_host(*, bookmark, url: str, state: str) -> bool:
+    """Drop ``url``'s normalized key from the link list named by ``state`` only.
+    Returns whether it was there. Same errors as :func:`add_artifact_link_host`."""
+    from twicc.artifacts.proxy import normalize_host_key
+
+    field = _LINK_FIELDS[state]
+    key = normalize_host_key(url)
+    hosts = dict(getattr(bookmark, field) or {})
+    if key not in hosts:
+        return False
+    del hosts[key]
+    setattr(bookmark, field, hosts)
+    await run_under_db_write_lock(
+        lambda: bookmark.asave(update_fields=[field, "updated_at"])
+    )
+    await broadcast_artifact_bookmark_updated(bookmark)
+    return True
+
+
+# ──────────────────────────────────────────────────────────────────────────
 # Drop-request glue (kind="artifact_bookmark:*")
 # ──────────────────────────────────────────────────────────────────────────
 

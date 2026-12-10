@@ -1,3 +1,5 @@
+import { bookmarkLinkConsent, jsonPoster } from '../artifact-broker/linkConsent.js'
+
 /** Private adapter. Every operation is confined to one frozen regular session. */
 export function makeOwnerInlineAdapter({ sessionId, store, api }) {
     let revision = 0
@@ -56,6 +58,8 @@ export function makeOwnerInlineAdapter({ sessionId, store, api }) {
             getDeniedHosts: () => bookmark()?.denied_hosts ?? {},
             persistAllow: (url, kind) => post('allowed-hosts', url, kind),
             onDenied: (url, kind) => { post('network-denials', url, kind).catch(() => {}) },
+            // Link opening: the bookmark's own link lists (design 2026-12-10).
+            ...bookmarkLinkConsent(bookmark, jsonPoster(api)),
             inArtifactsRoot: true,
             getDataDirLabel: () => `${path.slice(0, path.lastIndexOf('/') + 1)}data/`,
         }

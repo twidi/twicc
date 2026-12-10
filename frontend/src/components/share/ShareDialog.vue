@@ -129,6 +129,9 @@ function reset() {
 
 const isSession = computed(() => props.kind === 'session')
 const allowedHostList = computed(() => Object.keys(props.allowedHosts || {}))
+// Link hosts viewers may open (design 2026-12-10 §7): the bookmark's persisted
+// link list, read live from the store. Separate from the network hosts above.
+const linkHostList = computed(() => Object.keys(dataStore.artifactBookmarks[props.bookmarkId]?.link_allowed_hosts || {}))
 // Network access only exists for HTML artifacts (the only ones that can fetch()
 // through the broker). A `.md`/`.mmd`/image/pdf artifact has no network surface,
 // so its whole allow/refuse guidance is meaningless and must not show.
@@ -286,6 +289,10 @@ function onHide(e) { if (e.target === dialogRef.value) emit('close') }
                 <wa-callout v-if="allowedHostList.length" variant="neutral">
                     {{ $t('sharing.edit.allowedHosts') }}
                     <ul><li v-for="h in allowedHostList" :key="h"><code>{{ h }}</code></li></ul>
+                </wa-callout>
+                <wa-callout v-if="linkHostList.length" variant="neutral">
+                    {{ $t('sharing.edit.linkHosts') }}
+                    <ul><li v-for="h in linkHostList" :key="h"><code>{{ h }}</code></li></ul>
                 </wa-callout>
                 <wa-callout v-if="promotableHosts.length" variant="warning">
                     {{ $t('sharing.edit.promoteHosts') }}
