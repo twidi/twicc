@@ -381,3 +381,28 @@ test('a persisted deny that lands while the prompt is shown wins over the answer
     assert.equal('https://h.example:443' in getSessionGrantsForBookmark(18), false)
     assert.equal(fetchLog.some(entry => entry.proxy === 'fetch' && entry.url === 'https://h.example/x'), false, 'nothing reached the host')
 })
+
+test('a persisted deny that lands during the preflight of a granted host refuses the request', async (context) => {
+    context.after(() => { preflightHold = null })
+    const deniedHosts = {}
+    const { host, showPrompt } = makeHost({
+        documentUrl: 'http://twicc/artifacts/20/index.html', consentKey: 'bookmark:20', deniedHosts, bookmarkId: 20,
+    })
+    const granted = track(host.proxyFetch(get('https://g.example/x')))
+    await waitFor(() => showPrompt.calls.length === 1)
+    showPrompt.calls[0].resolve('session')
+    await granted.promise
+    assert.deepEqual(getSessionGrantsForBookmark(20)['https://g.example:443'], { kind: 'public' })
+
+    let release
+    preflightHold = new Promise(resolve => { release = resolve })
+    const request = track(host.proxyFetch(get('https://g.example/y')))
+    await waitFor(() => fetchLog.some(entry => entry.proxy === 'preflight' && entry.url === 'https://g.example/y'))
+    deniedHosts['https://g.example:443'] = { kind: 'public' }
+    release()
+    await request.promise
+    assert.match(request.error?.message ?? '', /denied by owner/)
+    assert.equal(showPrompt.calls.length, 1, 'no new prompt')
+    assert.equal('https://g.example:443' in getSessionGrantsForBookmark(20), false, 'the grant is cleared')
+    assert.equal(fetchLog.some(entry => entry.proxy === 'fetch' && entry.url === 'https://g.example/y'), false, 'nothing reached the host')
+})
