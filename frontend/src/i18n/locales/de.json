@@ -1058,6 +1058,7 @@
     "home.edit.height.normal": "Normal",
     "home.edit.height.large": "Groß",
     "home.edit.height.xlarge": "Sehr groß",
+    "home.edit.fixedHeightLabel": "Höhe",
     "home.edit.heightLabel": "Maximale Höhe",
     "home.edit.hint": "Ziehe die Module, um sie zu verschieben. Auf einem Touchscreen hältst du ein Modul zuerst gedrückt.",
     "home.edit.moveModule": "{name} verschieben: Spalte {column}, Position {position} von {count}. Ziehe oder nutze die Pfeiltasten (links und rechts wechseln die Spalte), Pos1 und Ende.",

@@ -1058,6 +1058,7 @@
     "home.edit.height.normal": "Normale",
     "home.edit.height.large": "Grande",
     "home.edit.height.xlarge": "Très grande",
+    "home.edit.fixedHeightLabel": "Hauteur",
     "home.edit.heightLabel": "Hauteur maximale",
     "home.edit.hint": "Faites glisser les modules pour les déplacer. Sur un écran tactile, appuyez d’abord longuement sur un module.",
     "home.edit.moveModule": "Déplacer {name} : colonne {column}, position {position} sur {count}. Faites glisser, ou utilisez les flèches (gauche et droite changent de colonne), Début et Fin.",

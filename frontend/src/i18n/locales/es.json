@@ -1058,6 +1058,7 @@
     "home.edit.height.normal": "Normal",
     "home.edit.height.large": "Grande",
     "home.edit.height.xlarge": "Muy grande",
+    "home.edit.fixedHeightLabel": "Altura",
     "home.edit.heightLabel": "Altura máxima",
     "home.edit.hint": "Arrastra los módulos para moverlos. En una pantalla táctil, mantén pulsado un módulo primero.",
     "home.edit.moveModule": "Mover {name}: columna {column}, posición {position} de {count}. Arrastra o usa las flechas (izquierda y derecha cambian de columna), Inicio y Fin.",

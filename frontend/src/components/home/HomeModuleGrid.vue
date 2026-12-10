@@ -500,6 +500,11 @@ function spanLabel(span) {
     return span === FULL_SPAN ? t('home.edit.spanFull') : t('home.edit.spanColumns', { count: span }, span)
 }
 
+// The height menu's label: a fixed-height module (a widget) is exactly that tall, the others at most.
+function heightMenuLabel(module) {
+    return t(getHomeModuleType(module.type)?.fixedHeight ? 'home.edit.fixedHeightLabel' : 'home.edit.heightLabel')
+}
+
 function onSpanSelect(event, module) {
     const value = event.detail?.item?.value
     if (value === undefined) return
@@ -569,7 +574,7 @@ watch(() => props.editing, (editing) => {
                     >{{ spanLabel(span) }}</wa-dropdown-item>
                 </wa-dropdown>
                 <wa-dropdown v-if="getHomeModuleType(module.type)?.height" data-home-no-drag class="home-module-height" @wa-select="onHeightSelect($event, module)">
-                    <wa-button slot="trigger" size="small" appearance="plain" variant="neutral" with-caret :aria-label="$t('home.edit.heightLabel')" :title="$t('home.edit.heightLabel')">
+                    <wa-button slot="trigger" size="small" appearance="plain" variant="neutral" with-caret :aria-label="heightMenuLabel(module)" :title="heightMenuLabel(module)">
                         <wa-icon slot="start" name="arrows-up-down"></wa-icon>
                         {{ $t(heightLevelLabelKey(cleanHeight(module.height) ?? DEFAULT_HEIGHT_LEVEL)) }}
                     </wa-button>

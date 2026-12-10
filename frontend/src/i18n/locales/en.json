@@ -1058,6 +1058,7 @@
     "home.edit.height.normal": "Normal",
     "home.edit.height.large": "Large",
     "home.edit.height.xlarge": "Extra large",
+    "home.edit.fixedHeightLabel": "Height",
     "home.edit.heightLabel": "Maximum height",
     "home.edit.hint": "Drag the modules to move them. On a touch screen, press and hold a module first.",
     "home.edit.moveModule": "Move {name}: column {column}, position {position} of {count}. Drag, or use the arrow keys (left and right change the column), Home and End.",
