@@ -2501,6 +2501,16 @@ async def standalone_file_search(request):
     return JsonResponse(tree)
 
 
+def _read_existing_file(reader, path: str) -> dict | None:
+    """``reader(path)``, or ``None`` when ``path`` is not a regular file.
+
+    Sync (stat + read): the file-content views run it in one thread hop.
+    """
+    if not os.path.isfile(path):
+        return None
+    return reader(path)
+
+
 async def standalone_file_content(request):
     """GET/PUT file content for any absolute file path.
 
@@ -2537,11 +2547,15 @@ async def standalone_file_content(request):
         if error:
             return error
 
-        parent_dir = os.path.dirname(file_path)
-        if not os.path.isdir(parent_dir):
-            return JsonResponse(ui_error("Parent directory not found", 'backend.files.parent_not_found'), status=404)
+        def write():
+            # One thread hop: the parent check stats, the write writes.
+            if not os.path.isdir(os.path.dirname(file_path)):
+                return None
+            return write_file_content(file_path, content)
 
-        result = await asyncio.to_thread(write_file_content, file_path, content)
+        result = await asyncio.to_thread(write)
+        if result is None:
+            return JsonResponse(ui_error("Parent directory not found", 'backend.files.parent_not_found'), status=404)
         if result.get("error"):
             return JsonResponse(_with_ui_message(result), status=400)
 
@@ -2568,9 +2582,6 @@ async def standalone_file_content(request):
             return JsonResponse(_with_ui_message(result), status=404)
         return JsonResponse(_with_ui_message(result))
 
-    if not os.path.isfile(file_path):
-        return JsonResponse(ui_error("File not found", 'backend.files.not_found'), status=404)
-
     # table=1: the parsed rows of a table file, for the table preview (sheet=N for
     # a spreadsheet). archive=1: the entry list of an archive, for its preview.
     # document=1: a document converted to Markdown, for its preview.
@@ -2582,7 +2593,9 @@ async def standalone_file_content(request):
         reader = functools.partial(get_table_content, sheet=request.GET.get("sheet"))
     else:
         reader = get_file_content
-    result = await asyncio.to_thread(reader, file_path)
+    result = await asyncio.to_thread(_read_existing_file, reader, file_path)
+    if result is None:
+        return JsonResponse(ui_error("File not found", 'backend.files.not_found'), status=404)
     if result.get("error"):
         return JsonResponse(_with_ui_message(result), status=400)
 
@@ -3248,7 +3261,9 @@ async def file_content(request, project_id, session_id=None):
     # For directories, validate the path itself (not dirname) since the
     # directory may be an allowed root whose parent is outside scope.
     if request.GET.get("meta_only"):
-        check_dir = normalized if os.path.isdir(normalized) else os.path.dirname(normalized)
+        # The stat runs on DIRECTORY_WAITS, like the directory check below.
+        is_directory = await DIRECTORY_WAITS.run(os.path.isdir, normalized)
+        check_dir = normalized if is_directory else os.path.dirname(normalized)
         _session, _check_dir, error = await _validate_directory(project_id, check_dir, session_id=session_id)
         if error:
             return error
@@ -3265,10 +3280,6 @@ async def file_content(request, project_id, session_id=None):
     if error:
         return error
 
-    # Now check the file itself exists
-    if not os.path.isfile(normalized):
-        return JsonResponse(ui_error("File not found", 'backend.files.not_found'), status=404)
-
     # table=1: the parsed rows of a table file, for the table preview (sheet=N for
     # a spreadsheet). archive=1: the entry list of an archive, for its preview.
     # document=1: a document converted to Markdown, for its preview.
@@ -3280,7 +3291,10 @@ async def file_content(request, project_id, session_id=None):
         reader = functools.partial(get_table_content, sheet=request.GET.get("sheet"))
     else:
         reader = get_file_content
-    result = await asyncio.to_thread(reader, normalized)
+    # The file itself must exist: checked in the read's thread hop.
+    result = await asyncio.to_thread(_read_existing_file, reader, normalized)
+    if result is None:
+        return JsonResponse(ui_error("File not found", 'backend.files.not_found'), status=404)
     if result.get("error"):
         return JsonResponse(_with_ui_message(result), status=400)
 

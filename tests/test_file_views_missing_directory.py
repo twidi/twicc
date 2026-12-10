@@ -17,6 +17,7 @@ import orjson
 import pytest
 from django.test import AsyncClient
 
+from tests.path_work_watch import watch_path_work
 from twicc.core.models import Project
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -136,3 +137,39 @@ def test_existing_directory_still_works(client, project):
 
     assert response.status_code == 200
     assert (Path(project.directory) / "new.txt").exists()
+
+
+# ── file-content: no path check on the event loop or the shared thread ───────
+
+
+_FILE_CONTENT_CASES = [
+    # (scope, request kind, path relative to the project directory, expected status)
+    ("project", "GET", "existing.txt", 200),
+    ("project", "GET", "absent.txt", 404),
+    ("project", "meta_only", "existing.txt", 200),
+    ("project", "PUT", "existing.txt", 200),
+    ("standalone", "GET", "existing.txt", 200),
+    ("standalone", "GET", "absent.txt", 404),
+    ("standalone", "PUT", "existing.txt", 200),
+    ("standalone", "PUT", "absent/new.txt", 404),
+]
+
+
+@pytest.mark.parametrize("scope, request_kind, relative_path, status", _FILE_CONTENT_CASES)
+def test_file_content_checks_paths_off_the_loop(client, project, monkeypatch, scope, request_kind, relative_path,
+                                                status):
+    url = f"/api/projects/{project.id}/file-content/" if scope == "project" else "/api/file-content/"
+    path = f"{project.directory}/{relative_path}"
+
+    def send():
+        if request_kind == "PUT":
+            return _run(client.put(url, data=orjson.dumps({"path": path, "content": "content"}),
+                                   content_type="application/json"))
+        params = {"path": path, "meta_only": "1"} if request_kind == "meta_only" else {"path": path}
+        return _run(client.get(url, params))
+
+    send()  # Warm-up: the view's lazy imports resolve paths once, at import time.
+    calls = watch_path_work(monkeypatch)
+    assert send().status_code == status
+    assert calls["misplaced"] == []
+    assert calls["hops"] <= 1
