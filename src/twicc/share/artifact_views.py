@@ -4,9 +4,9 @@ allowlist server-side (D6)."""
 
 from __future__ import annotations
 
+import asyncio
 import os
 
-from asgiref.sync import sync_to_async
 from django.http import Http404, HttpResponseNotAllowed, JsonResponse
 
 from twicc.artifacts.broker_html import ARTIFACT_INNER_DOC_PATH
@@ -35,6 +35,23 @@ def _snapshot_rel(ctx) -> str:
     return os.path.basename(ctx.bookmark.relative_path)
 
 
+def _doc_kind(ext: str, ctype: str) -> str | None:
+    """The branded doc-view kind of a shared file, ``None`` for any other file.
+
+    Markdown, raw Mermaid and images render inside the branded doc view (the
+    share-session bundle) rather than the browser showing the bare file — the
+    viewer embeds them in Markdown, so Mermaid renders to SVG and both images
+    and diagrams get the zoom/pan lightbox.
+    """
+    if ext in (".md", ".markdown"):
+        return "markdown"
+    if ext in (".mmd", ".mermaid"):
+        return "mermaid"
+    if ctype.startswith("image/"):
+        return "image"
+    return None
+
+
 async def share_artifact_page(request, ctx):
     """Root: HTML → shell page; markdown/mermaid/image → doc view (share-session
     bundle); other → the file directly. Counts a view."""
@@ -44,11 +61,22 @@ async def share_artifact_page(request, ctx):
 
     note_view(ctx.share, request)
     rel = _snapshot_rel(ctx)
-    abs_root = confined_snapshot_path(ctx.share.id, rel)
+    ext = os.path.splitext(rel)[1].lower()
+
+    def resolve():
+        # One thread hop: the confinement realpaths, and a file served directly
+        # is opened in the same hop. Returns ``(abs_root, ctype, response)``.
+        abs_root = confined_snapshot_path(ctx.share.id, rel)
+        if abs_root is None:
+            return None, None, None
+        ctype = _guess_raw_content_type(abs_root)
+        if ctype == "text/html" or _doc_kind(ext, ctype):
+            return abs_root, ctype, None
+        return abs_root, ctype, _serve_artifact_file(abs_root, as_document=False)
+
+    abs_root, ctype, response = await asyncio.to_thread(resolve)
     if abs_root is None:
         raise Http404("File not found")
-    ext = os.path.splitext(rel)[1].lower()
-    ctype = _guess_raw_content_type(abs_root)
     # Public display title (browser tab + recent-shares list): show_title is the
     # master switch (mirrors sessions) — off ⇒ empty (the viewer falls back to the
     # generic "Shared artifact"), never leaking the name/path. On ⇒ owner override,
@@ -67,23 +95,13 @@ async def share_artifact_page(request, ctx):
             snapshot_at=ctx.options.get("snapshot_at"),
             title=art_title,
         )
-    # Markdown, raw Mermaid and images render inside the branded doc view (the
-    # share-session bundle) rather than the browser showing the bare file — the
-    # viewer embeds them in Markdown, so Mermaid renders to SVG and both images and
-    # diagrams get the zoom/pan lightbox. `doc_kind` tells the viewer which shape.
-    doc_kind = None
-    if ext in (".md", ".markdown"):
-        doc_kind = "markdown"
-    elif ext in (".mmd", ".mermaid"):
-        doc_kind = "mermaid"
-    elif ctype.startswith("image/"):
-        doc_kind = "image"
+    # `doc_kind` tells the viewer which shape.
+    doc_kind = _doc_kind(ext, ctype)
     if doc_kind:
         meta = {"kind": "artifact", "docKind": doc_kind, "docExt": ext.lstrip("."),
                 "title": art_title, "docUrl": f"{token_path}/__twicc_raw__/{rel}",
                 "snapshot_at": ctx.options.get("snapshot_at")}
         return share_page_response(token_path=token_path, meta=meta, mode="doc")
-    response = await sync_to_async(_serve_artifact_file)(abs_root, as_document=False)
     if response is None:
         raise Http404("File not found")
     return apply_share_headers(response)
@@ -105,10 +123,17 @@ async def share_artifact_doc(request, token):
         return resp
     from twicc.core.services.share_mutation import confined_snapshot_path
 
-    abs_path = confined_snapshot_path(ctx.share.id, _snapshot_rel(ctx))
-    if abs_path is None or not os.path.isfile(abs_path):
+    def read() -> bytes | None:
+        # One thread hop: the confinement realpaths, the read reads.
+        abs_path = confined_snapshot_path(ctx.share.id, _snapshot_rel(ctx))
+        if abs_path is None or not os.path.isfile(abs_path):
+            return None
+        with open(abs_path, "rb") as fp:
+            return fp.read()
+
+    html = await asyncio.to_thread(read)
+    if html is None:
         raise Http404("File not found")
-    html = await sync_to_async(lambda: open(abs_path, "rb").read())()
     return share_artifact_doc_response(html)
 
 
@@ -124,10 +149,14 @@ async def share_artifact_asset(request, token, asset):
         return resp
     # ``__twicc_raw__/<path>`` is the doc-view fetch of the raw markdown; strip it.
     asset = asset.removeprefix("__twicc_raw__/")
-    abs_path = confined_snapshot_path(ctx.share.id, asset)
-    if abs_path is None:
-        raise Http404("File not found")
-    response = await sync_to_async(_raw_file_response)(abs_path)
+    def resolve_and_open():
+        # One thread hop: the confinement realpaths, the response opens the file.
+        abs_path = confined_snapshot_path(ctx.share.id, asset)
+        if abs_path is None:
+            return None
+        return _raw_file_response(abs_path)
+
+    response = await asyncio.to_thread(resolve_and_open)
     if response is None:
         raise Http404("File not found")
     return apply_share_headers(response)

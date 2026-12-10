@@ -443,3 +443,32 @@ def test_public_metadata_only_exposes_inline_support_boolean(client, session, na
     assert metadata['inline_artifacts_supported'] is (not native)
     assert 'inline_artifacts' not in metadata and 'inline_artifact_exports' not in metadata
     assert b'/private/absolute/path' not in response.content and b'private-copy' not in response.content
+
+
+# ── Artifact share routes: no path work on the loop or the shared thread ─────
+
+
+@pytest.mark.parametrize("path, file_name, status", [
+    ("", "index.html", 200),  # the page: trusted shell
+    ("", "notes.txt", 200),  # the page: a non-HTML file served directly
+    ("", "gone.txt", 404),  # the page: a vanished file
+    ("__twicc_doc__", "index.html", 200),  # the inner doc
+    ("data/seed.json", "index.html", 200),  # a sibling asset
+    ("data/absent.json", "index.html", 404),
+])
+def test_share_artifact_routes_resolve_paths_off_the_loop(artifact_share, monkeypatch, path, file_name, status):
+    from tests.path_work_watch import watch_path_work
+    from twicc.paths import get_share_snapshot_dir
+
+    if file_name != "index.html":
+        bookmark = artifact_share.artifact_bookmark
+        bookmark.relative_path = f"demo/{file_name}"
+        bookmark.save(update_fields=["relative_path"])
+        if file_name == "notes.txt":
+            (get_share_snapshot_dir(str(artifact_share.id)) / file_name).write_bytes(b"notes")
+    client = AsyncClient()
+    url = f"/share/{artifact_share.token}/{path}"
+    _run(client.get(url))  # Warm-up: the views' lazy imports resolve paths once, at import time.
+    calls = watch_path_work(monkeypatch)
+    assert _run(client.get(url)).status_code == status
+    assert calls == {"hops": 1, "misplaced": []}
