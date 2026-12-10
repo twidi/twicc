@@ -172,4 +172,4 @@ def test_file_content_checks_paths_off_the_loop(client, project, monkeypatch, sc
     calls = watch_path_work(monkeypatch)
     assert send().status_code == status
     assert calls["misplaced"] == []
-    assert calls["hops"] <= 1
+    assert calls["hops"] == 1
