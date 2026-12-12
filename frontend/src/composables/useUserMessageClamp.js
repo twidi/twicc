@@ -4,29 +4,28 @@ import { anchoredClampPx } from '../utils/sendAnchorGeometry.js'
 import { getUserMessageClampScrollTop } from '../utils/userMessageClamp.js'
 
 /** Expansion state belongs to the list so virtual rows can unmount safely. */
-export function useUserMessageClamp({ enabled, scrollerRef, sendAnchor, onItemResized, readingRow }) {
+export function useUserMessageClamp({ scrollerRef, sendAnchor, onItemResized, readingRow }) {
     const expandedKeys = reactive(new Set())
     let toggleRevision = 0
 
     const budget = computed(previous => {
-        if (!enabled.value) return null
         const height = scrollerRef.value?.observedClientHeight
         if (!(height > 0)) return previous ?? null
         return anchoredClampPx(sendAnchor.getPlacementViewport()?.height ?? height)
     })
 
     function budgetFor(item) {
-        if (!enabled.value || item.kind !== 'user_message' || item.syntheticKind === SYNTHETIC_ITEM.FAILED_USER_MESSAGE.kind) return null
+        if (item.kind !== 'user_message' || item.syntheticKind === SYNTHETIC_ITEM.FAILED_USER_MESSAGE.kind) return null
         const held = readingRow?.value
         return held && held.key === item.lineNum ? anchoredClampPx(held.clientHeight) : budget.value
     }
 
     function isExpanded(lineNum) {
-        return enabled.value && expandedKeys.has(lineNum)
+        return expandedKeys.has(lineNum)
     }
 
     function expandForSearch(lineNum) {
-        if (enabled.value) expandedKeys.add(lineNum)
+        expandedKeys.add(lineNum)
     }
 
     function follow(from, to) {
@@ -36,7 +35,7 @@ export function useUserMessageClamp({ enabled, scrollerRef, sendAnchor, onItemRe
     async function toggle(lineNum, { bubble, body, getRetainedRange }) {
         const scroller = scrollerRef.value
         const container = scroller?.$el
-        if (!enabled.value || !container || !container.contains(body)) return
+        if (!container || !container.contains(body)) return
 
         // The toggle preserves the reader's position even when activated by keyboard.
         sendAnchor.releasePlacement()
@@ -56,7 +55,7 @@ export function useUserMessageClamp({ enabled, scrollerRef, sendAnchor, onItemRe
         if (!closing) expandedKeys.add(lineNum)
 
         const isCurrent = () => revision === toggleRevision && scroller === scrollerRef.value
-            && enabled.value && !scroller.suspended
+            && !scroller.suspended
             && scrollRevision === scroller.getScrollRevision()
         await nextTick()
         if (!isCurrent() || !container.contains(body)) return

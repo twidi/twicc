@@ -587,7 +587,7 @@ test('apply returns missing without writing when the anchor is replaced during t
     assert.equal(ended.log.some(([name]) => name === 'setScrollTop'), false)
 })
 
-test('the clamp undo does nothing once the setting is turned off', async () => {
+test('the clamp undo does nothing after switching to a subagent', async () => {
     const env = setup({ scroller: { total: 1500 } })
     userScroll(env, 700)
     env.s.total = 1250

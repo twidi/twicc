@@ -338,7 +338,7 @@ test('restores a manual history position on remount before deciding what to show
     assert.deepEqual(v.writes, [])
 })
 
-test('a newer user message or disabling the experiment cancels pending work', async t => {
+test('a newer user message or disabling assistant text follow cancels pending work', async t => {
     const v = fixture(t)
     await v.wheel(630)
     const otherTool = { kind: 'content_items', get content() { assert.fail('inspected a different turn') } }

@@ -5,15 +5,14 @@
 // composer) attaches its wrapper to it. A change of the block's shape animates the wrapper's
 // height between two measures (FLIP on height: a pre watcher reads the old DOM, a post
 // watcher the new one); a mount or unmount goes through the Transition hooks; maximize and
-// restore animate the block's inset inside the list. While footer animations run, a
-// ResizeObserver keeps the chat at the distance from the bottom it had before the change.
+// restore animate the block's inset inside the list.
 //
 // The controller only cancels the Web Animations it created (never a CSS animation or
 // transition), and never waits for `finished` to clean up: a handler attached after
 // cancel() never fires. Its per-block state lives in a WeakMap keyed on the wrapper, so it
 // survives the block's effect scope (Vue stops it before the Transition leave hook runs).
 
-import { getCurrentScope, inject, nextTick, onScopeDispose, provide, ref, watch, computed } from 'vue'
+import { inject, nextTick, provide, ref, watch, computed } from 'vue'
 import { isReducedMotion } from '../utils/reducedMotion.js'
 import {
     fadeKeyframes,
@@ -30,9 +29,6 @@ export const FOOTER_MOTION_KEY = Symbol('footerMotion')
 const RESTORING = 'data-footer-restoring'
 const LEAVING = 'data-footer-leaving'
 const CONTAINER = '.session-items-list'
-// A user scroll gesture ends the pin at once (pointerdown only on the scroller itself: a
-// scrollbar drag).
-const GESTURES = ['wheel', 'touchstart', 'keydown', 'pointerdown']
 const FULL = Object.freeze({ top: 0, bottom: 0 })
 const NEVER = computed(() => false)
 
@@ -73,21 +69,12 @@ function realEnv() {
         getComputedStyle: (element) => window.getComputedStyle(element),
         matchMedia: (query) => window.matchMedia(query),
         document: window.document,
-        ResizeObserver: window.ResizeObserver,
         requestAnimationFrame: (callback) => window.requestAnimationFrame(callback),
     }
 }
 
-/**
- * The controller. `enabled` and `pinEnabled` are Ref<boolean>; `getScrollEl` returns the chat
- * scroller's root, `isAtBottom` whether it sits in its bottom zone.
- */
-export function createFooterMotion({ env, enabled, pinEnabled, getScrollEl, isAtBottom }) {
-    const animating = ref(false)
+export function createFooterMotion({ env, enabled }) {
     const blocks = new WeakMap()
-    let running = 0
-    let capture = null
-    let pin = null
     let timings = null
 
     function stateOf(wrapper) {
@@ -118,59 +105,12 @@ export function createFooterMotion({ env, enabled, pinEnabled, getScrollEl, isAt
     const isReduced = () => isReducedMotion(env)
     const isVisible = (el) => el.getClientRects().length > 0
 
-    // ── Chat pin ─────────────────────────────────────────────────────────────
-    // The gap is read before any DOM change of the batch: the browser clamps scrollTop as
-    // soon as the list grows. The first capture of a batch wins; the next frame clears it.
-    function capturePin() {
-        if (capture || !pinEnabled.value || !isAtBottom()) return
-        const scrollEl = getScrollEl()
-        if (!scrollEl) return
-        capture = { gap: scrollEl.scrollHeight - scrollEl.clientHeight - scrollEl.scrollTop }
-        env.requestAnimationFrame(() => {
-            capture = null
-        })
-    }
-
-    function connectPin() {
-        const scrollEl = getScrollEl()
-        if (!capture || !scrollEl) return
-        const { gap } = capture
-        // The callback runs before the paint: the chat keeps its gap on every frame.
-        const observer = new env.ResizeObserver(() => {
-            scrollEl.scrollTop = scrollEl.scrollHeight - scrollEl.clientHeight - gap
-        })
-        observer.observe(scrollEl)
-        const onGesture = (event) => {
-            if (event.type === 'pointerdown' && event.target !== scrollEl) return
-            disconnectPin()
-        }
-        for (const type of GESTURES) scrollEl.addEventListener(type, onGesture, { passive: true })
-        pin = { observer, scrollEl, onGesture }
-    }
-
-    function disconnectPin() {
-        if (!pin) return
-        pin.observer.disconnect()
-        for (const type of GESTURES) pin.scrollEl.removeEventListener(type, pin.onGesture)
-        pin = null
-    }
-
-    if (getCurrentScope()) onScopeDispose(disconnectPin)
-
-    // ── Animations ───────────────────────────────────────────────────────────
-    // Two counters: the global one drives the pin and `animating`, the block's one its own
-    // `animating` and `onSettled`. Only the settle handler decrements (once): a cancel then
-    // replay keeps the count above 0, so the pin is neither dropped nor re-captured.
+    // Count each block independently. Only the settle handler decrements the count.
     function play(target, keyframes, duration, easing, state) {
         const animation = target.animate(keyframes, { duration, easing })
         state.animations.add(animation)
         state.count += 1
         if (state.animating) state.animating.value = true
-        running += 1
-        if (running === 1) {
-            animating.value = true
-            connectPin()
-        }
         let settled = false
         const settle = () => {
             if (settled) return
@@ -184,26 +124,17 @@ export function createFooterMotion({ env, enabled, pinEnabled, getScrollEl, isAt
 
     function drop(state) {
         state.count -= 1
-        running -= 1
-        if (running === 0) {
-            animating.value = false
-            disconnectPin()
-        }
         if (state.count === 0) {
             if (state.animating) state.animating.value = false
             state.onSettled?.()
         }
     }
 
-    // A run that cancelled the block's animations then waits for the render (§9) holds one
-    // count meanwhile: the cancelled animations settle during the wait, and without the hold
-    // the counts would drop to 0 before the replay (pin dropped then re-captured, onSettled
-    // mid-change). Only taken while the block counts (then the global count is above 0 too,
-    // so taking it never connects the pin). Returns the release, idempotent.
+    // Keep the block active while a replacement animation waits for rendering.
+    // Otherwise the cancelled animations could fire onSettled before the replay.
     function hold(state) {
         if (state.count === 0) return () => {}
         state.count += 1
-        running += 1
         let released = false
         return () => {
             if (released) return
@@ -318,7 +249,6 @@ export function createFooterMotion({ env, enabled, pinEnabled, getScrollEl, isAt
             const growing = !wasMaximized && nextMaximized
             const shrinkingMidMaximize = wasMaximized && !nextMaximized && insetRunning
             const from = block && (growing || shrinkingMidMaximize) ? offsetsOf(block) : null
-            capturePin()
             state.generation += 1
             change = { prevPx, from, wasMaximized, shapeChanged: nextShape !== prevShape, generation: state.generation }
         }, { flush: 'pre' })
@@ -409,7 +339,6 @@ export function createFooterMotion({ env, enabled, pinEnabled, getScrollEl, isAt
     }
 
     function footerLeave(el, done) {
-        capturePin()
         // A running animation's height is the right start (a leave interrupting an enter).
         const currentPx = el.getBoundingClientRect().height
         cancelAll(el)
@@ -449,7 +378,7 @@ export function createFooterMotion({ env, enabled, pinEnabled, getScrollEl, isAt
         },
     }
 
-    return { animating, attachBlock, capturePin, footerEnter, footerLeave, vFooterEnter }
+    return { attachBlock, footerEnter, footerLeave, vFooterEnter }
 }
 
 /**
@@ -476,8 +405,8 @@ export function createSwitchGate({ env = realEnv() } = {}) {
 export function provideFooterMotion(options) {
     const motion = createFooterMotion({ env: realEnv(), ...options })
     provide(FOOTER_MOTION_KEY, motion)
-    const { capturePin, footerEnter, footerLeave, vFooterEnter } = motion
-    return { capturePin, footerEnter, footerLeave, vFooterEnter }
+    const { footerEnter, footerLeave, vFooterEnter } = motion
+    return { footerEnter, footerLeave, vFooterEnter }
 }
 
 /**

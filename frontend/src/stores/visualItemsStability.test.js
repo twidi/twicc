@@ -282,19 +282,16 @@ test('confirming the last streaming text keeps its known block when the endpoint
     assert.strictEqual(lastAssistantTextBlock(confirmed, visualTurnIndex.get(confirmed)), block)
 })
 
-// The anchored mode docks the live row under the chat (SessionItemsList.vue): the last
+// The list docks the live row under the chat (SessionItemsList.vue): the last
 // transcript row must then close its block, or the CSS leaves its card open.
 test('a docked live row does not keep the transcript block open', () => {
     for (const state of [PROCESS_STATE.ASSISTANT_TURN, PROCESS_STATE.STARTING]) {
-        for (const anchored of [false, true]) {
-            const f = fixture()
-            f.settings.isAnchorSentMessageEnabled = anchored
-            f.store.processStates.main = { state, tools: [] }
-            f.store.recomputeVisualItems('main')
-            const [last, live] = f.rows()
-            assert.ok(live.syntheticKind, state)
-            assert.equal(last.isBlockEnd, anchored, `${state}, anchored: ${anchored}`)
-            assert.equal(live.isBlockEnd, true)
-        }
+        const f = fixture()
+        f.store.processStates.main = { state, tools: [] }
+        f.store.recomputeVisualItems('main')
+        const [last, live] = f.rows()
+        assert.ok(live.syntheticKind, state)
+        assert.equal(last.isBlockEnd, true, state)
+        assert.equal(live.isBlockEnd, true)
     }
 })

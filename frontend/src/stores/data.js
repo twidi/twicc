@@ -961,13 +961,9 @@ export const useDataStore = defineStore('data', {
             // bubble by a matching real line (resolveMidTurnMessages) or by a
             // send failure (_applySendFailure).
             midTurnMessages: {},
-            // Send anchors - with the anchorSentMessage setting on, the message
-            // the user last sent from this tab, kept at the top of the chat view
-            // (utils/sendAnchor.js). { sessionId: SendAnchor }. The anchor follows
-            // its message's row (idle or mid-turn bubble → real line, → failed
-            // bubble) and ends when that row disappears with no replacement
-            // (checked by recomputeVisualItems), at the unload of the session,
-            // or when the setting is turned off.
+            // Per session, anchor the last bubble sent from this tab. The anchor
+            // follows the bubble to its confirmed or failed row and ends when
+            // the row disappears without replacement or the session unloads.
             sendAnchors: {},
             // Failed sends, rendered in the conversation flow as red
             // user-message bubbles with Retry/Edit/Delete actions (messaging
@@ -4394,7 +4390,7 @@ export const useDataStore = defineStore('data', {
                 if (vi.lineNum >= 0) break
             }
 
-            const turn = markMessageBlocks(visualItems, { dockedActivity: settingsStore.isAnchorSentMessageEnabled })
+            const turn = markMessageBlocks(visualItems)
             const lastTextRow = visualItems[turn.lastText]
 
             // While the agent works, the block-end is a live placeholder with no
@@ -4847,13 +4843,6 @@ export const useDataStore = defineStore('data', {
             delete this.localState.sendAnchors?.[sessionId]
         },
 
-        /**
-         * End every send anchor (the anchorSentMessage setting was turned off).
-         */
-        clearAllSendAnchors() {
-            this.localState.sendAnchors = {}
-        },
-
         // Send-failure recovery actions (see registerInflightSend for the flow)
 
         /** Undo an undispatched send after its atomic draft restore commits. */
@@ -4978,7 +4967,7 @@ export const useDataStore = defineStore('data', {
                 }
             }
             // A send of this tab that shows a bubble anchors it (spec §B2).
-            if ((midTurnShown || optimisticShown) && useSettingsStore().isAnchorSentMessageEnabled) {
+            if (midTurnShown || optimisticShown) {
                 this._setSendAnchor(sessionId, midTurnShown ? bubbleLineNum : SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum, requestId)
             }
         },

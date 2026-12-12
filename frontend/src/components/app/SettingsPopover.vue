@@ -546,7 +546,6 @@ const sidebarRailVisibleWhenClosed = computed(() => store.isSidebarRailVisibleWh
 const sidebarRailShowRecents = computed(() => store.isSidebarRailShowRecents)
 const reduceEffects = computed(() => store.isReduceEffects)
 const showMessageTimestamps = computed(() => store.areMessageTimestampsShown)
-const anchorSentMessage = computed(() => store.isAnchorSentMessageEnabled)
 const showDiffs = computed(() => store.isShowDiffs)
 const toolDiffWordWrap = computed(() => store.isToolDiffWordWrap)
 const toolDiffSideBySide = computed(() => store.isToolDiffSideBySide)
@@ -1225,13 +1224,6 @@ function onShowActiveAcrossFiltersChange(event) {
  */
 function onShowMessageTimestampsChange(event) {
     store.setShowMessageTimestamps(event.target.checked)
-}
-
-/**
- * Toggle the experimental "anchor my sent message at the top" scroll mode.
- */
-function onAnchorSentMessageChange(event) {
-    store.setAnchorSentMessage(event.target.checked)
 }
 
 /**
@@ -1952,7 +1944,7 @@ function onChangelogClose() {
                             >{{ $t('settings.sessions.diffs.sideBySide') }}</wa-switch>
                             <span class="setting-group-hint setting-after-label">{{ $t('common.display.sideBySideNarrowHint') }}</span>
                         </div>
-                        <div class="setting-group">
+                        <div class="setting-group settings-before-divider">
                             <label class="setting-group-label">{{ $t('settings.sessions.timestamps.label') }}</label>
                             <wa-switch
                                 :checked="showMessageTimestamps"
@@ -1960,16 +1952,6 @@ function onChangelogClose() {
                                 size="small"
                                 class="setting-after-label"
                             >{{ $t('settings.sessions.timestamps.showTime') }}</wa-switch>
-                        </div>
-                        <div class="setting-group settings-before-divider">
-                            <label class="setting-group-label">{{ $t('settings.sessions.anchorSentMessage.label') }}</label>
-                            <wa-switch
-                                :checked="anchorSentMessage"
-                                @change="onAnchorSentMessageChange"
-                                size="small"
-                                class="setting-after-label"
-                            >{{ $t('common.status.enabled') }}</wa-switch>
-                            <span class="setting-group-hint setting-after-label">{{ $t('settings.sessions.anchorSentMessage.hint') }}</span>
                         </div>
                         <wa-divider></wa-divider>
                         <h4 class="settings-group-title">{{ $t('settings.sessions.groups.list') }}</h4>

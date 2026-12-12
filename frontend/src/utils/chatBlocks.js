@@ -101,26 +101,26 @@ export function textBlockTargets(items) {
 // Key by the published raw list. Unloading or replacing it also releases its index.
 export const visualTurnIndex = new WeakMap()
 
-// Live rows the anchored mode docks under the chat (SessionItemsList.vue). The store
-// appends the background-work status after the flags, so it needs no entry here.
-const DOCKED_LIVE_KINDS = new Set([
+// SessionItemsList renders these rows below the transcript.
+export const DOCKED_LIVE_KINDS = new Set([
     SYNTHETIC_ITEM.STARTING_ASSISTANT_MESSAGE.kind,
     SYNTHETIC_ITEM.WORKING_ASSISTANT_MESSAGE.kind,
+    SYNTHETIC_ITEM.BACKGROUND_WORK_STATUS.kind,
 ])
 
 /**
  * Mark the bubble edges and locate the latest user and reply in the same pass.
- * With `dockedActivity`, the live row is not part of the transcript: the row before it
+ * The docked live row is not part of the transcript: the row before it
  * closes its block, and the live row stays a block of its own.
  */
-export function markMessageBlocks(items, { dockedActivity = false } = {}) {
+export function markMessageBlocks(items) {
     let userLine = null
     let lastText = -1
     let next = null
     let nextIsUser = false
     for (let i = items.length - 1; i >= 0; i--) {
         const row = items[i]
-        if (dockedActivity && DOCKED_LIVE_KINDS.has(row.syntheticKind)) {
+        if (DOCKED_LIVE_KINDS.has(row.syntheticKind)) {
             row.isBlockStart = false
             row.isBlockEnd = true
             continue

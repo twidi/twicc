@@ -42,7 +42,7 @@ const ACTIONS = ['addMidTurnMessage', '_removeMidTurnMessage', 'resolveMidTurnMe
     '_convertMidTurnOrphans', '_followSendAnchor']
 // With realAnchor: the other anchor transitions, sliced too.
 const ANCHOR_ACTIONS = ['addSessionItems', 'resolveInflightSends', 'removeFailedSend',
-    'clearAllSendAnchors', 'endSendAnchor', 'retainMoveSends', 'setMoveSendFailure', 'resumeBrowserSends',
+    'endSendAnchor', 'retainMoveSends', 'setMoveSendFailure', 'resumeBrowserSends',
     'async checkSharedSend', 'async hydrateInflightSends']
 // The module-level matcher of data.js (API loads), for the actions that call it.
 const userMessageMatchesOptimisticSource = source.slice(source.indexOf('function userMessageMatchesOptimistic('),
@@ -56,18 +56,17 @@ function getter(name) {
 }
 
 let serial = 0
-function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLine = 9, stubFailure = false, anchorOn = false,
+function fixture({ state = PROCESS_STATE.ASSISTANT_TURN, itemsLength = 7, lastLine = 9, stubFailure = false,
     realAnchor = false, records = new Map() } = {}) {
     const calls = { follow: [], anchor: [], optimistic: [], recompute: 0, clearedOptimistic: 0, failures: [], saved: [], inflightAtFailure: [] }
     const helpers = { buildOptimisticUserMessageContent: text => ({ text }), extractUserMessageText: parsed => parsed?.text }
-    const settings = anchorOn ? { isAnchorSentMessageEnabled: true } : {}
     const inflightSends = new Map()
     const deps = {
         SYNTHETIC_ITEM, DISPLAY_LEVEL, PROCESS_STATE, midTurnLineNum, matchMidTurnBubbles, showsMidTurnBubble, matchableUserMessage,
         userMessageMatchKey: (h, parsed) => parsed?.text ? 't:' + parsed.text : null,
         getProviderHelpers: () => helpers, getParsedContent, setParsedContent,
         optimisticAttachmentFields: () => ({}), snapshotAttachments: attachments => attachments,
-        useSettingsStore: () => settings, inflightSends,
+        inflightSends,
         i18n, clearParsedContent, toRaw, MID_TURN_ORPHAN_GRACE_MS: 0,
         MID_TURN_NOT_TAKEN_CODE, carriesAsyncQuestionAnswers,
         saveInflightSend: async (id, entry) => { calls.saved.push([id, entry]); records.set(id, entry) },
@@ -518,24 +517,19 @@ test('a failed send never carries the anchor of another send', () => {
     assert.deepEqual(f.store.localState.sendAnchors.s, anchorAt(-2002, 'r2'), 'r2 keeps its bubble and its anchor')
 })
 
-test('registerOutgoingSend sets the anchor only with the setting on', () => {
-    const idle = fixture({ state: PROCESS_STATE.USER_TURN, anchorOn: true })
+test('registerOutgoingSend sets the anchor for every visible outgoing bubble', () => {
+    const idle = fixture({ state: PROCESS_STATE.USER_TURN })
     idle.store.registerOutgoingSend('s', 'p', 'r1', { text: 'hello' })
     assert.deepEqual(idle.calls.anchor, [['s', SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum, 'r1']])
-    const midTurn = fixture({ anchorOn: true })
+    const midTurn = fixture()
     midTurn.store.registerOutgoingSend('s', 'p', 'r1', { text: 'hello' })
     assert.deepEqual(midTurn.calls.anchor, [['s', -2001, 'r1']], 'the bubble line from addMidTurnMessage')
-    const command = fixture({ anchorOn: true })
+    const command = fixture()
     command.store.registerOutgoingSend('s', 'p', 'r1', { text: '/x' })
     assert.deepEqual(command.calls.anchor, [], 'a mid-turn / command shows no bubble')
-    const idleCommand = fixture({ state: PROCESS_STATE.USER_TURN, anchorOn: true })
+    const idleCommand = fixture({ state: PROCESS_STATE.USER_TURN })
     idleCommand.store.registerOutgoingSend('s', 'p', 'r1', { text: '/x' })
     assert.deepEqual(idleCommand.calls.anchor, [['s', SYNTHETIC_ITEM.OPTIMISTIC_USER_MESSAGE.lineNum, 'r1']], 'an idle / command shows the idle bubble')
-    for (const state of [PROCESS_STATE.USER_TURN, PROCESS_STATE.ASSISTANT_TURN]) {
-        const off = fixture({ state })
-        off.store.registerOutgoingSend('s', 'p', 'r1', { text: 'hello' })
-        assert.deepEqual(off.calls.anchor, [], 'setting off')
-    }
 })
 
 // The real recomputeVisualItems, sliced like sessionEvents.integration.test.js.
@@ -659,14 +653,12 @@ test('removing a failed send ends its anchor', () => {
     assert.equal(f.store.localState.sendAnchors.s, undefined)
 })
 
-test('clearAllSendAnchors empties the map and endSendAnchor ends one', () => {
+test('endSendAnchor clears only the specified session', () => {
     const f = fixture({ realAnchor: true })
     f.store.localState.sendAnchors.s = createSendAnchor(1, -2001, 'r1')
     f.store.localState.sendAnchors.t = createSendAnchor(2, -2000, 'r2')
     f.store.endSendAnchor('t')
     assert.deepEqual(Object.keys(f.store.localState.sendAnchors), ['s'])
-    f.store.clearAllSendAnchors()
-    assert.deepEqual(f.store.localState.sendAnchors, {})
 })
 
 test('a matched bubble drops its in-flight send, merged lines included; a question answer stays', () => {

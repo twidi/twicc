@@ -35,11 +35,11 @@ test('every schema setting is persisted by collectAllSyncedSettings()', () => {
     assert.deepEqual(missing, [])
 })
 
-test('anchored chat scrolling defaults to on independently of the old saved default', () => {
-    assert.match(source, /^    anchoredChatScroll: true,$/m)
-    assert.ok(!schemaKeys.includes('anchorSentMessage'), 'ignore the old opt-in on upgrade')
-    assert.ok(!collectedKeys.has('anchorSentMessage'), 'remove the old key on rewrite')
-    assert.match(collectBlock, /anchoredChatScroll: store\.anchoredChatScroll,/, 'persist the new choice')
+test('old scroll preferences are ignored and dropped on the next save', () => {
+    for (const key of ['anchorSentMessage', 'anchoredChatScroll']) {
+        assert.ok(!schemaKeys.includes(key))
+        assert.ok(!collectedKeys.has(key))
+    }
 })
 
 test('per-device peer notification settings persist locally without server sync', async () => {

@@ -237,23 +237,15 @@ test('5. SessionItemsList: Transition wrappers, explicit notice v-if, banners (�
     assert.ok('v-footer-enter' in unavailable, 'the unavailable banner carries v-footer-enter')
 })
 
-test('6. SessionItemsList: the switch gate, the controller, the mount-source capture (§4.3, §4.5)', () => {
+test('6. SessionItemsList: the switch gate and the controller', () => {
     const script = collapse(scriptOf(read(LIST)))
     assert.ok(script.includes("import { createSwitchGate, provideFooterMotion } from '../../../composables/useFooterMotion.js'"))
     assert.ok(script.includes('const gate = createSwitchGate()'))
     assert.ok(script.includes('watch(() => props.sessionId, () => gate.arm(), { immediate: true })'), 'armed at mount and on each switch')
     assert.ok(script.includes(
-        'const { capturePin, footerEnter, footerLeave, vFooterEnter } = provideFooterMotion({ '
-        + 'enabled: computed(() => sessionActive.value && gate.open.value), '
-        + 'pinEnabled: computed(() => !props.parentSessionId && !anchorMode.value), '
-        + 'getScrollEl: getScrollerElement, '
-        + 'isAtBottom: () => !!scrollerRef.value?.isAtBottom(), })',
+        'const { footerEnter, footerLeave, vFooterEnter } = provideFooterMotion({ '
+        + 'enabled: computed(() => sessionActive.value && gate.open.value), })',
     ), 'the controller options')
-    assert.ok(script.includes(
-        'watch( [ hasPendingRequest, () => !!currentGoal.value, ], '
-        + "() => capturePin(), { flush: 'pre' }, )",
-    ), 'the pre watcher on the two mount sources')
-    assert.match(script, /function getScrollerElement\(\) \{ return scrollerRef\.value\?\.\$el \?\? null \}/)
 })
 
 test('7. SessionItemsList: the restoring rule, pinned whole, right after the maximized static rule (§4.4)', () => {

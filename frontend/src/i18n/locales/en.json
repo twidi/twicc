@@ -3428,8 +3428,6 @@
     "settings.projectless.inAllProjects.label": "Include projectless sessions in \"All projects\"",
     "settings.projectless.inAllProjects.hint": "Applies to the session list of the sidebar when the \"All projects\" filter is selected.",
     "settings.sessions.autoUnpinOnArchive.label": "Auto-unpin on archive",
-    "settings.sessions.anchorSentMessage.label": "Anchor my sent message (experimental)",
-    "settings.sessions.anchorSentMessage.hint": "The bottom of your sent message aligns with the middle of the visible chat. As each assistant text block grows, the chat scrolls until its first line reaches the top. You can expand and collapse long user messages.",
     "settings.sessions.cache.hint": "Number of sessions kept in memory for instant switching.",
     "settings.sessions.cache.label": "Session cache ({count})",
     "settings.sessions.compactList.label": "Compact session list",

@@ -30,7 +30,7 @@ function deferred() {
 // ── Fakes ────────────────────────────────────────────────────────────────────
 
 function makeEnv({ reduced = false } = {}) {
-    const env = { frames: [], observers: [], reduced }
+    const env = { frames: [], reduced }
     env.getComputedStyle = () => ({ getPropertyValue: () => '' })
     env.matchMedia = (query) => ({ matches: query === '(prefers-reduced-motion: reduce)' && env.reduced })
     env.requestAnimationFrame = (callback) => {
@@ -38,16 +38,6 @@ function makeEnv({ reduced = false } = {}) {
         return env.frames.length
     }
     env.runFrames = () => env.frames.splice(0).forEach((callback) => callback())
-    env.ResizeObserver = class {
-        constructor(callback) {
-            this.callback = callback
-            this.targets = new Set()
-            this.disconnected = false
-            env.observers.push(this)
-        }
-        observe(target) { this.targets.add(target) }
-        disconnect() { this.targets.clear(); this.disconnected = true }
-    }
     return env
 }
 
@@ -96,7 +86,6 @@ function makeElement(name, log, props = {}) {
         own: [],
         foreign: [],
         children: [],
-        listeners: new Map(),
         container: null,
         clientTop: 0, clientHeight: 0, offsetHeight: 0,
         ...props,
@@ -159,13 +148,6 @@ function makeElement(name, log, props = {}) {
         walk(el)
         return all
     }
-    el.addEventListener = (type, fn) => {
-        if (!el.listeners.has(type)) el.listeners.set(type, new Set())
-        el.listeners.get(type).add(fn)
-    }
-    el.removeEventListener = (type, fn) => el.listeners.get(type)?.delete(fn)
-    el.dispatch = (type, target = el) => [...(el.listeners.get(type) ?? [])].forEach((fn) => fn({ type, target }))
-    el.listenerCount = () => [...el.listeners.values()].reduce((n, set) => n + set.size, 0)
     return el
 }
 
@@ -184,20 +166,13 @@ function makeWa(name, log, update = () => Promise.resolve(true), props = {}) {
     return el
 }
 
-function makeWorld({ reduced = false, atBottom = true, pinEnabled = true, enabled = true } = {}) {
+function makeWorld({ reduced = false, enabled = true } = {}) {
     const log = []
     const env = makeEnv({ reduced })
-    const scroller = makeElement('scroller', log, { scrollHeight: 1000, clientHeight: 400, scrollTop: 600 })
-    const flags = { enabled: ref(enabled), pinEnabled: ref(pinEnabled), atBottom: ref(atBottom) }
-    const motion = createFooterMotion({
-        env,
-        enabled: flags.enabled,
-        pinEnabled: flags.pinEnabled,
-        getScrollEl: () => scroller,
-        isAtBottom: () => flags.atBottom.value,
-    })
+    const enabledRef = ref(enabled)
+    const motion = createFooterMotion({ env, enabled: enabledRef })
     const container = makeElement('list', log, { rect: { top: 0, bottom: 500 }, clientTop: 0, clientHeight: 500, offsetHeight: 500 })
-    return { log, env, scroller, motion, container, ...flags }
+    return { log, env, motion, container, enabled: enabledRef }
 }
 
 /**
@@ -566,17 +541,17 @@ test('animating is per block; onSettled runs once, after the count is decremente
     other.state.shape = 'b'
     await tick()
     assert.equal(api.animating.value, true)
-    assert.equal(world.motion.animating.value, true)
+    assert.equal(other.api.animating.value, true)
     wrapper.own[0].finish()
     await settle()
     assert.deepEqual(calls, [], 'one of two animations settled: not yet')
     wrapper.own[1].fail()
     await settle()
     assert.deepEqual(calls, [false], 'called once, animating already false')
-    assert.equal(world.motion.animating.value, true, 'the other block still runs')
+    assert.equal(other.api.animating.value, true, 'the other block still runs')
     finishAll(other.wrapper)
     await settle()
-    assert.equal(world.motion.animating.value, false)
+    assert.equal(other.api.animating.value, false)
     // Cancel then replay: onSettled waits for the replay.
     state.shape = 'a'
     await tick()
@@ -693,7 +668,7 @@ test('footerLeave of a maximized block fades the descendant only, even with a 0.
     assert.equal(done, 1)
 })
 
-test('footerLeave during an enter: capturePin, then the measure (animated height), then cancelAll; state survives scope disposal', async () => {
+test('footerLeave during an enter: measure (animated height), then cancelAll; state survives scope disposal', async () => {
     const world = makeWorld()
     const { wrapper, scope } = mountBlock(world, { withBlock: false, heights: { a: 30, b: 80 } })
     wrapper.natural = 30
@@ -729,23 +704,6 @@ test('footerLeave during a restore leaves neither attribute nor inline height (s
     assert.equal(leave.keyframes[0].height, '90px', 'the measured start, taken before the cleanup')
 })
 
-test('footerLeave calls capturePin before its measure', () => {
-    const world = makeWorld()
-    const el = makeElement('leaving', world.log, { natural: 70 })
-    const scrollerMeasure = world.scroller
-    let captured = null
-    Object.defineProperty(scrollerMeasure, 'scrollTop', {
-        get() {
-            captured ??= measures(world.log, 'leaving')
-            return 600
-        },
-        set() {},
-        configurable: true,
-    })
-    world.motion.footerLeave(el, () => {})
-    assert.equal(captured, 0, 'the scroller was read before the leaving element was measured')
-})
-
 test('vFooterEnter plays the enter at mounted, after the render settles; nothing when disabled', async () => {
     const world = makeWorld()
     const el = makeElement('banner', world.log, { natural: 33.6 })
@@ -761,133 +719,6 @@ test('vFooterEnter plays the enter at mounted, after the render settles; nothing
     world.motion.vFooterEnter.mounted(other)
     await flush()
     assert.equal(other.own.length, 0)
-})
-
-// ── Chat pin ─────────────────────────────────────────────────────────────────
-
-test('the pin connects once for two overlapping animations, disconnects after both end', async () => {
-    const world = makeWorld()
-    world.motion.capturePin()
-    const a = makeElement('a', world.log, { natural: 50 })
-    const b = makeElement('b', world.log, { natural: 50 })
-    world.motion.footerEnter(a, () => {})
-    world.motion.footerEnter(b, () => {})
-    await flush()
-    assert.equal(world.env.observers.length, 1)
-    assert.ok(world.env.observers[0].targets.has(world.scroller))
-    finishAll(a)
-    await settle()
-    assert.equal(world.env.observers[0].disconnected, false)
-    finishAll(b)
-    await settle()
-    assert.equal(world.env.observers[0].disconnected, true)
-    assert.equal(world.scroller.listenerCount(), 0, 'gesture listeners removed with the observer')
-})
-
-test('the pin keeps the gap read before the change, not a snap to the bottom', async () => {
-    const world = makeWorld()
-    world.scroller.scrollTop = 500 // 100px above the bottom (inside the 150px zone)
-    const { state, scope } = mountBlock(world, {
-        patch: ({ shape, wrapper }) => {
-            wrapper.natural = shape === 'b' ? 300 : 30
-            world.scroller.scrollTop = 330 // the browser clamps once the footer grows
-        },
-    })
-    state.shape = 'b'
-    await tick()
-    const observer = world.env.observers[0]
-    world.scroller.clientHeight = 130
-    observer.callback()
-    assert.equal(world.scroller.scrollTop, 1000 - 130 - 100, 'the pre-change gap, not the clamped one')
-    // cancelAll followed by a replay does not re-capture.
-    world.env.runFrames()
-    world.scroller.scrollTop = 0
-    state.shape = 'a'
-    await tick()
-    assert.ok(world.log.some((e) => e[0] === 'cancel'), 'the first change was cancelled and replayed')
-    assert.equal(world.env.observers.length, 1, 'still the same observer')
-    observer.callback()
-    assert.equal(world.scroller.scrollTop, 1000 - 130 - 100)
-    scope.stop()
-})
-
-test('a user gesture disconnects the pin: wheel, touchstart, keydown, pointerdown on the scroller', async () => {
-    for (const type of ['wheel', 'touchstart', 'keydown', 'pointerdown']) {
-        const world = makeWorld()
-        world.motion.capturePin()
-        const el = makeElement('a', world.log, { natural: 50 })
-        world.motion.footerEnter(el, () => {})
-        await flush()
-        world.scroller.dispatch(type)
-        assert.equal(world.env.observers[0].disconnected, true, type)
-        assert.equal(world.scroller.listenerCount(), 0, `${type}: listeners removed`)
-    }
-})
-
-test('disposing the controller scope disconnects a connected pin', async () => {
-    const scope = effectScope()
-    const world = scope.run(() => makeWorld())
-    world.motion.capturePin()
-    world.motion.footerEnter(makeElement('a', world.log, { natural: 50 }), () => {})
-    await flush()
-    assert.equal(world.env.observers.length, 1)
-    assert.equal(world.env.observers[0].disconnected, false)
-    assert.ok(world.scroller.listenerCount() > 0)
-    scope.stop()
-    assert.equal(world.env.observers[0].disconnected, true)
-    assert.equal(world.scroller.listenerCount(), 0, 'gesture listeners removed')
-})
-
-test('a pointerdown on a child of the scroller does not disconnect the pin', async () => {
-    const world = makeWorld()
-    world.motion.capturePin()
-    world.motion.footerEnter(makeElement('a', world.log, { natural: 50 }), () => {})
-    await flush()
-    assert.equal(world.env.observers.length, 1)
-    world.scroller.dispatch('pointerdown', { name: 'a child' })
-    assert.equal(world.env.observers[0].disconnected, false)
-})
-
-test('no pin when the chat is not at the bottom, or when pinEnabled is false', async () => {
-    for (const flags of [{ atBottom: false }, { pinEnabled: false }]) {
-        const world = makeWorld(flags)
-        world.motion.capturePin()
-        world.motion.footerEnter(makeElement('a', world.log, { natural: 50 }), () => {})
-        await flush()
-        assert.equal(animated(world.log).length, 2, 'the enter played')
-        assert.equal(world.env.observers.length, 0)
-    }
-})
-
-test('the capture slot keeps the first capture of a batch and is cleared by the next frame', async () => {
-    const world = makeWorld()
-    world.scroller.scrollTop = 580
-    world.motion.capturePin()
-    world.scroller.scrollTop = 500
-    world.motion.capturePin()
-    world.motion.footerEnter(makeElement('a', world.log, { natural: 50 }), () => {})
-    await flush()
-    world.env.observers[0].callback()
-    assert.equal(world.scroller.scrollTop, 1000 - 400 - 20, 'the first capture (gap 20) wins')
-
-    const later = makeWorld()
-    later.motion.capturePin()
-    later.env.runFrames()
-    later.motion.footerEnter(makeElement('a', later.log, { natural: 50 }), () => {})
-    await flush()
-    assert.equal(animated(later.log).length, 2, 'the enter played')
-    assert.equal(later.env.observers.length, 0, 'the frame cleared the slot')
-})
-
-test('a capture then footerEnter connects the pin with the captured gap', async () => {
-    const world = makeWorld()
-    world.scroller.scrollTop = 560
-    world.motion.capturePin()
-    world.motion.footerEnter(makeElement('a', world.log, { natural: 50 }), () => {})
-    await flush()
-    world.scroller.scrollHeight = 1200
-    world.env.observers[0].callback()
-    assert.equal(world.scroller.scrollTop, 1200 - 400 - 40)
 })
 
 // ── Render settle (§9) ───────────────────────────────────────────────────────
@@ -1067,7 +898,6 @@ test('a stale generation plays nothing: the newer change owns the block', async 
     finishAll(wrapper)
     await flush()
     assert.equal(api.animating.value, false)
-    assert.equal(world.motion.animating.value, false, 'the counters balance')
     scope.stop()
 })
 
@@ -1151,26 +981,6 @@ test('a change starting while the previous run waits for the render animates fro
     })
 })
 
-test('a restore interrupting a running maximize keeps the pin: one observer, never disconnected', async () => {
-    const world = makeWorld()
-    const { block, state, scope } = mountBlock(world, { heights: { a: 90 } })
-    state.maximized = true
-    await tick()
-    assert.equal(world.env.observers.length, 1, 'the maximize connected the pin')
-    // Frames pass mid-maximize: the capture slot is cleared.
-    world.env.runFrames()
-    state.maximized = false
-    block.rect = { top: 200, bottom: 480 }
-    await tick()
-    assert.deepEqual(runningOn(block).map((a) => a.kind), ['restore'])
-    assert.equal(world.env.observers.length, 1, 'still one observer')
-    assert.equal(world.env.observers[0].disconnected, false, 'never disconnected between the maximize and the restore')
-    finishAll(block)
-    await settle()
-    assert.equal(world.env.observers[0].disconnected, true, 'disconnected once the restore ends')
-    scope.stop()
-})
-
 test('a change made while enabled is false still cancels the running animations first', async () => {
     const world = makeWorld()
     const { wrapper, state, scope } = mountBlock(world, { heights: { a: 30, b: 80 } })
@@ -1194,17 +1004,15 @@ test('vFooterEnter.mounted returns the promise of footerEnter', async () => {
     assert.deepEqual(animated(world.log), ['banner:height', 'banner:fade'])
 })
 
-test('a change that waits for the render keeps the block counted: no onSettled, no pin drop, until the replay ends', async () => {
+test('a change that waits for the render keeps the block counted: no onSettled, until the replay ends', async () => {
     const world = makeWorld()
     const calls = []
     const { wrapper, state, scope, api } = mountBlock(world, {
         heights: { a: 30, b: 80, c: 50 },
         onSettled: () => calls.push(api.animating.value),
     })
-    world.motion.capturePin()
     state.shape = 'b'
     await tick()
-    assert.equal(world.env.observers.length, 1)
     // The next change cancels the running pair, then waits for a slow render; a third change
     // arrives meanwhile and makes it stale. It goes to a third height: it starts from the
     // pending run's 80px (§9.1), so back to 'b' would have nothing to play.
@@ -1215,19 +1023,15 @@ test('a change that waits for the render keeps the block counted: no onSettled, 
     await tick()
     assert.deepEqual(calls, [], 'the cancelled pair settled, the pending run still holds the block')
     assert.equal(api.animating.value, true)
-    assert.equal(world.env.observers[0].disconnected, false, 'the pin stays connected')
     state.shape = 'c'
     await tick()
     assert.deepEqual(wrapper.own.filter((a) => a.running && a.kind === 'height').map((a) => a.keyframes.map((k) => k.height)), [['80px', '50px']])
     slow.resolve()
     await flush()
     assert.deepEqual(calls, [])
-    assert.equal(world.env.observers.length, 1, 'never re-captured')
     finishAll(wrapper)
     await flush()
     assert.deepEqual(calls, [false], 'once, when the last animation settles')
-    assert.equal(world.motion.animating.value, false)
-    assert.equal(world.env.observers[0].disconnected, true)
     scope.stop()
 })
 
@@ -1249,7 +1053,6 @@ test('a leave arriving before a pending enter has rendered cancels the enter', a
     finishAll(el)
     await flush()
     assert.equal(left, 1)
-    assert.equal(world.motion.animating.value, false)
 })
 
 test('an element hidden once the render settles plays nothing', async () => {
@@ -1281,7 +1084,6 @@ test('an element hidden once the render settles plays nothing', async () => {
     assert.deepEqual(animated(world.log), [])
     assert.ok(!maxi.wrapper.hasAttribute('data-footer-restoring'))
     assert.equal(maxi.wrapper.style.height, '')
-    assert.equal(world.motion.animating.value, false)
     scope.stop()
     maxi.scope.stop()
 })

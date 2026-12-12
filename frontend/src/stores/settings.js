@@ -69,9 +69,6 @@ export const SETTINGS_SCHEMA = {
     reduceEffects: false,
     showAllArtifacts: false,
     showMessageTimestamps: true,
-    // Older clients saved anchorSentMessage: false even when the user never
-    // touched the switch. A new local key starts everyone on anchored scrolling.
-    anchoredChatScroll: true,
     showArchivedSessions: false,
     showArchivedProjects: false,
     showArchivedWorkspaces: false,
@@ -211,7 +208,6 @@ const SETTINGS_VALIDATORS = {
     reduceEffects: (v) => typeof v === 'boolean',
     showAllArtifacts: (v) => typeof v === 'boolean',
     showMessageTimestamps: (v) => typeof v === 'boolean',
-    anchoredChatScroll: (v) => typeof v === 'boolean',
     showArchivedSessions: (v) => typeof v === 'boolean',
     showArchivedProjects: (v) => typeof v === 'boolean',
     sortProjectsAlphabetically: (v) => typeof v === 'boolean',
@@ -436,7 +432,6 @@ export const useSettingsStore = defineStore('settings', {
         isReduceEffects: (state) => state.reduceEffects,
         isShowAllArtifacts: (state) => state.showAllArtifacts,
         areMessageTimestampsShown: (state) => state.showMessageTimestamps,
-        isAnchorSentMessageEnabled: (state) => state.anchoredChatScroll,
         isShowArchivedSessions: (state) => state.showArchivedSessions,
         isShowArchivedProjects: (state) => state.showArchivedProjects,
         // Null (backend defaults not received yet) resolves as false.
@@ -954,17 +949,6 @@ export const useSettingsStore = defineStore('settings', {
         },
 
         /**
-         * Set whether the chat anchors sent messages and follows assistant text blocks.
-         * Local-only setting, enabled by default.
-         * @param {boolean} enabled
-         */
-        setAnchorSentMessage(enabled) {
-            if (SETTINGS_VALIDATORS.anchoredChatScroll(enabled)) {
-                this.anchoredChatScroll = enabled
-            }
-        },
-
-        /**
          * Set whether the text-selection comment widget's help hint is dismissed.
          * Local-only (persisted to localStorage only); off by default.
          * @param {boolean} dismissed
@@ -1434,7 +1418,6 @@ export function initSettings() {
             reduceEffects: store.reduceEffects,
             showAllArtifacts: store.showAllArtifacts,
             showMessageTimestamps: store.showMessageTimestamps,
-            anchoredChatScroll: store.anchoredChatScroll,
             showArchivedSessions: store.showArchivedSessions,
             showArchivedProjects: store.showArchivedProjects,
             sortProjectsAlphabetically: store.sortProjectsAlphabetically,
@@ -1590,19 +1573,6 @@ export function initSettings() {
         async () => {
             const { useDataStore } = await import('./data')
             useDataStore().recomputeAllVisualItems()
-        }
-    )
-
-    // Turning the anchor-sent-message setting off ends every send anchor
-    // (docs/plans/2026-12-04-anchor-sent-message-design.md §B3). Both directions
-    // rebuild the visual items: the block flags depend on the docked live row.
-    watch(
-        () => store.anchoredChatScroll,
-        async (enabled) => {
-            const { useDataStore } = await import('./data')
-            const dataStore = useDataStore()
-            if (!enabled) dataStore.clearAllSendAnchors()
-            dataStore.recomputeAllVisualItems()
         }
     )
 }

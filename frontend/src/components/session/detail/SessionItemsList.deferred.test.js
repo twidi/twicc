@@ -34,17 +34,15 @@ const listSource = readFileSync(new URL('./SessionItemsList.vue', import.meta.ur
 // length watcher (the live follow to the bottom).
 const deactivationSource = slice(listSource, '// Cleanup timers when deactivated', '// On reactivation:')
 const reactivationSource = slice(listSource, 'onActivated(() => {\n    // The route change usually', '// Build base URL for API calls')
-const followSource = slice(listSource, 'watch(\n    () => visualItems.value?.length,', '\n/**\n * Preserve the scroll position')
-const listSetup = new Function('watch', 'nextTick', 'unref', 'ref', 'onActivated', 'onDeactivated', 'onBeforeUnmount', 'useRoute',
+const followSource = slice(listSource, '// Subagents follow new rows', '\n/**\n * Preserve the scroll position')
+const listSetup = new Function('computed', 'watch', 'nextTick', 'unref', 'ref', 'onActivated', 'onDeactivated', 'onBeforeUnmount', 'useRoute',
     'store', 'props', 'sessionActive', 'scrollerRef', 'visualItems', 'displayItems', 'entrance', 'scrollToBottomUntilStable',
     'isAutoScrollingToBottom', 'isSessionEvent', 'resolveStability', 'isInitialScrolling', `
-    // Anchor mode off: the list follows the bottom as before.
-    const anchorMode = { value: false }, followsBottom = () => true
+    ${slice(listSource, 'const isMainChat =', 'const sendAnchor =')}
     const sendAnchor = { anchor: { value: null }, onResume() {}, isApplied: () => false, isApplying: () => false }
     const placeAtBottomOrAnchor = scrollToBottomUntilStable
     let itemCountAtDeactivation = null
     let wasNearBottomAtDeactivation = false
-    let savedScrollAnchor = null
     let scrollIntent = 0, scrollIntentAtDeactivation = null
     let temporaryIndicatorTimer = null, pendingEventScroll = null, pendingScrollToBottom = null
     ${deactivationSource}
@@ -85,10 +83,10 @@ const message = line => ({ line_num: line, kind: 'user_message', display_level: 
  * activation hook, after its children's) → list → scroller. `away()` caches the view, `back()`
  * reactivates it; `route` is the router's current route.
  */
-function mount(t, { providesActive = true, defers = true } = {}) {
+function mount(t, { providesActive = true, defers = true, parentSessionId = null } = {}) {
     const page = { hidden: false, listeners: [], addEventListener(type, listener) { this.listeners.push(listener) } }
     const store = makeStore(page, { defers })
-    const route = reactive({ params: { sessionId: 'main' } })
+    const route = reactive({ params: { sessionId: parentSessionId ?? 'main' } })
     const showing = ref('view'), tabActive = ref(true), sessionId = ref('main')
     const log = []
     let list = null
@@ -124,7 +122,7 @@ function mount(t, { providesActive = true, defers = true } = {}) {
             const scrollerRef = ref(null)
             const visualItems = computed(() => store.localState.sessionVisualItems[props.sessionId] || [])
             const entrance = { resetBaseline: () => log.push(`entrance baseline ${visualItems.value.length}`), clear() {} }
-            listSetup(watch, nextTick, unref, ref, onActivated, onDeactivated, onBeforeUnmount, () => route, store, props, sessionActive,
+            listSetup(computed, watch, nextTick, unref, ref, onActivated, onDeactivated, onBeforeUnmount, () => route, store, props, sessionActive,
                 scrollerRef, visualItems, visualItems, entrance,
                 // A suspended scroller ignores the jump (useVirtualScroll scrollToBottom).
                 () => { if (!scrollerRef.value?.suspended) log.push(`bottom with ${visualItems.value.length}`) }, ref(false), () => false,
@@ -139,7 +137,7 @@ function mount(t, { providesActive = true, defers = true } = {}) {
             onActivated(() => { isActive.value = true })
             onDeactivated(() => { isActive.value = false })
             if (providesActive) provide('sessionActive', readonly(isActive))
-            return () => h(List, { viewActive: (!providesActive || isActive.value) && tabActive.value, sessionId: sessionId.value })
+            return () => h(List, { parentSessionId, viewActive: (!providesActive || isActive.value) && tabActive.value, sessionId: sessionId.value })
         },
     }
     const Other = { render: () => null }
@@ -159,14 +157,14 @@ function mount(t, { providesActive = true, defers = true } = {}) {
             await flush()
         },
         async back({ route: viaRoute = true } = {}) {
-            if (viaRoute) route.params.sessionId = 'main'
+            if (viaRoute) route.params.sessionId = parentSessionId ?? 'main'
             showing.value = 'view'
             await flush()
         },
         setPageHidden(hidden) { page.hidden = hidden; for (const listener of page.listeners) listener() },
     }
 }
-test('the route coming back catches up before the scroller resumes and handlePostResume counts', async t => {
+test('the main chat catches up before the scroller resumes when the route returns', async t => {
     const view = mount(t)
     view.store.addSessionItems('main', [message(1)])
     await flush()
@@ -180,8 +178,8 @@ test('the route coming back catches up before the scroller resumes and handlePos
     view.log.length = 0
     await view.back()
     assert.deepEqual(view.rows(), [1, 2, 3])
-    assert.deepEqual(view.log, ['resume with 3', 'bottom with 3'],
-        'the scroller resumes with the new rows, then handlePostResume follows them to the bottom once')
+    assert.deepEqual(view.log, ['resume with 3'],
+        'the main chat resumes with the new rows and keeps the reading position')
     view.store.addSessionItems('main', [message(4)])
     assert.deepEqual(view.rows(), [1, 2, 3, 4], 'shown again, the list is registered: rows recompute at once')
 })
@@ -199,8 +197,8 @@ test('a reactivation without the route signal still catches up before handlePost
     view.log.length = 0
     await view.back({ route: false })
     assert.deepEqual(view.rows(), [1, 2, 3])
-    assert.deepEqual(view.log, ['resume with 1', 'entrance baseline 3', 'bottom with 3'],
-        'handlePostResume sees the new rows; they do not enter, and the live follow does not scroll a second time')
+    assert.deepEqual(view.log, ['resume with 1', 'entrance baseline 3'],
+        'the new rows do not enter or pull the main chat down')
 })
 
 test('a tab shown again takes the rows in without entering nor following them', async t => {
@@ -221,11 +219,11 @@ test('a tab shown again takes the rows in without entering nor following them', 
         'no entrance, no follow (rows that arrived on another tab never did); the scroller resumes with them')
     view.store.addSessionItems('main', [message(3)])
     await flush()
-    assert.deepEqual(view.log.slice(2), ['bottom with 3'], 'a row arriving now is followed')
+    assert.deepEqual(view.log.slice(2), [], 'live rows do not pull the main chat down either')
 })
 
-test('the page shown again takes the rows in, and follows them as a visible page did', async t => {
-    const view = mount(t)
+test('a subagent follows new rows when the page becomes visible', async t => {
+    const view = mount(t, { parentSessionId: 'parent' })
     view.store.addSessionItems('main', [message(1)])
     await flush()
     view.setPageHidden(true)
@@ -326,9 +324,9 @@ test('rows that waited behind another tab are taken in even when the list leaves
     assert.deepEqual({ ...deferred, log: scrolls(deferred.log) }, reference)
 })
 
-test('rows that waited behind a hidden page are followed on return, as a visible list followed them', async t => {
+test('a subagent follows rows that waited behind a hidden page on return', async t => {
     const run = async defers => {
-        const view = mount(t, { defers })
+        const view = mount(t, { defers, parentSessionId: 'parent' })
         view.store.addSessionItems('main', [message(1)])
         await flush()
         view.setPageHidden(true)

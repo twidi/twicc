@@ -7,7 +7,6 @@ import { useUserMessageClamp } from './useUserMessageClamp.js'
 const userItem = { kind: 'user_message' }
 
 function setup(readingRow, getPlacementViewport = () => null) {
-    const enabled = ref(true)
     const height = ref(400)
     const writes = []
     let scrollTop = 1040
@@ -26,7 +25,7 @@ function setup(readingRow, getPlacementViewport = () => null) {
         setScrollTop(top) { writes.push(top); scrollTop = top },
     }
     const clamp = useUserMessageClamp({
-        enabled, scrollerRef: shallowRef(scroller), sendAnchor: { getPlacementViewport, releasePlacement() {}, writeKeepingApplied: write => write() },
+        scrollerRef: shallowRef(scroller), sendAnchor: { getPlacementViewport, releasePlacement() {}, writeKeepingApplied: write => write() },
         onItemResized() {}, readingRow,
     })
     const payload = {
@@ -38,13 +37,13 @@ function setup(readingRow, getPlacementViewport = () => null) {
         getRetainedRange: () => ({ end: 175, lineTop: 150 }),
     }
     return {
-        clamp, enabled, height, payload, writes,
+        clamp, height, payload, writes,
         move: top => { scrollTop = top; userRevision++ },
     }
 }
 
 test('the viewport budget applies to all user history, and follows list resizes', () => {
-    const { clamp, enabled, height } = setup()
+    const { clamp, height } = setup()
     assert.equal(clamp.budgetFor({ ...userItem, lineNum: 7 }), 200)
     assert.equal(clamp.budgetFor({ ...userItem, lineNum: 100 }), 200)
     assert.equal(clamp.budgetFor({ kind: 'assistant_message' }), null)
@@ -53,8 +52,6 @@ test('the viewport budget applies to all user history, and follows list resizes'
     assert.equal(clamp.budgetFor(userItem), 120)
     height.value = 0
     assert.equal(clamp.budgetFor(userItem), 120)
-    enabled.value = false
-    assert.equal(clamp.budgetFor(userItem), null)
 })
 
 test('a keyboard resize keeps text at the reading offset in a collapsed message', () => {

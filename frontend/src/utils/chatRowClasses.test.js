@@ -165,7 +165,7 @@ function mountList(t, slot, { events, buffer = 100000, memo = events }) {
         ? { events: true, headShown: item => item.isExpanded || groupReveal.isHeadLeaving(item.lineNum) }
         : { events: false, headShown: item => item.isExpanded }
     const counts = { itemClass: 0, itemMemo: 0 }
-    // Anchor mode off: no row is clamped.
+    // No clamp budget yet.
     const userMessageClamp = { budgetFor: () => null, isExpanded: () => false, toggle() {} }
     const rowClass = (item, neighbors) => { counts.itemClass++; return chatRowClasses(item, neighbors, options) }
     const bindings = { eventRunEdges: Vue.computed(() => new Map()), props: { projectId: 'p', sessionId: 's', parentSessionId: null },

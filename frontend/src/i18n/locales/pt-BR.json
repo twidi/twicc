@@ -3428,8 +3428,6 @@
     "settings.projectless.inAllProjects.label": "Incluir as sessões sem projeto em “Todos os projetos”",
     "settings.projectless.inAllProjects.hint": "Vale para a lista de sessões da barra lateral quando o filtro “Todos os projetos” está selecionado.",
     "settings.sessions.autoUnpinOnArchive.label": "Desafixar ao arquivar",
-    "settings.sessions.anchorSentMessage.label": "Ancorar minha mensagem ao enviar (experimental)",
-    "settings.sessions.anchorSentMessage.hint": "Ao enviar uma mensagem, a borda inferior dela se alinha ao centro da área visível do chat. O chat acompanha cada bloco de texto do assistente até que a primeira linha chegue ao topo. Você pode expandir e recolher mensagens longas do usuário.",
     "settings.sessions.cache.hint": "Número de sessões mantidas na memória para mudar entre elas instantaneamente.",
     "settings.sessions.cache.label": "Cache de sessões ({count})",
     "settings.sessions.compactList.label": "Lista compacta de sessões",

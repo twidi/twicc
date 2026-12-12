@@ -29,8 +29,7 @@ function mount(t, { height = 140 } = {}) {
         scrollerRef, inlineContext, store, LOAD_BUFFER: 50, LOAD_DEBOUNCE_MS,
         setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
         scrollToBottomUntilStable: () => corrections.push(true),
-        // Anchor mode off: the gap load follows the bottom as before.
-        followsBottom: () => true, sendAnchor: { onScroll() {} }, keyboardScroll: { isRestoring: () => false },
+        followsBottom: () => !!props.parentSessionId, sendAnchor: { onScroll() {} }, keyboardScroll: { isRestoring: () => false },
         assistantTextFollow: { onLayout() {}, onScroll() {} } }
     const app = renderer.createApp({ setup() {
         api = new Function(...Object.keys(dependencies), `${block}; return { onScrollerUpdate, executePendingLoad, onGapScroll }`)(...Object.values(dependencies))
@@ -163,6 +162,7 @@ for (const opportunity of ['measured update', 'scroll']) {
 for (const navigation of ['user input', 'explicit navigation']) {
     test(`gap settlement does not override ${navigation} during the request`, async t => {
         const v = mount(t)
+        v.props.parentSessionId = 'parent'
         v.api.onScrollerUpdate(range); await debounce(v)
         v.viewport.revision++
         v.viewport.top -= 60
@@ -172,15 +172,19 @@ for (const navigation of ['user input', 'explicit navigation']) {
         assert.equal(v.corrections.length, 0)
     })
 }
-test('gap growth still follows the bottom when no newer scroll intent exists', async t => {
-    const v = mount(t)
-    v.api.onScrollerUpdate(range); await debounce(v)
-    v.viewport.scrollHeight += 200
-    v.requests[0].resolve(true); await flush()
-    assert.equal(v.corrections.length, 1)
-})
+for (const parentSessionId of [null, 'parent']) {
+    test('gap growth follows the bottom only in subagents (parent ' + parentSessionId + ')', async t => {
+        const v = mount(t)
+        v.props.parentSessionId = parentSessionId
+        v.api.onScrollerUpdate(range); await debounce(v)
+        v.viewport.scrollHeight += 200
+        v.requests[0].resolve(true); await flush()
+        assert.equal(v.corrections.length, parentSessionId ? 1 : 0)
+    })
+}
 test('a stale bottom observer cannot turn an upper-history gap into bottom navigation', async t => {
     const v = mount(t)
+    v.props.parentSessionId = 'parent'
     v.viewport.top = 0
     v.api.onScrollerUpdate(range); await debounce(v)
     v.requests[0].resolve(true); await flush()
@@ -190,6 +194,7 @@ test('a stale bottom observer cannot turn an upper-history gap into bottom navig
 
 test("history loading preserves a reader inside the observer's near-bottom zone", async t => {
     const v = mount(t)
+    v.props.parentSessionId = 'parent'
     v.viewport.top -= 50
     v.api.onScrollerUpdate(range); await debounce(v)
     v.viewport.scrollHeight += 200

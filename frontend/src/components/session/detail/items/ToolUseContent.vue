@@ -266,9 +266,6 @@ const sessionActive = inject('sessionActive', ref(true))
 // result polling short-circuit off. The SPA never provides it.
 const transcriptFrozen = inject('transcriptFrozen', ref(false))
 
-// Request scroll-to-bottom from SessionItemsList (for auto-open expansion)
-const requestScrollToBottomIfNeeded = inject('requestScrollToBottomIfNeeded', null)
-
 // Computed for display: single result or array of multiple.
 // While we haven't reached the helper's ``requiredDisplayCount`` yet,
 // we pretend there's no result so the UI keeps showing the
@@ -579,10 +576,6 @@ let hasAutoOpened = false
 watch(shouldAutoOpen, (val) => {
     if (val && !hasAutoOpened && !isOpen.value) {
         hasAutoOpened = true
-        // Request scroll-to-bottom BEFORE expanding so the anchor sentinel is
-        // in view; native scroll anchoring then keeps the viewport at the
-        // bottom as the item height grows during the auto-open expansion.
-        requestScrollToBottomIfNeeded?.()
         isOpen.value = true
         // Always skip animation for auto-open (whether during setup or after mount).
         // The user should see the diff appear instantly, not animate open.

@@ -12,10 +12,9 @@ assert.ok(start >= 0 && end > start, 'parent resume source is available')
 const parentResume = new Function('watch', 'nextTick', 'unref', 'scrollerRef', 'visualItems', 'scrollToBottomUntilStable', `
     let itemCountAtDeactivation = null
     let wasNearBottomAtDeactivation = false
-    let savedScrollAnchor = null
     let scrollIntent = 0, scrollIntentAtDeactivation = null
-    // Anchor mode off: the resume follows the bottom as before.
-    const anchorMode = { value: false }, followsBottom = () => true
+    // Subagent lists follow the bottom on resume.
+    const isMainChat = { value: false }, followsBottom = () => true
     const sendAnchor = { anchor: { value: null }, onResume() {}, isApplied: () => false, isApplying: () => false }
     const placeAtBottomOrAnchor = scrollToBottomUntilStable
     ${source.slice(start, end)}
@@ -26,9 +25,8 @@ const parentResume = new Function('watch', 'nextTick', 'unref', 'scrollerRef', '
             scrollIntentAtDeactivation = scrollIntent
             itemCountAtDeactivation = count
             wasNearBottomAtDeactivation = nearBottom
-            savedScrollAnchor = { index: 5, key: 'row-5', offset: 0 }
         },
-        saved: () => ({ itemCountAtDeactivation, wasNearBottomAtDeactivation, savedScrollAnchor }),
+        saved: () => ({ itemCountAtDeactivation, wasNearBottomAtDeactivation }),
     }
 `)
 
@@ -86,7 +84,6 @@ test('hidden reactivation keeps the bottom override until the exposed scroller a
     view.parent.handlePostResume()
     assert.equal(view.bottomAttempts(), 0)
     assert.equal(view.parent.saved().itemCountAtDeactivation, 10)
-    assert.ok(view.parent.saved().savedScrollAnchor)
 
     view.container.clientHeight = 200
     view.child.resume()
@@ -96,7 +93,7 @@ test('hidden reactivation keeps the bottom override until the exposed scroller a
     assert.equal(view.bottomAttempts(), 1)
     assert.equal(view.container.scrollTop, 240)
     assert.deepEqual(view.parent.saved(), {
-        itemCountAtDeactivation: null, wasNearBottomAtDeactivation: false, savedScrollAnchor: null,
+        itemCountAtDeactivation: null, wasNearBottomAtDeactivation: false,
     })
 
     view.parent.handlePostResume()

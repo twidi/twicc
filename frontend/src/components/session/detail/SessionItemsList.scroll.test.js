@@ -98,7 +98,7 @@ for (const staleBottom of [false, true]) test(`native scroll before RAF retains 
     const scrollerRef = ref(null), component = virtualScroller(), bottomJumps = []
     const begin = source.indexOf('// Event structural scroll transaction.'), end = source.indexOf('// End event structural scroll transaction.', begin)
     const dependencies = { ...eventScroll, watch, nextTick, unref, displayItems, scrollerRef,
-        sessionActive: ref(true), props: { sessionId: 's', viewActive: true }, anchorMode: ref(false), scrollToBottomUntilStable: () => bottomJumps.push('bottom') }
+        sessionActive: ref(true), props: { sessionId: 's', viewActive: true }, isMainChat: ref(false), scrollToBottomUntilStable: () => bottomJumps.push('bottom') }
     app = renderer.createApp({ setup() {
         new Function(...Object.keys(dependencies), `let scrollIntent=0; ${source.slice(begin, end)}`)(...Object.values(dependencies))
         return () => h(component, { ref: scrollerRef, items: displayItems.value, itemKey: row => row.lineNum, minItemHeight: 50 })
@@ -128,7 +128,7 @@ function structuralView(t, { bottom = false, suspended = false } = {}) {
         getScrollRevision: () => 0, isAtBottom: () => bottom, suspended, scrollToAnchor: anchor => jumps.push(anchor),
         getScrollState: () => ({ clientHeight: 100 }) }
     const dependencies = { ...eventScroll, watch, nextTick, unref, displayItems: rows, scrollerRef: shallowRef(scroller),
-        sessionActive: ref(true), props: { sessionId: 's', viewActive: true }, anchorMode: ref(false), scrollToBottomUntilStable: () => jumps.push('bottom') }
+        sessionActive: ref(true), props: { sessionId: 's', viewActive: true }, isMainChat: ref(false), scrollToBottomUntilStable: () => jumps.push('bottom') }
     const scope = effectScope(); t.after(() => scope.stop())
     const api = scope.run(() => new Function(...Object.keys(dependencies), `let scrollIntent=0; ${source.slice(start, end)};
         return { navigate: () => scrollIntent++ }`)(...Object.values(dependencies)))

@@ -48,7 +48,7 @@ function isHidden(scroller) {
 /**
  * @param {Object} options
  * @param {import('vue').Ref<string>} options.sessionId
- * @param {import('vue').Ref<boolean>} options.enabled - The anchorSentMessage setting.
+ * @param {import('vue').Ref<boolean>} options.enabled - True for a main chat. Subagents have no composer.
  * @param {import('vue').Ref<Object|null>} options.scrollerRef - The VirtualScroller instance.
  * @param {Object} options.store - The data store (localState.sendAnchors).
  */

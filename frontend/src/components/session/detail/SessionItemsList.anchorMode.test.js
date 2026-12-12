@@ -1,6 +1,4 @@
-// Anchor mode wiring (docs/plans/2026-12-04-anchor-sent-message-design.md §B2-§B5): a source
-// drift test. Each follow-the-bottom path has an exact gated form; every placement at the
-// bottom goes through the send anchor; the scroller receives the tail and the follow switch.
+// Main chat wiring. The composable tests cover the scroll geometry.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -25,43 +23,12 @@ function blockFrom(marker, endMarker) {
     return source.slice(start, end + endMarker.length)
 }
 
-const FOLLOW_GATES = [
-    // Session watcher, same session (a session-object replacement)
-    'if (!followsBottom() || (!isAutoScrollingToBottom.value && !scroller.isAtBottom())) return',
-    // Length watcher
-    'const shouldAutoScroll = followsBottom() && (isAutoScrollingToBottom.value || scroller.isAtBottom())',
-    // requestScrollToBottomIfNeeded
-    'if (followsBottom() && (isAutoScrollingToBottom.value || scroller.isAtBottom()))',
-    // executePendingLoad
-    'const wasAtBottom = followsBottom() && owner.scroller.isAtBottom()',
-    // onDeactivated
-    'wasNearBottomAtDeactivation = scroller ? followsBottom() && scroller.isAtBottom() : false',
-    // Streaming swap hook
-    'if (followsBottom() && scroller.isAtBottom()) return',
-]
-
-test('each follow gate has its exact anchor-mode form', () => {
-    for (const gate of FOLLOW_GATES) {
-        assert.equal(source.split(gate).length - 1, 1, `exactly one: ${gate}`)
+test('only main chats anchor sends and follow assistant text', () => {
+    assert.ok(source.includes('const isMainChat = computed(() => !props.parentSessionId)'))
+    assert.ok(source.includes('const followsBottom = () => !isMainChat.value'))
+    for (const helper of ['useSendAnchor', 'useAssistantTextFollow']) {
+        assert.match(blockFrom(helper + '({', '})'), /enabled: isMainChat/)
     }
-    const others = source.split('\n').filter(line => line.includes('isAtBottom()')
-        && !FOLLOW_GATES.some(gate => line.includes(gate)) && !line.includes('isAtBottom: () =>'))
-    assert.deepEqual(others, [], 'no other follow path reads isAtBottom()')
-    const footer = blockFrom('provideFooterMotion({', '\n})')
-    assert.match(footer, /isAtBottom: \(\) =>/)
-    assert.match(footer, /pinEnabled:/, 'the footer pin reads isAtBottom only when pinEnabled')
-})
-
-test('anchor mode and its helpers have their exact forms', () => {
-    assert.ok(source.includes('const anchorMode = computed(() => settingsStore.isAnchorSentMessageEnabled && !props.parentSessionId)'))
-    assert.ok(source.includes('const followsBottom = () => !anchorMode.value'))
-    assert.ok(source.includes("useSendAnchor({ sessionId: toRef(props, 'sessionId'), enabled: anchorMode, scrollerRef, store })"))
-})
-
-test('the footer pin is off in anchor mode', () => {
-    const footer = blockFrom('provideFooterMotion({', '\n})')
-    const pin = footer.split('\n').find(line => line.includes('pinEnabled:'))
-    assert.ok(pin.includes('!anchorMode.value'), pin)
 })
 
 test('placements go through placeAtBottomOrAnchor', () => {
@@ -73,6 +40,7 @@ test('placements go through placeAtBottomOrAnchor', () => {
     const sessionWatcher = blockFrom('watch([() => props.sessionId, session', '}, { immediate: true })')
     assert.match(sessionWatcher, /await placeAtBottomOrAnchor\(\{ isInitial: isFirstLoad \}\)/)
     assert.doesNotMatch(sessionWatcher, /scrollToBottomUntilStable\(/)
+    assert.ok(sessionWatcher.includes('if (!isFirstLoad && !sessionChanged) return'))
 })
 
 test('placeAtBottomOrAnchor keeps a scrolled anchor, applies a live one, and falls back to the bottom', () => {
@@ -98,9 +66,9 @@ test('a send applies the anchor after stopping every bottom-follow operation', (
 test('a send made while the list is inactive is applied on return', () => {
     const body = functionSource('handlePostResume')
     assert.match(body, /followsBottom\(\)\s+&& itemCountAtDeactivation !== null/,
-        'the setting turned on while inactive never follows the bottom on return')
+        'only subagents follow the bottom on return')
     assert.match(body, /sendAnchor\.onResume\(\)/)
-    assert.match(body, /anchorMode\.value && !sendAnchor\.isApplying\(\) && sendAnchor\.anchor\.value && !sendAnchor\.isApplied\(\)/)
+    assert.match(body, /isMainChat\.value && !sendAnchor\.isApplying\(\) && sendAnchor\.anchor\.value && !sendAnchor\.isApplied\(\)/)
     assert.match(body, /placeAtBottomOrAnchor\(\)/)
 })
 
@@ -129,15 +97,15 @@ test('the VirtualScroller receives the tail and the follow switch', () => {
     assert.ok(source.includes(':tail-content-below="keyboardScroll.tailContentBelow"'))
     const template = source.slice(source.indexOf('<template>'))
     assert.doesNotMatch(template, /tailHeight\.value/, 'the list render never reads the tail value')
-    assert.ok(source.includes(':follow-bottom="!anchorMode"'))
+    assert.ok(source.includes(':follow-bottom="!isMainChat"'))
 })
 
-test('the event transaction is skipped in anchor mode', () => {
+test('the event transaction is skipped in the main chat', () => {
     const transaction = blockFrom('// Event structural scroll transaction.', '// End event structural scroll transaction.')
     const watcherStart = transaction.indexOf('watch(displayItems, (next, previous) => {')
     assert.ok(watcherStart >= 0)
     const firstLine = transaction.slice(watcherStart).split('\n')[1].trim()
-    assert.equal(firstLine, 'if (anchorMode.value) return')
+    assert.equal(firstLine, 'if (isMainChat.value) return')
 })
 
 test('unmount keeps an optimistic main-chat anchor until the store can confirm its row', () => {
@@ -146,9 +114,9 @@ test('unmount keeps an optimistic main-chat anchor until the store can confirm i
     assert.match(cleanup, /store\.endSendAnchor\(props\.sessionId\)/)
 })
 
-test('the streaming swap restore keeps the anchor applied in anchor mode', () => {
+test('the streaming swap restore keeps the anchor applied in the main chat', () => {
     const hook = blockFrom("if (name !== '_retireStreamingBlocks') return", '\n})')
-    assert.ok(hook.includes('if (anchorMode.value) sendAnchor.writeKeepingApplied(() => scroller.setScrollTop(saved))'))
+    assert.ok(hook.includes('if (isMainChat.value) sendAnchor.writeKeepingApplied(() => scroller.setScrollTop(saved))'))
     assert.equal(hook.split('setScrollTop(').length - 1, 2, 'no other write in the swap restore')
 })
 
@@ -223,8 +191,8 @@ test('placeAtBottomOrAnchor: a superseded apply leaves the newer anchor alone', 
     assert.deepEqual(v.calls, ['apply'], 'neither ends the new anchor nor scrolls')
 })
 
-test('the anchor-mode rows watcher skips a recompute that keeps the same row keys', () => {
-    assert.ok(source.includes('if (!anchorMode.value || sameRowKeys(previous, next)) return'))
+test('the main chat rows watcher skips a recompute that keeps the same row keys', () => {
+    assert.ok(source.includes('if (!isMainChat.value || sameRowKeys(previous, next)) return'))
     const sameRowKeys = new Function(`${functionSource('sameRowKeys')}; return sameRowKeys`)()
     const rows = keys => keys.map(lineNum => ({ lineNum }))
     assert.equal(sameRowKeys(rows([1, 2, -2001]), rows([1, 2, -2001])), true)

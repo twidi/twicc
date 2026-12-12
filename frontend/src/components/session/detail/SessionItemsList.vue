@@ -12,7 +12,8 @@ import { useResizeObserver } from '@vueuse/core'
 import { collectMissingScrollerLines, sameScrollerLoadCandidates } from '../../../utils/scrollerLoadWindow.js'
 import { EDGE_TOLERANCE } from '../../../utils/scrollEdges.js'
 import { useDataStore } from '../../../stores/data'
-import { DISPLAY_MODE, PROCESS_STATE, SYNTHETIC_ITEM } from '../../../constants'
+import { DISPLAY_MODE, PROCESS_STATE } from '../../../constants'
+import { DOCKED_LIVE_KINDS } from '../../../utils/chatBlocks.js'
 import { createProjectDirectoryStatus, PROJECT_DIRECTORY_STATUS } from '../../../utils/projectDirectoryStatus.js'
 import { useSettingsStore } from '../../../stores/settings'
 import { apiFetch } from '../../../utils/api'
@@ -95,9 +96,7 @@ const emit = defineEmits(['needs-title'])
 // KeepAlive active state (provided by SessionView)
 const sessionActive = inject('sessionActive', ref(true))
 
-// Track whether items were added while the session was inactive,
-// and whether the user was near the bottom before deactivation.
-// Used on reactivation to decide if we should auto-scroll to bottom.
+// Only subagents follow new rows on resume. Manual navigation cancels that follow.
 let scrollIntent = 0
 let scrollIntentAtDeactivation = null
 function noteScrollIntent() {
@@ -106,13 +105,6 @@ function noteScrollIntent() {
 }
 let itemCountAtDeactivation = null
 let wasNearBottomAtDeactivation = false
-
-// Saved scroll anchor for KeepAlive restore.
-// Acts as a safety net: the VirtualScroller's composable handles suspend/resume
-// internally via v-show, but SessionItemsList also captures the anchor in case
-// the VirtualScroller needs to be restored from this level (e.g., if items changed
-// while inactive and the composable's anchor is stale).
-let savedScrollAnchor = null
 
 // Pending scroll-to-bottom operation deferred because the scroller container was
 // hidden (e.g., chat tab panel has display:none when navigating directly to /files).
@@ -223,18 +215,17 @@ const isProjectlessRootProject = computed(() => project.value?.projectless_root 
 const providerLabel = computed(() => getProviderLabel(session.value?.provider))
 const settingsStore = useSettingsStore()
 
-// Anchor mode (docs/plans/2026-12-04-anchor-sent-message-design.md §B): the setting replaces
-// follow-the-bottom on a main session. The sent bubble ends halfway down the visible chat.
-const anchorMode = computed(() => settingsStore.isAnchorSentMessageEnabled && !props.parentSessionId)
-const followsBottom = () => !anchorMode.value
-const sendAnchor = useSendAnchor({ sessionId: toRef(props, 'sessionId'), enabled: anchorMode, scrollerRef, store })
+// Main chats anchor sends. Only subagents follow the bottom.
+const isMainChat = computed(() => !props.parentSessionId)
+const followsBottom = () => !isMainChat.value
+const sendAnchor = useSendAnchor({ sessionId: toRef(props, 'sessionId'), enabled: isMainChat, scrollerRef, store })
 const keyboardScroll = useChatKeyboardScroll({
     scrollerRef, sendAnchor, followsBottom, sessionId: toRef(props, 'sessionId'),
     active: computed(() => props.viewActive && sessionActive.value),
     onSettled: () => assistantTextFollow.onViewportRestored(),
 })
 const userMessageClamp = useUserMessageClamp({
-    enabled: computed(() => settingsStore.isAnchorSentMessageEnabled), scrollerRef, sendAnchor, onItemResized,
+    scrollerRef, sendAnchor, onItemResized,
     readingRow: keyboardScroll.readingRow,
 })
 store.$onAction(({ name, args: [sessionId, from, to] }) => {
@@ -264,15 +255,12 @@ const items = computed(() => store.getSessionItems(props.sessionId))
 
 // Visual items (filtered by display mode and expanded groups)
 const sessionRows = computed(() => store.getSessionVisualItems(props.sessionId))
-const activityKinds = new Set([SYNTHETIC_ITEM.STARTING_ASSISTANT_MESSAGE.kind,
-    SYNTHETIC_ITEM.WORKING_ASSISTANT_MESSAGE.kind, SYNTHETIC_ITEM.BACKGROUND_WORK_STATUS.kind])
 const dockedActivityIndex = computed(() => {
-    if (!settingsStore.isAnchorSentMessageEnabled) return -1
     // The store appends live activity after the transcript. Only inspect the
     // tail, including streaming rows and any interleaved timeline events.
     const rows = sessionRows.value
     for (let i = rows.length - 1; i >= 0; i--) {
-        if (activityKinds.has(rows[i].syntheticKind)) return i
+        if (DOCKED_LIVE_KINDS.has(rows[i].syntheticKind)) return i
         if (rows[i].lineNum > 0) break
     }
     return -1
@@ -470,27 +458,11 @@ watch(() => props.sessionId, () => {
 // the session is inactive, nor from a session switch until the frame after the new
 // session's blocks have mounted and reshaped (this component is reused across sessions).
 // ``immediate`` arms the first mount too: the accordion init above reshapes the composer.
-// The chat stays pinned at its distance from the bottom on a main session; a subagent's
-// list never auto-scrolls, and anchor mode never follows the bottom (spec §B3: a viewport
-// change never moves the view).
 const gate = createSwitchGate()
 watch(() => props.sessionId, () => gate.arm(), { immediate: true })
-const { capturePin, footerEnter, footerLeave, vFooterEnter } = provideFooterMotion({
+const { footerEnter, footerLeave, vFooterEnter } = provideFooterMotion({
     enabled: computed(() => sessionActive.value && gate.open.value),
-    pinEnabled: computed(() => !props.parentSessionId && !anchorMode.value),
-    getScrollEl: getScrollerElement,
-    isAtBottom: () => !!scrollerRef.value?.isAtBottom(),
 })
-// A block mounts or unmounts: read the chat's gap to the bottom before the DOM changes (the
-// enter / leave motion pins it).
-watch(
-    [
-        hasPendingRequest,
-        () => !!currentGoal.value,
-    ],
-    () => capturePin(),
-    { flush: 'pre' },
-)
 
 // External footer-panel navigation (global Alt+Shift+{PageDown/PageUp}
 // shortcuts and the matching command-palette actions, routed through
@@ -582,7 +554,7 @@ let streamSwapSavedScrollTop = null  // pre-swap scrollTop while a restore is in
 const assistantTextFollow = useAssistantTextFollow({
     anchor: sendAnchor.anchor,
     sessionId: toRef(props, 'sessionId'),
-    enabled: anchorMode,
+    enabled: isMainChat,
     active: computed(() => props.viewActive && sessionActive.value),
     viewReady: () => !reveal.hidden.value && showVirtualScroller.value
         && !scrollerRef.value?.suspended && streamSwapSavedScrollTop === null && !keyboardScroll.isRestoring(),
@@ -598,7 +570,7 @@ const assistantTextFollow = useAssistantTextFollow({
 // Event structural scroll transaction.
 let pendingEventScroll = null
 watch(displayItems, (next, previous) => {
-    if (anchorMode.value) return
+    if (isMainChat.value) return
     if (!eventStructureChanged(previous, next) || pendingEventScroll) return
     const scroller = scrollerRef.value
     if (!scroller || !sessionActive.value || !props.viewActive || unref(scroller.suspended)
@@ -629,11 +601,11 @@ function sameRowKeys(previous, next) {
     return true
 }
 
-// Anchor mode: any rows change (events included, the transaction above stands aside) keeps
+// Main chat: any rows change (events included, the transaction above stands aside) keeps
 // the view still: the sent bubble at the midpoint while the anchor owns the scroll, else the
 // rows on screen (useSendAnchor captureRows / restoreRows, spec §B3).
 watch(displayItems, (next, previous) => {
-    if (!anchorMode.value || sameRowKeys(previous, next)) return
+    if (!isMainChat.value || sameRowKeys(previous, next)) return
     const scroller = scrollerRef.value
     if (!scroller || !sessionActive.value || !props.viewActive || unref(scroller.suspended)
         || scroller.getScrollState()?.clientHeight === 0) return
@@ -646,9 +618,7 @@ watch(displayItems, (next, previous) => {
     })
 }, { flush: 'pre' })
 
-// Anchor mode: a send anchors (spec §B2), even when the user scrolled up in the history.
-// Nothing follows the bottom any more; placeAtBottomOrAnchor handles a hidden panel and a
-// missing row.
+// Anchor even after a manual scroll. Placement handles hidden panels and missing rows.
 watch(() => sendAnchor.anchor.value?.seq, async (seq, previousSeq) => {
     if (seq === undefined || seq === previousSeq) return
     stopBottomFollowOperations()
@@ -777,17 +747,14 @@ onDeactivated(() => {
     entrance.clear()
 
     pendingEventScroll = null
-    scrollIntentAtDeactivation = scrollIntent
     // Rows kept back while another tab of the session was on screen arrived before this:
     // take them in before counting them (see "Deferred rows").
     takeInOffScreenRows()
-    // Capture state for reactivation: track item count and scroll position
-    itemCountAtDeactivation = visualItems.value?.length ?? null
-    const scroller = scrollerRef.value
-    wasNearBottomAtDeactivation = scroller ? followsBottom() && scroller.isAtBottom() : false
-
-    // Save scroll anchor as safety net for restoration after reactivation
-    savedScrollAnchor = scroller ? scroller.getScrollAnchor() : null
+    if (followsBottom()) {
+        scrollIntentAtDeactivation = scrollIntent
+        itemCountAtDeactivation = visualItems.value?.length ?? null
+        wasNearBottomAtDeactivation = !!scrollerRef.value?.isAtBottom()
+    }
 
     // Clear pending scroll — KeepAlive deactivation takes over via handlePostResume
     pendingScrollToBottom = null
@@ -803,7 +770,7 @@ onDeactivated(() => {
 // via suspend/resume. If the container is hidden (e.g., inactive wa-tab-panel),
 // resume is deferred until the container becomes visible.
 //
-// SessionItemsList adds one override on top: if items were added while inactive
+// Subagent override: if items were added while inactive
 // and the user was near bottom, scroll to bottom instead of restoring the anchor.
 // This must also be deferred if the container is not yet visible.
 onActivated(() => {
@@ -835,8 +802,7 @@ watch(
 )
 
 /**
- * Apply post-resume logic: scroll to bottom if items were added while inactive
- * and the user was near bottom. Only acts if the scroller is not suspended
+ * Resume a main chat send or follow new subagent rows. Only acts if the scroller is not suspended
  * (i.e., the composable has completed its resume and the container is visible).
  */
 function handlePostResume() {
@@ -858,7 +824,7 @@ function handlePostResume() {
     // A send made while this list was KeepAlive-inactive (onDeactivated cleared
     // pendingScrollToBottom): apply its anchor now. Not while an apply runs: the
     // became-visible path may own it already.
-    if (anchorMode.value && !sendAnchor.isApplying() && sendAnchor.anchor.value && !sendAnchor.isApplied()) {
+    if (isMainChat.value && !sendAnchor.isApplying() && sendAnchor.anchor.value && !sendAnchor.isApplied()) {
         placeAtBottomOrAnchor()
     }
 
@@ -866,7 +832,6 @@ function handlePostResume() {
     itemCountAtDeactivation = null
     scrollIntentAtDeactivation = null
     wasNearBottomAtDeactivation = false
-    savedScrollAnchor = null
 }
 
 /**
@@ -893,9 +858,7 @@ function onScrollerBecameVisible() {
 // such session while the page is hidden (stores/data.js registerVisualItemsView). This
 // list shows its session while it is on screen and KeepAlive-active, and takes in the
 // rows it missed when it shows again: they arrived while it was off screen, so they do
-// not enter, and a list shown again does not follow them to the bottom (handlePostResume
-// decides on a reactivation). The page showing again is different: a visible list
-// followed its rows while the page was hidden.
+// not enter. Only subagents can follow these rows on resume or page visibility changes.
 const keptActive = ref(true)
 onActivated(() => { keptActive.value = true })
 onDeactivated(() => { keptActive.value = false })
@@ -904,7 +867,7 @@ onDeactivated(() => { keptActive.value = false })
 let deferredRows = null
 function adoptDeferredRows({ follow }) {
     entrance.resetBaseline()
-    deferredRows = follow ? null : visualItems.value
+    deferredRows = !follow && followsBottom() ? visualItems.value : null
 }
 const visualItemsView = { onDeferredRecompute: () => adoptDeferredRows({ follow: true }) }
 let shownSessionId = null
@@ -921,12 +884,8 @@ watch([() => props.sessionId, () => props.viewActive && sessionActive.value && k
 onBeforeUnmount(() => {
     if (shownSessionId !== null) store.unregisterVisualItemsView(shownSessionId, visualItemsView)
 })
-// On leaving. A list off screen behind another tab of its session let its rows wait, where
-// a list never deferred had them before KeepAlive cached it: the deactivation counts them,
-// and handlePostResume compares on return. (Its container is hidden, so its scroller
-// suspended long before, with the rows of then, in both cases.) A list on screen behind a
-// hidden page keeps them waiting: a list never deferred followed them to the bottom, and on
-// return handlePostResume, counting them as new, does the same.
+// Before deactivation, adopt rows hidden by a different tab of this session.
+// A subagent must count these as seen, unlike rows deferred by a hidden page.
 function takeInOffScreenRows() {
     if (!props.viewActive && store.flushDeferredVisualItems(props.sessionId)) adoptDeferredRows({ follow: false })
 }
@@ -1071,16 +1030,8 @@ watch([() => props.sessionId, session, () => session.value?.draft, () => session
         // Subagent tabs open at the top — skip scroll-to-bottom
         if (props.parentSessionId) return
 
-        // A session-object replacement (same id, items already loaded — e.g. the
-        // reconciliation's loadSessions after a WebSocket reconnect) is not an
-        // opening: follow the bottom only when the user was already there, exactly
-        // like live-arriving items. Only a real opening scrolls unconditionally.
-        // Anchor mode never follows the bottom.
-        if (!isFirstLoad && !sessionChanged) {
-            const scroller = scrollerRef.value
-            if (!scroller) return
-            if (!followsBottom() || (!isAutoScrollingToBottom.value && !scroller.isAtBottom())) return
-        }
+        // A same-session refresh (e.g. on reconnect) must leave the reader in place.
+        if (!isFirstLoad && !sessionChanged) return
 
         // Scroll to end of session (with retry until stable)
         // Mark as initial scroll to hide scroller until positioned (only on first load)
@@ -1193,22 +1144,15 @@ watch(
     { immediate: true },
 )
 
-/**
- * Watch for new items being added to the session.
- * Auto-scrolls to bottom if user was near bottom (or already auto-scrolling).
- *
- * Uses a pre-flush watcher to capture "wasNearBottom" state BEFORE Vue updates the DOM,
- * then scrolls after the DOM update if needed.
- */
+// Subagents follow new rows when already at the bottom. Main chats do not
+// subscribe to length changes or scan the transcript for events here.
 watch(
-    () => visualItems.value?.length,
+    () => followsBottom() ? visualItems.value?.length : null,
     async (newLength, oldLength) => {
         // Rows a list shown again takes in did not arrive now (see "Deferred rows").
         const adopted = deferredRows
         deferredRows = null
         if (visualItems.value === adopted) return
-        // The displayItems transaction owns event-related structure changes.
-        if (visualItems.value.some(isSessionEvent) || displayItems.value.some(isSessionEvent)) return
         // Only handle additions (not initial load or removals)
         if (!newLength || !oldLength || newLength <= oldLength) return
 
@@ -1219,16 +1163,11 @@ watch(
         const scroller = scrollerRef.value
         if (!scroller) return
 
-        // Check if we should auto-scroll (never in anchor mode):
-        // 1. We're currently in the middle of an auto-scroll operation, OR
-        // 2. User was near the bottom before the new items arrived
-        const shouldAutoScroll = followsBottom() && (isAutoScrollingToBottom.value || scroller.isAtBottom())
-
-        if (shouldAutoScroll) {
-            // Wait for Vue to render the new items
-            await nextTick()
-            scrollToBottomUntilStable()
-        }
+        if (!isAutoScrollingToBottom.value && !scroller.isAtBottom()) return
+        // The displayItems transaction owns event-related structure changes.
+        if (visualItems.value.some(isSessionEvent) || displayItems.value.some(isSessionEvent)) return
+        await nextTick()
+        scrollToBottomUntilStable()
     }
 )
 
@@ -1256,12 +1195,9 @@ watch(
  * Any manual scroll gesture aborts the restore: the user's move is a newer
  * intent than the saved position.
  *
- * The restore alone proved insufficient: within the clamped window, unrelated
- * watchers (session_updated, new items) read the phantom at-bottom state and
- * legitimately scroll to the bottom on their own. The height floor applied in
- * the after() hook is therefore the primary defense -- it prevents the dip
- * (and thus the phantom state) from ever existing; the capture/restore below
- * remains as a safety net.
+ * The height floor in the after() hook prevents the dip. Otherwise a subagent
+ * could follow new rows while the bottom observer still reports the clamped
+ * position. The capture and restore remain a safety net.
  */
 let streamSwapSeq = 0                // only the latest swap performs the restore
 
@@ -1298,7 +1234,7 @@ store.$onAction(({ name, args, after }) => {
     if (!scroller) return
     const state = scroller.getScrollState()
     if (!state || state.clientHeight === 0) return
-    // At the bottom, native bottom-follow owns the scroll. In anchor mode the
+    // At the bottom, native bottom-follow owns the scroll. In a main chat the
     // text follow resumes after the replacement has restored the reading position.
     if (followsBottom() && scroller.isAtBottom()) return
 
@@ -1361,8 +1297,8 @@ store.$onAction(({ name, args, after }) => {
             for (let frame = 0; frame < STREAM_SWAP_HOLD_FRAMES; frame++) {
                 if (seq !== streamSwapSeq) return
                 if (userTookOver) break
-                // Anchor mode: a list restore, not a user scroll since the anchor applied.
-                if (anchorMode.value) sendAnchor.writeKeepingApplied(() => scroller.setScrollTop(saved))
+                // Main chat: a list restore, not a user scroll since the anchor applied.
+                if (isMainChat.value) sendAnchor.writeKeepingApplied(() => scroller.setScrollTop(saved))
                 else scroller.setScrollTop(saved)
                 await nextFrame()
             }
@@ -1701,18 +1637,17 @@ async function executePendingLoad() {
     gapRetryPending = false
     const current = () => gapRequest === owner && owner.generation === gapGeneration && canLoadGap() &&
         scrollerRef.value === owner.scroller
-    const scrollRevision = owner.scroller.getScrollRevision()
-    const initialState = owner.scroller.getScrollState()
-    // History loading preserves an actual bottom position. The observer's 150px
-    // "near bottom" zone also contains readers who have started scrolling up.
-    const wasAtBottom = followsBottom() && owner.scroller.isAtBottom() &&
-        initialState.scrollHeight - initialState.scrollTop - initialState.clientHeight <= 5
+    // Only subagents follow history growth, and only at the actual bottom.
+    // The observer also reports readers up to 150px above it.
+    const initialState = followsBottom() && owner.scroller.isAtBottom() ? owner.scroller.getScrollState() : null
+    const wasAtBottom = initialState && initialState.scrollHeight - initialState.scrollTop - initialState.clientHeight <= 5
+    const scrollRevision = wasAtBottom ? owner.scroller.getScrollRevision() : null
     const ownsScroll = () => current() && owner.scroller.getScrollRevision() === scrollRevision
     let succeeded = false
     try {
         await store.loadSessionItemsRanges(props.projectId, props.sessionId, lineNumsToRanges(lines), props.parentSessionId)
         succeeded = true
-        if (ownsScroll() && wasAtBottom) {
+        if (wasAtBottom && ownsScroll()) {
             const state = owner.scroller.getScrollState()
             if (state.scrollHeight - state.scrollTop - state.clientHeight > 5) {
                 await nextTick()
@@ -1997,20 +1932,6 @@ provide('markdownFileLinks', {
     }),
     openFile: openMarkdownFileLink,
     downloadFile: downloadMarkdownFileLink,
-})
-
-// Provide a function for child components (e.g., ToolUseContent) to request
-// scroll-to-bottom when they are about to expand (auto-open diffs, etc.).
-// Native scroll anchoring on the sentinel keeps us pinned during the expansion
-// animation; the explicit scroll-to-bottom call brings us back to the sentinel
-// in case rendering jitter pushed it slightly out of view.
-provide('requestScrollToBottomIfNeeded', () => {
-    if (props.parentSessionId) return // Subagent sessions don't auto-scroll
-    const scroller = scrollerRef.value
-    if (!scroller) return
-    if (followsBottom() && (isAutoScrollingToBottom.value || scroller.isAtBottom())) {
-        scrollToBottomUntilStable()
-    }
 })
 
 function handleSearchTerms(terms) {
@@ -2605,12 +2526,12 @@ defineExpose({
                     :prevent-auto-scroll-to-bottom="!!parentSessionId"
                     :tail-height="keyboardScroll.tailHeight"
                     :tail-content-below="keyboardScroll.tailContentBelow"
-                    :follow-bottom="!anchorMode"
+                    :follow-bottom="!isMainChat"
                     :item-class="rowClass"
                     :item-style="rowStyle"
                     :item-memo="rowMemo"
                     class="session-items"
-                    :class="{ 'initial-scrolling': reveal.hidden.value, 'user-message-clamp-enabled': settingsStore.isAnchorSentMessageEnabled }"
+                    :class="{ 'initial-scrolling': reveal.hidden.value }"
                     @update="onScrollerUpdate"
                     @scroll="onGapScroll"
                     @user-scroll="onUserScroll"
@@ -2965,11 +2886,7 @@ defineExpose({
        row is wider than the scroller (wide content scrolls inside its own card). */
     overflow-x: hidden;
     transition: opacity var(--motion-dur-2) var(--motion-ease);
-}
-
-/* Expanding can introduce a scrollbar. Reserve its width so visible text keeps
-   the same line breaks before and after the toggle. */
-.session-items.user-message-clamp-enabled {
+    /* Keep line breaks stable when expanding a message adds a scrollbar. */
     scrollbar-gutter: stable;
 }
 
