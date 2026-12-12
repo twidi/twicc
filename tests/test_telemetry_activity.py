@@ -32,7 +32,7 @@ def test_old_operation_cannot_count_after_reactivation(collecting):
     assert not state.ensure_state()['days'].get(state.utc_today().isoformat(), {}).get('usage')
 
 
-@pytest.mark.parametrize('kind', ['activity', 'client'])
+@pytest.mark.parametrize('kind', ['activity', 'client', 'home'])
 def test_opt_out_between_gate_and_transaction_cannot_record(collecting, monkeypatch, kind):
     active = True
     def disable_after_read():
@@ -45,6 +45,8 @@ def test_opt_out_between_gate_and_transaction_cannot_record(collecting, monkeypa
     monkeypatch.setattr(activity, 'is_telemetry_active', disable_after_read)
     if kind == 'activity':
         activity.record_activity('manual_tts_messages')
+    elif kind == 'home':
+        activity.record_home('classic')
     else:
         activity.record_client('profile', {'browser': 'chrome', 'device_type': 'desktop', 'locale': 'en'})
     assert not state.ensure_state()['days']
@@ -129,3 +131,51 @@ def test_new_metrics_omit_pre_introduction_days(collecting):
     (6, '6-20'), (20, '6-20'), (21, '21-50'), (50, '21-50'), (51, '51-100'), (100, '51-100'), (101, '101+')])
 def test_usage_bucket_edges(value, expected):
     assert snapshot.bucket(value, snapshot.USAGE_BUCKETS) == expected
+
+
+def test_homes_deduplicate_on_the_backend_and_never_store_ids(collecting, monkeypatch):
+    writes = []
+    real_prune = activity._prune
+    monkeypatch.setattr(activity, '_prune', lambda data: writes.append(1) or real_prune(data))
+    epoch = activity.client_epoch()
+    for home in ('custom-private-home', 'custom-private-home', 'classic'):
+        activity.record_report({'epoch': epoch, 'home': home})
+    activity.record_report({'epoch': 'old', 'home': 'complete'})
+    for invalid in ('twicc-artifacts-board', '', 'x' * 101, 42, None):
+        activity.record_home(invalid)
+    day = state.ensure_state()['days'][state.utc_today().isoformat()]
+    assert len(day['homes']) == 2
+    assert len(writes) == 2  # A known home writes nothing.
+    assert 'private-home' not in orjson.dumps(day).decode()
+
+
+def test_homes_stop_at_the_top_of_the_bucket(collecting):
+    for index in range(activity.MAX_HOMES_VIEWED + 3):
+        activity.record_home(f'custom-{index}')
+    day = state.ensure_state()['days'][state.utc_today().isoformat()]
+    assert len(day['homes']) == activity.MAX_HOMES_VIEWED
+
+
+@pytest.mark.django_db(transaction=True)
+def test_homes_viewed_omit_days_before_its_own_marker(collecting):
+    today = state.utc_today()
+    st = state.ensure_state()
+    st['last_sent_date'] = (today - timedelta(days=3)).isoformat()
+    st['usage_started_date'] = (today - timedelta(days=4)).isoformat()
+    st['homes_usage_started_date'] = (today - timedelta(days=2)).isoformat()
+    st['days'] = {(today - timedelta(days=1)).isoformat(): {'homes': ['a', 'b']}}
+    payload = snapshot.build_payload(st)
+    assert 'homes_viewed_bucket' not in payload['days'][0]
+    assert payload['days'][0]['manual_summaries_bucket'] == '0'
+    assert payload['days'][1]['homes_viewed_bucket'] == '2'
+    assert 'homes' not in payload['days'][1]
+
+
+def test_upgraded_state_gets_the_homes_marker_at_upgrade_day(collecting):
+    earlier = (state.utc_today() - timedelta(days=5)).isoformat()
+    state.get_state_path().write_bytes(orjson.dumps({
+        'instance_id': 'abc', 'last_sent_date': earlier, 'usage_started_date': earlier, 'days': {},
+    }))
+    stored = state.ensure_state()
+    assert stored['usage_started_date'] == earlier
+    assert stored['homes_usage_started_date'] == state.utc_today().isoformat()

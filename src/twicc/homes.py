@@ -53,6 +53,10 @@ MAX_COLUMNS = 6
 HEIGHT_LEVELS = frozenset({"compact", "small", "large", "xlarge"})
 # The reserved home that holds the board of the Artifacts page. Never shown in a home list.
 ARTIFACTS_BOARD_HOME_ID = "twicc-artifacts-board"
+# Mirror of the ids of ``OFFICIAL_HOMES`` (``frontend/src/homes/officialHomes.js``), in
+# their order: ``DEFAULT_HOME_ID`` then ``COMPLETE_HOME_ID``. A drift test compares them.
+DEFAULT_HOME_ID = "classic"
+OFFICIAL_HOME_IDS = (DEFAULT_HOME_ID, "complete")
 WIDGET_MODULE_TYPE = "widget"
 SINGLE_WIDGET_PATH = "twicc_widget.html"
 WIDGETS_DIR_PREFIX = f"{WIDGETS_DIR_NAME}/"
@@ -222,6 +226,26 @@ def sanitize_homes_config(config: object) -> dict:
         "hiddenHomeIds": _clean_id_list(data.get("hiddenHomeIds")),
         "order": _clean_id_list(data.get("order")),
     }
+
+
+def resolve_default_home_id(config: dict) -> str:
+    """The id of the home the home page opens, from a sanitized configuration.
+
+    Mirrors ``resolveDefaultHomeId()`` over ``listHomes()``
+    (``frontend/src/homes/homeConfig.js``): the chosen home when it exists and is
+    not hidden, else the first visible home in switcher order, else the default
+    official home. Never the artifacts board.
+    """
+    hidden = set(config["hiddenHomeIds"])
+    all_ids = [*OFFICIAL_HOME_IDS, *(home["id"] for home in config["homes"] if home["id"] != ARTIFACTS_BOARD_HOME_ID)]
+    wanted = config["defaultHomeId"] or DEFAULT_HOME_ID
+    if wanted in all_ids and wanted not in hidden:
+        return wanted
+    known = set(all_ids)
+    ordered = [home_id for home_id in config["order"] if home_id in known]
+    listed = set(ordered)
+    ordered += [home_id for home_id in all_ids if home_id not in listed]
+    return next((home_id for home_id in ordered if home_id not in hidden), DEFAULT_HOME_ID)
 
 
 def read_homes_config() -> dict:

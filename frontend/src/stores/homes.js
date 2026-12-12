@@ -120,6 +120,9 @@ export const useHomesStore = defineStore('homes', {
     state: () => ({
         config: readCache(),
         currentHomeId: null,
+        // True once the backend configuration arrived in this page load: until then
+        // `config` is the localStorage cache (or the empty configuration of a new profile).
+        configReceived: false,
     }),
 
     getters: {
@@ -157,6 +160,7 @@ export const useHomesStore = defineStore('homes', {
         /** Apply the configuration pushed by the backend. */
         applyConfig(config) {
             this.config = normalizeHomesConfig(config)
+            this.configReceived = true
             writeCache(this.config)
         },
 

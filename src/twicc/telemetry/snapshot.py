@@ -34,6 +34,7 @@ from twicc.core.models import (
 from twicc.core.services.peer_messages import PEER_MESSAGE_AUTHORS
 from twicc.core.services.peer_tokens import peer_base_url
 from twicc.core.services.public_origin import usable_public_origin
+from twicc.homes import ARTIFACTS_BOARD_HOME_ID, OFFICIAL_HOME_IDS, WIDGET_MODULE_TYPE, read_homes_config, resolve_default_home_id
 from twicc.layouts import read_layouts
 from twicc.message_snippets import read_message_snippets_config
 from twicc.mcp.oauth.config import base_url as external_mcp_base_url
@@ -80,6 +81,27 @@ PROJECT_BUCKETS: tuple[tuple[int | None, str], ...] = (
     (2, "1"),
     (6, "2-5"),
     (21, "6-20"),
+    (51, "21-50"),
+    (101, "51-100"),
+    (None, "101+"),
+)
+# People have few homes: the small counts stay apart.
+HOME_BUCKETS: tuple[tuple[int | None, str], ...] = (
+    (0, "0"),
+    (2, "1"),
+    (3, "2"),
+    (4, "3"),
+    (6, "4-5"),
+    (11, "6-10"),
+    (None, "11+"),
+)
+WIDGET_BUCKETS: tuple[tuple[int | None, str], ...] = (
+    (0, "0"),
+    (2, "1"),
+    (4, "2-3"),
+    (6, "4-5"),
+    (11, "6-10"),
+    (21, "11-20"),
     (51, "21-50"),
     (101, "51-100"),
     (None, "101+"),
@@ -232,6 +254,37 @@ def count_scoped_snippets(config: dict) -> int:
     return sum(count_grouped_entries(entries) for entries in scopes.values())
 
 
+def build_homes_block(config: dict) -> dict:
+    """Homes and artifact widgets, from the sanitized ``homes.json``: no id, name or module.
+
+    The default home is the one the home page opens (official kind, or ``custom``).
+    A widget is its ``(bookmarkId, path)`` target, counted once over every stored
+    home and the artifacts board. The frontend drops the widgets of a deleted
+    bookmark only at its next write to that home, so a target counts only while
+    its bookmark exists.
+    """
+    default_home = resolve_default_home_id(config)
+    targets = {
+        (module["widget"]["bookmarkId"], module["widget"]["path"])
+        for home in config["homes"]
+        for module in home["modules"]
+        if module["type"] == WIDGET_MODULE_TYPE
+    }
+    widgets = 0
+    if targets:
+        existing = set(ArtifactBookmark.objects.filter(
+            id__in={bookmark_id for bookmark_id, _ in targets},
+        ).values_list("id", flat=True))
+        widgets = sum(1 for bookmark_id, _ in targets if bookmark_id in existing)
+    return {
+        "default_home": default_home if default_home in OFFICIAL_HOME_IDS else "custom",
+        "custom_homes_bucket": bucket(
+            sum(1 for home in config["homes"] if home["id"] != ARTIFACTS_BOARD_HOME_ID), HOME_BUCKETS,
+        ),
+        "placed_widgets_bucket": bucket(widgets, WIDGET_BUCKETS),
+    }
+
+
 def build_instance_block() -> dict:
     workspaces = read_workspaces().get("workspaces", [])
     preferences = read_synced_settings()
@@ -240,6 +293,7 @@ def build_instance_block() -> dict:
     targets = preferences.get("externalNotificationTargets", [])
     return {
         **build_configuration_block(preferences, layouts),
+        **build_homes_block(read_homes_config()),
         "twicc_version": settings.APP_VERSION,
         "python": f"{sys.version_info.major}.{sys.version_info.minor}",
         "os": {"win32": "windows"}.get(sys.platform, sys.platform),
@@ -286,7 +340,8 @@ def build_instance_block() -> dict:
     }
 
 
-def build_day_block(day: date, day_state: dict, *, include_usage: bool = False) -> dict:
+def build_day_block(day: date, day_state: dict, *, include_usage: bool = False,
+                    include_homes_usage: bool = False) -> dict:
     start = datetime.combine(day, time.min, tzinfo=UTC)
     end = start + timedelta(days=1)
 
@@ -375,6 +430,9 @@ def build_day_block(day: date, day_state: dict, *, include_usage: bool = False) 
         usage = {f'{metric}_bucket': bucket(day_state.get('usage', {}).get(metric, 0), USAGE_BUCKETS)
                  for metric in sorted(METRICS)}
         usage.update(client_payload(day_state))
+    if include_homes_usage:
+        # Distinct homes shown that day: only the count of the salted digests leaves.
+        usage["homes_viewed_bucket"] = bucket(len(day_state.get("homes", [])), HOME_BUCKETS)
     return {
         **usage,
         "date": day.isoformat(),
@@ -416,9 +474,15 @@ def build_payload(state: dict) -> dict | None:
     complete_days = complete_days[-MAX_DAY_ENTRIES:]
 
     day_states = state.get("days", {})
+    def started_before(marker: str, day: date) -> bool:
+        # A metric starts with the first complete UTC day after its marker:
+        # older blocks omit it instead of reporting false zeros.
+        return bool(state.get(marker) and day.isoformat() > state[marker])
+
     day_blocks = [build_day_block(d, day_states.get(d.isoformat(), {}),
-                 include_usage=bool(state.get('usage_started_date') and d.isoformat() > state['usage_started_date']))
-                 for d in complete_days]
+                                  include_usage=started_before('usage_started_date', d),
+                                  include_homes_usage=started_before('homes_usage_started_date', d))
+                  for d in complete_days]
 
     return {
         "schema": SCHEMA_VERSION,

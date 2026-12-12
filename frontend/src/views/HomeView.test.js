@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, reactive, ref } from 'vue'
 import { parse, compileScript, compileTemplate, compileStyle } from '@vue/compiler-sfc'
 import { cleanMaxColumns, MAX_MODULES_PER_HOME, WIDGET_MODULE_TYPE, widgetIdentity } from '../homes/homeConfig.js'
 import { MAX_COLUMNS } from '../homes/masonry.js'
@@ -21,8 +21,12 @@ const rail = elements(root).find(node => node.tag === 'SidebarRail')
 function setup(storeState = {}, homesState = {}) {
     const routes = []
     const events = []
-    const homes = {
+    const shownHomes = []
+    const watchers = []
+    // Reactive, like the Pinia store: the view's computeds follow a change made by a test.
+    const homes = reactive({
         currentHome: { id: 'classic', official: true, maxColumns: 3, modules: [] },
+        configReceived: true,
         calls: [],
         showHome(id) { this.calls.push(['showHome', id]) },
         addModule(...args) { this.calls.push(['addModule', ...args]) },
@@ -31,7 +35,7 @@ function setup(storeState = {}, homesState = {}) {
         setModuleSpan(...args) { this.calls.push(['setModuleSpan', ...args]) },
         addWidgetModule(...args) { this.calls.push(['addWidgetModule', ...args]); return 'widget-2' },
         ...homesState,
-    }
+    })
     const framePool = { mounted: [], bumps: 0, setHostMounted(value) { this.mounted.push(value) }, bumpGeometry() { this.bumps++ } }
     const widgetRequests = []
     const newSessions = []
@@ -41,7 +45,12 @@ function setup(storeState = {}, homesState = {}) {
     const bindings = Object.fromEntries(Object.keys(script.bindings).map(name => [name, {}]))
     Object.assign(bindings, {
         computed, ref, nextTick, useId: () => 'v-1',
-        watch(source, callback, options) { if (options?.immediate) callback(source()) },
+        watch(source, callback, options) {
+            const read = () => (Array.isArray(source) ? source.map(get => get()) : source())
+            watchers.push(() => callback(read()))
+            if (options?.immediate) callback(read())
+        },
+        setShownHome: id => shownHomes.push(id),
         shallowRef: ref, provide() {}, HOME_COMPOSER_DROP_TARGET: Symbol('drop'),
         useComposerDrop: () => ({ dragOverType: ref(null), onDragEnter() {}, onDragLeave() {}, onDragOver() {}, onDrop() {} }),
         useI18n: () => ({ t: key => key }),
@@ -74,7 +83,7 @@ function setup(storeState = {}, homesState = {}) {
     })
     const executable = script.content.replace(/^import .*$/gm, '').replace('export default', 'const component =')
     const state = runInNewContext(`${executable}; component.setup({}, { expose() {} })`, bindings)
-    return { state, routes, events, newSessions, hooks, weeklyReaders, homes, framePool, widgetRequests, paletteOpens: () => paletteOpens }
+    return { state, routes, events, newSessions, hooks, weeklyReaders, homes, framePool, widgetRequests, shownHomes, watchers, paletteOpens: () => paletteOpens }
 }
 
 test('Home always mounts the existing rail in Home mode without a sidebar', () => {
@@ -273,4 +282,16 @@ test('a full home disables Add a module and its tooltip says why', () => {
     assert.equal(attrs(button)[':id'], 'addModuleButtonId')
     assert.equal(attrs(tooltip)['v-if'], 'homeFull')
     assert.match(tooltip.children.map(child => child.content?.content ?? '').join(''), /home\.edit\.homeFull', \{ count: MAX_MODULES_PER_HOME \}/)
+})
+
+test('Home reports its shown home to telemetry only once the backend configuration is known', () => {
+    // The cached configuration shows `classic`; the backend one resolves to a custom home.
+    const { homes, shownHomes, watchers, hooks } = setup({}, { configReceived: false })
+    assert.deepEqual(shownHomes, [null])
+    homes.configReceived = true
+    homes.currentHome = { id: 'custom-mine', official: false, maxColumns: 3, modules: [] }
+    for (const run of watchers) run()
+    assert.deepEqual(shownHomes.filter(Boolean), ['custom-mine'], 'the cached home is never reported')
+    for (const fn of hooks.unmounted) fn()
+    assert.equal(shownHomes.at(-1), null)
 })

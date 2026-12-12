@@ -84,6 +84,9 @@
       <tr><td><code>peers_active_bucket</code></td><td><code>0</code>, <code>1</code>, <code>2-5</code>, <code>6-20</code>, <code>21+</code></td><td>peer messaging adoption; active relationships only, never their identity</td></tr>
       <tr><td><code>external_mcp</code></td><td>boolean</td><td>whether external MCP access is configured and live; no address is ever sent</td></tr>
       <tr><td><code>mcp_connections_bucket</code></td><td><code>0</code>, <code>1</code>, <code>2-5</code>, <code>6-20</code>, <code>21+</code></td><td>external MCP adoption; established, non-revoked connections only, never their identity</td></tr>
+      <tr><td><code>default_home</code></td><td><code>classic</code> / <code>complete</code> / <code>custom</code></td><td>kind of home the home page opens; never which custom home, its name, or its modules</td></tr>
+      <tr><td><code>custom_homes_bucket</code></td><td><code>0</code>, <code>1</code>, <code>2</code>, <code>3</code>, <code>4-5</code>, <code>6-10</code>, <code>11+</code></td><td>saved custom homes, excluding the official homes and the Artifacts page board; never their names or modules</td></tr>
+      <tr><td><code>placed_widgets_bucket</code></td><td><code>0</code>, <code>1</code>, <code>2-3</code>, <code>4-5</code>, <code>6-10</code>, <code>11-20</code>, <code>21-50</code>, <code>51-100</code>, <code>101+</code></td><td>distinct artifact widgets placed on any home or on the Artifacts page board, each counted once, whose bookmark still exists; never the widget, the bookmark, or where it is placed</td></tr>
 
       <tr><th colspan="3" scope="colgroup">Daily block (one per complete day)</th></tr>
       <tr><td>sessions per model &times; effort</td><td>nested counts: provider &rarr; model family &rarr; version &rarr; effort; unresolvable values read <code>unknown</code></td><td>volumetry, model adoption</td></tr>
@@ -101,6 +104,7 @@
       <tr><td><code>timeline_tts_activations_bucket</code></td><td>explicit user activations; excludes resume, reconnect, and recovery</td></tr>
       <tr><td><code>devices_count</code>, <code>devices</code></td><td>distinct observed client keys and grouped descriptions with counts; see profile limitations below</td><td>browser family and mobile/desktop, or Android app version and <code>gecko</code>/<code>webview</code> engine; no browser version or device name</td></tr>
       <tr><td><code>ui_locales</code></td><td>distinct supported UI locales used that day</td><td>language adoption, including resolved automatic language choices</td></tr>
+      <tr><td><code>homes_viewed_bucket</code></td><td><code>0</code>, <code>1</code>, <code>2</code>, <code>3</code>, <code>4-5</code>, <code>6-10</code>, <code>11+</code></td><td>distinct homes shown on the home page that day while a person was present; never which homes</td></tr>
       <tr><td>shares created</td><td>count</td><td>feature adoption</td></tr>
       <tr><td>artifact bookmarks created</td><td>count</td><td>feature adoption</td></tr>
       <tr><td>sessions spawned by other sessions</td><td>count</td><td>orchestration adoption</td></tr>
@@ -111,8 +115,8 @@
   </div>
 
   <p>
-    Most values come from the database and saved configuration. The four summary/TTS counters and
-    active client descriptions use limited instrumentation. These aggregates live in the local
+    Most values come from the database and saved configuration. The four summary/TTS counters,
+    active client descriptions and shown homes use limited instrumentation. These aggregates live in the local
     <code>telemetry.json</code> file, with no event log or new database tables. New metrics start
     with the next complete UTC day; older blocks omit them instead of reporting false zeros.
     Collection stops before notice acknowledgement and while telemetry is disabled.
@@ -122,7 +126,8 @@
   <p>
     A device here means a browser profile or Android client installation, not a physical device.
     Tabs and reloads share a random local profile key. Daily salted digests deduplicate profiles
-    locally; neither keys, digests, salts, nor raw User-Agent values reach this collector.
+    locally, and the homes shown that day the same way, so only their count leaves; neither keys,
+    home ids, digests, salts, nor raw User-Agent values reach this collector.
     Two browsers on the same computer count separately. Clearing browser storage creates a new profile.
     Identical descriptions are grouped with their exact counts.
     Web Locks serializes first key creation between tabs on HTTPS or localhost when available.

@@ -523,3 +523,102 @@ def test_build_payload_covers_complete_days_after_last_sent(project):
     }
     # "today" itself is never a complete day.
     assert today.isoformat() not in [d["date"] for d in payload["days"]]
+
+
+def _homes_config(**overrides):
+    config = {"homes": [], "defaultHomeId": None, "hiddenHomeIds": [], "order": []}
+    config.update(overrides)
+    return config
+
+
+def _home(home_id, *widgets):
+    return {"id": home_id, "name": f"private name {home_id}", "maxColumns": 3, "modules": [
+        {"key": f"w{index}", "type": "widget", "span": 1, "widget": {"bookmarkId": bookmark_id, "path": path}}
+        for index, (bookmark_id, path) in enumerate(widgets)
+    ]}
+
+
+@pytest.mark.parametrize("overrides, expected", [
+    ({}, "classic"),
+    ({"defaultHomeId": "complete"}, "complete"),
+    ({"defaultHomeId": "custom-mine", "homes": [_home("custom-mine")]}, "custom"),
+    # A deleted home, or the board, is not a candidate: the first visible home in switcher order wins.
+    ({"defaultHomeId": "custom-gone", "order": ["complete"]}, "complete"),
+    ({"defaultHomeId": "twicc-artifacts-board", "homes": [_home("twicc-artifacts-board")]}, "classic"),
+    # A hidden chosen home falls back the same way.
+    ({"defaultHomeId": "complete", "hiddenHomeIds": ["complete"]}, "classic"),
+    ({"hiddenHomeIds": ["classic"], "order": ["custom-mine"], "homes": [_home("custom-mine")]}, "custom"),
+    ({"hiddenHomeIds": ["classic"], "homes": [_home("custom-mine")]}, "complete"),
+    # Every home hidden: the default official home.
+    ({"hiddenHomeIds": ["classic", "complete"]}, "classic"),
+])
+def test_default_home_resolution(overrides, expected):
+    from twicc.homes import resolve_default_home_id
+
+    resolved = resolve_default_home_id(_homes_config(**overrides))
+    assert (resolved if resolved in ("classic", "complete") else "custom") == expected
+
+
+def test_default_home_kind(project):
+    custom = _homes_config(defaultHomeId="custom-mine", homes=[_home("custom-mine")])
+    assert snapshot.build_homes_block(custom)["default_home"] == "custom"
+    assert snapshot.build_homes_block(_homes_config(defaultHomeId="complete"))["default_home"] == "complete"
+
+
+def test_homes_block_counts_custom_homes_and_distinct_live_widgets(project):
+    session = _make_session(project, "widget-session")
+    live = ArtifactBookmark.objects.create(
+        session=session, project=project, relative_path="a/index.html", name="A", scope=PinMode.PROJECT,
+    )
+    config = _homes_config(homes=[
+        _home("custom-one", (live.pk, "twicc_widget.html"), (live.pk, "twicc_widgets/b.html"), (live.pk + 99, "twicc_widget.html")),
+        _home("custom-two", (live.pk, "twicc_widget.html")),
+        _home("twicc-artifacts-board", (live.pk, "twicc_widgets/b.html"), (live.pk, "twicc_widgets/c.html")),
+    ])
+
+    block = snapshot.build_homes_block(config)
+
+    # Two custom homes (the board is not one); three distinct widgets of an existing bookmark.
+    assert block["custom_homes_bucket"] == "2"
+    assert block["placed_widgets_bucket"] == "2-3"
+    assert "private" not in orjson.dumps(block).decode()
+    assert "custom-" not in orjson.dumps(block).decode()
+
+
+def test_homes_block_skips_the_bookmark_query_without_widget(project, django_assert_num_queries):
+    with django_assert_num_queries(0):
+        block = snapshot.build_homes_block(_homes_config(homes=[_home("custom-one")]))
+    assert block == {"default_home": "classic", "custom_homes_bucket": "1", "placed_widgets_bucket": "0"}
+
+
+def test_instance_block_reads_the_homes_configuration(project, monkeypatch):
+    monkeypatch.setattr(snapshot, "read_homes_config", lambda: _homes_config(
+        defaultHomeId="custom-private", homes=[_home("custom-private")],
+    ))
+    block = snapshot.build_instance_block()
+    assert block["default_home"] == "custom"
+    assert block["custom_homes_bucket"] == "1"
+    assert "custom-private" not in orjson.dumps(block).decode()
+
+
+def test_home_and_widget_bucket_edges():
+    for value, expected in [(0, "0"), (1, "1"), (2, "2"), (3, "3"), (4, "4-5"), (5, "4-5"),
+                            (6, "6-10"), (10, "6-10"), (11, "11+")]:
+        assert snapshot.bucket(value, snapshot.HOME_BUCKETS) == expected
+    for value, expected in [(0, "0"), (1, "1"), (2, "2-3"), (3, "2-3"), (4, "4-5"), (5, "4-5"),
+                            (6, "6-10"), (10, "6-10"), (11, "11-20"), (20, "11-20"), (21, "21-50"),
+                            (50, "21-50"), (51, "51-100"), (100, "51-100"), (101, "101+")]:
+        assert snapshot.bucket(value, snapshot.WIDGET_BUCKETS) == expected
+
+
+def test_official_home_ids_mirror_the_frontend():
+    import re
+    from pathlib import Path
+
+    from twicc.homes import OFFICIAL_HOME_IDS
+
+    source = (Path(__file__).resolve().parents[1] / "frontend/src/homes/officialHomes.js").read_text()
+    constants = dict(re.findall(r"^export const (\w+_HOME_ID) = '([^']+)'", source, re.MULTILINE))
+    official = source[source.index("export const OFFICIAL_HOMES"):]
+    ids = [constants.get(value, value.strip("'")) for value in re.findall(r"^        id: ([\w']+),", official, re.MULTILINE)]
+    assert tuple(ids) == OFFICIAL_HOME_IDS

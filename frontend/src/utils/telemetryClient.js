@@ -3,6 +3,10 @@ import { generateUUID } from './crypto.js'
 // No stores/router imports: playback stores and the WebSocket both use this module.
 let send = null, enabled = () => false, epoch = null, android = null, memoryId = null
 let metadataChanged = () => {}
+let present = () => false
+// The home shown on the home page (null when none, or before the backend configuration
+// is known), and the last home report sent on the current WebSocket connection.
+let shownHome = null, lastHomeReport = null
 const PROFILE_KEY = 'twicc-telemetry-profile'
 const WEB_METRICS = new Set(['manual_tts_messages', 'timeline_tts_messages', 'timeline_tts_activations'])
 
@@ -10,6 +14,7 @@ export function configureTelemetry(options) {
     send = options.send ?? null
     enabled = options.enabled ?? (() => false)
     metadataChanged = options.metadataChanged ?? (() => {})
+    present = options.present ?? (() => false)
 }
 export function setTelemetryEpoch(value) { epoch = typeof value === 'string' ? value : null }
 export function captureTelemetry() { return send && enabled() && epoch ? epoch : null }
@@ -67,4 +72,29 @@ export async function reportClient({ locale, navigator = globalThis.navigator, s
         send({ type: 'telemetry_activity', epoch: token, client_id: clientId,
             client: { ...(android ?? browserDescription(navigator)), locale } })
     } catch { /* Telemetry must never affect presence or the Android bridge. */ }
+}
+
+// Shown homes (docs/plans/2026-12-12-telemetry-homes-widgets-design.md, §5.2). The backend
+// counts the distinct homes shown each day and is the only deduplication point: this
+// module keeps no history. It only skips a report identical to the last one sent on the
+// same connection, because `reportShownHome` runs at every presence ping.
+
+/** Set the home shown on the home page (null: none), and report it. */
+export function setShownHome(id) {
+    shownHome = typeof id === 'string' && id ? id : null
+    reportShownHome()
+}
+
+/** Forget the last report: call at each WebSocket (re)connect, so a report lost while down is sent again. */
+export function resetShownHomeReport() { lastHomeReport = null }
+
+/** Report the shown home if collection is active and a human is present on this tab. */
+export function reportShownHome(now = new Date()) {
+    const token = captureTelemetry()
+    if (!shownHome || !token || !present()) return
+    // The UTC day makes a home kept open across midnight count for the new day.
+    const report = `${token}|${now.toISOString().slice(0, 10)}|${shownHome}`
+    if (report === lastHomeReport) return
+    lastHomeReport = report
+    send({ type: 'telemetry_activity', epoch: token, home: shownHome })
 }

@@ -1,7 +1,7 @@
 import { i18n } from '../i18n/index.js'
 import { claimBrowserSender } from '../utils/browserSendIdentity.js'
 import { generateUUID } from '../utils/crypto.js'
-import { configureTelemetry, setTelemetryEpoch, reportClient } from '../utils/telemetryClient.js'
+import { configureTelemetry, setTelemetryEpoch, reportClient, reportShownHome, resetShownHomeReport } from '../utils/telemetryClient.js'
 import { localUiMessage } from '../i18n/uiMessages.js'
 import { remoteUiMessage } from '../i18n/remoteMessages.js'
 import { useSummariesStore } from '../stores/summaries'
@@ -238,6 +238,7 @@ if (!__hmrState.presenceHeartbeatInstalled) {
         (data) => {
             if (__hmrState.wsSendFn) sendWsMessage(data)
             reportClient({ locale: i18n.global.locale.value })
+            reportShownHome()
         },
         // On resumed local activity, refresh "viewed" for the session currently
         // on the route. Covers the case where the user steps away and returns
@@ -1082,6 +1083,7 @@ export function useWebSocket() {
         send: data => sendWsMessage(data, { buffer: false }),
         enabled: () => useSettingsStore().isTelemetryEnabled && useSettingsStore().isTelemetryNoticeSeen,
         metadataChanged: () => { if (isLocallyPresent()) reportClient({ locale: i18n.global.locale.value }) },
+        present: isLocallyPresent,
     })
     watch(() => i18n.global.locale.value, locale => { if (isLocallyPresent()) reportClient({ locale }) })
     const store = useDataStore()
@@ -1163,6 +1165,8 @@ export function useWebSocket() {
             // VueUse invokes this before flushing buffered send_message frames.
             senderSocket = ws
             ws.send(JSON.stringify({ type: 'resume_browser_sends', sender: __hmrState.browserSender }))
+            // A shown-home report lost while the socket was down is sent again; the backend deduplicates.
+            resetShownHomeReport()
         },
         onDisconnected(ws, event) {
             if (ws === senderSocket) {
@@ -1908,6 +1912,7 @@ export function useWebSocket() {
             case 'telemetry_collection_updated':
                 setTelemetryEpoch(msg.telemetry_epoch)
                 if (isLocallyPresent()) reportClient({ locale: i18n.global.locale.value })
+                reportShownHome()
                 break
             case 'synced_settings_updated':
                 setTelemetryEpoch(msg.telemetry_epoch)
@@ -1916,6 +1921,7 @@ export function useWebSocket() {
                 import('../stores/settings').then(({ useSettingsStore }) => {
                     useSettingsStore().applySyncedSettings(msg.settings, msg.version)
                     if (isLocallyPresent()) reportClient({ locale: i18n.global.locale.value })
+                    reportShownHome()
                 })
                 break
             case 'synced_settings_result':

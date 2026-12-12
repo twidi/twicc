@@ -20,6 +20,7 @@ import { useHomeWidgetPage } from '../composables/useHomeWidgetPage'
 import { getHomeModuleType, HOME_MODULE_TYPES, homeModuleLabelKey } from '../homes/moduleRegistry.js'
 import { cleanMaxColumns, MAX_MODULES_PER_HOME, WIDGET_MODULE_TYPE, widgetIdentity } from '../homes/homeConfig.js'
 import { HOME_FRAME_CLIP } from '../homes/gridColumns.js'
+import { setShownHome } from '../utils/telemetryClient.js'
 import HomeEditBar from '../components/home/HomeEditBar.vue'
 import HomeModuleGrid from '../components/home/HomeModuleGrid.vue'
 import HomeSwitcher from '../components/home/HomeSwitcher.vue'
@@ -86,6 +87,17 @@ const currentHome = computed(() => homesStore.currentHome)
 // The home's width follows its column limit (see .home-view): a home of few columns
 // keeps them at a readable width instead of stretching them over a wide screen.
 const maxColumns = computed(() => cleanMaxColumns(currentHome.value?.maxColumns))
+
+// Telemetry counts the distinct homes shown each day (telemetryClient.js). One reactive
+// source: the cached configuration of the page load is never reported, only the home
+// resolved once the backend configuration is known. Never from `applyConfig()` itself:
+// it runs before this watch, while `currentHome` is still the cached one.
+watch(
+    [() => homesStore.configReceived, () => currentHome.value?.id],
+    ([received, id]) => setShownHome(received ? id : null),
+    { immediate: true },
+)
+onUnmounted(() => setShownHome(null))
 
 // Modules of a type this build does not know (a newer TwiCC, a removed module)
 // are not shown; they stay in the stored home. Nor are the widgets of a bookmark

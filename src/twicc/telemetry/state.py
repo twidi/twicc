@@ -64,6 +64,10 @@ def state_txn():
             # New counters must not manufacture zeros for pre-upgrade history.
             txn.data['usage_started_date'] = utc_today().isoformat()
             txn.write()
+        if 'homes_usage_started_date' not in txn.data:
+            # Same rule for the shown-homes count, added after the other usage counters.
+            txn.data['homes_usage_started_date'] = utc_today().isoformat()
+            txn.write()
         yield txn
 
 

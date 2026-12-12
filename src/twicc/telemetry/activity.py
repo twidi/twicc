@@ -7,6 +7,7 @@ import secrets
 from collections import Counter
 from contextlib import contextmanager
 
+from twicc.homes import ARTIFACTS_BOARD_HOME_ID, MAX_ID_LENGTH
 from twicc.telemetry.state import state_txn, utc_today, _prune
 from twicc.telemetry.task import is_telemetry_active
 
@@ -14,6 +15,8 @@ logger = logging.getLogger(__name__)
 METRICS = frozenset({'manual_summaries', 'manual_tts_messages', 'timeline_tts_messages', 'timeline_tts_activations'})
 BROWSERS = frozenset({'chrome', 'firefox', 'safari', 'edge', 'opera', 'samsung_internet', 'brave', 'vivaldi', 'other', 'android_app'})
 LOCALES = frozenset({'en', 'de', 'es', 'fr', 'pt-BR'})
+# The top of HOME_BUCKETS ("11+"): more digests would not change the bucket.
+MAX_HOMES_VIEWED = 11
 _VERSION = re.compile(r'[0-9]+(?:\.[0-9]+){1,3}(?:[-+][A-Za-z0-9.-]+)?\Z')
 
 
@@ -71,6 +74,8 @@ def record_report(report: dict) -> None:
         record_activity(metric, token=token)
     if 'client' in report:
         record_client(report.get('client_id'), report['client'], token=token)
+    if 'home' in report:
+        record_home(report['home'], token=token)
 
 
 def record_activity(metric: str, *, token=None) -> None:
@@ -136,6 +141,33 @@ def record_client(client_id: object, info: object, *, token=None) -> None:
             txn.write()
     except Exception:
         logger.debug('Cannot record telemetry client', exc_info=True)
+
+
+def record_home(home_id: object, *, token=None) -> None:
+    """Count the distinct homes shown today. Only a daily salted digest stays on disk.
+
+    The frontend reports every shown home without memory of its own: the
+    deduplication happens here, and the file is written only for a new home.
+    """
+    if not isinstance(home_id, str) or not 1 <= len(home_id) <= MAX_ID_LENGTH or home_id == ARTIFACTS_BOARD_HOME_ID:
+        return
+    try:
+        with _collection_txn(token) as txn:
+            if txn is None:
+                return
+            entry = txn.data['days'].setdefault(utc_today().isoformat(), {})
+            homes = entry.get('homes', [])
+            if len(homes) >= MAX_HOMES_VIEWED:
+                return
+            salt = entry.setdefault('client_salt', secrets.token_hex(16))
+            digest = hashlib.sha256(f'{salt}:{home_id}'.encode()).hexdigest()
+            if digest in homes:
+                return
+            entry['homes'] = [*homes, digest]
+            _prune(txn.data)
+            txn.write()
+    except Exception:
+        logger.debug('Cannot record telemetry home', exc_info=True)
 
 
 def client_payload(day_state: dict) -> dict:

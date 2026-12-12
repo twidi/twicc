@@ -180,7 +180,9 @@ test('homes can be reordered', (context) => {
 
 test('a remote configuration replaces the local one', (context) => {
     const { store, sent } = setup(context)
+    assert.equal(store.configReceived, false, 'the cached configuration is not the backend one')
     store.applyConfig({ homes: [{ id: 'custom-r', name: 'Remote' }], defaultHomeId: 'custom-r' })
+    assert.equal(store.configReceived, true)
     assert.equal(store.defaultHomeId, 'custom-r')
     assert.equal(store.currentHome.name, 'Remote')
     assert.equal(sent.length, 0, 'applying a remote configuration sends nothing back')

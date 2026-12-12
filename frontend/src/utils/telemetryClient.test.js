@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { browserDescription, profileId, configureTelemetry, captureTelemetry, reportActivity, reportClient, setAndroidTelemetry, setTelemetryEpoch } from './telemetryClient.js'
+import { browserDescription, profileId, configureTelemetry, captureTelemetry, reportActivity, reportClient, reportShownHome, resetShownHomeReport, setAndroidTelemetry, setShownHome, setTelemetryEpoch } from './telemetryClient.js'
 
 test('browser reduction preserves distinguishing families and mobile form factor', () => {
     for (const [ua, expected] of [
@@ -78,5 +78,49 @@ test('queued client metadata cannot survive a collection epoch change', async ()
     release()
     await pending
     assert.equal(sent.length, 0)
+    configureTelemetry({})
+})
+
+test('shown homes: every change is sent, identical reports only once per connection and day', () => {
+    const sent = []
+    let enabled = true, present = false
+    configureTelemetry({ send: value => sent.push(value), enabled: () => enabled, present: () => present })
+    setTelemetryEpoch(null)
+    resetShownHomeReport()
+    const homes = () => sent.map(message => message.home)
+
+    // No epoch yet (page load before the WebSocket), then no human present: nothing.
+    setShownHome('classic')
+    setTelemetryEpoch('epoch')
+    reportShownHome()
+    assert.deepEqual(homes(), [])
+    // The epoch is there and a human is present: the shown home goes at the next re-evaluation.
+    present = true
+    reportShownHome()
+    assert.deepEqual(sent, [{ type: 'telemetry_activity', epoch: 'epoch', home: 'classic' }])
+    // Presence pings repeat the same report: skipped.
+    reportShownHome()
+    // Every change is sent, even back to a home already reported today.
+    setShownHome('custom-x')
+    setShownHome('classic')
+    assert.deepEqual(homes(), ['classic', 'custom-x', 'classic'])
+    // Leaving the home page, then coming back to the same home: nothing new to send.
+    setShownHome(null)
+    setShownHome('classic')
+    assert.equal(sent.length, 3)
+    // A reconnect sends again (a report may have been lost while down); the backend deduplicates.
+    resetShownHomeReport()
+    reportShownHome()
+    assert.equal(sent.length, 4)
+    // A new UTC day sends again.
+    reportShownHome(new Date(Date.now() + 86_400_000))
+    assert.equal(sent.length, 5)
+    // Collection off: nothing.
+    enabled = false
+    setShownHome('complete')
+    assert.equal(sent.length, 5)
+    setShownHome(null)
+    resetShownHomeReport()
+    setTelemetryEpoch(null)
     configureTelemetry({})
 })
