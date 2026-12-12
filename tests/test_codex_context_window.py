@@ -45,7 +45,8 @@ def helpers():
 @pytest.mark.parametrize(
     ("selected_model", "expected"),
     [
-        ("gpt-astra", 272_000),  # latest of family gpt-astra = gpt-6.2-astra
+        ("gpt-astra", 272_000),  # latest of family gpt-astra = gpt-6.3-astra
+        ("gpt-astra-6.2", 272_000),
         ("gpt-astra-6", 272_000),
         ("gpt-sol", 500_000),    # latest of family gpt-sol = gpt-6.2-sol
         ("gpt-sol-6.1", 500_000),
@@ -66,7 +67,8 @@ def test_selected_model_context_window(helpers, selected_model, expected):
 
 
 def test_astra_alias_resolves_to_the_codex_model(helpers):
-    assert helpers.resolve_sdk_model("gpt-astra") == "gpt-6.2-astra"
+    assert helpers.resolve_sdk_model("gpt-astra") == "gpt-6.3-astra"
+    assert helpers.resolve_sdk_model("gpt-astra-6.2") == "gpt-6.2-astra"
     assert helpers.resolve_sdk_model("gpt-astra-6") == "gpt-6-astra"
     constraints = helpers.get_agent_settings_constraints()["effort"]
     assert "gpt-astra" in constraints["max"]
@@ -126,7 +128,7 @@ def test_enforce_pins_window_up_for_500k_models(helpers, selected_model):
 
 
 def test_enforce_pins_window_down_when_leaving_a_500k_model(helpers):
-    # GPT-6.2 Astra keeps the 272K window.
+    # GPT-6.3 Astra keeps the 272K window.
     s = AgentSettings(selected_model="gpt-astra", context_max=500_000)
     assert helpers.enforce_agent_settings_consistency(s).context_max == 272_000
 
@@ -188,7 +190,7 @@ def test_constraints_map_each_window_to_its_models(helpers):
     # the 272K and 500K buckets are present.
     constraints = helpers.get_agent_settings_constraints()["context_max"]
     assert set(constraints[272_000]) == {
-        "gpt-astra-6.2", "gpt-astra", "gpt-astra-6", "gpt-sol-6", "gpt-luna-6",
+        "gpt-astra-6.3", "gpt-astra-6.2", "gpt-astra", "gpt-astra-6", "gpt-sol-6", "gpt-luna-6",
         "gpt-5.5", "gpt", "gpt-5.4", "gpt-mini-5.4", "gpt-mini",
         "gpt-sol-5.6", "gpt-terra-5.6", "gpt-luna-5.6", "gpt-luna",
     }

@@ -340,8 +340,8 @@ _PAYLOAD_TOKEN_COUNT = "token_count"
 # CLI publishes its internal compaction threshold instead — 95% of the
 # nominal input window, the rest left as headroom for the auto-compact
 # logic. The nominal input window is per-model (mirrored in
-# ``CodexModelExtra.context_window``): 272K for the pre-5.6 models,
-# GPT-6 and GPT-6.2 Astra (advertised 400K total = 272K input + 128K
+# ``CodexModelExtra.context_window``): 272K for GPT-6 and every
+# Astra model (advertised 400K total = 272K input + 128K
 # output reserved, so the JSONL reports 272_000 × 0.95 = 258_400), 372K
 # for the GPT-5.6 tiers (reported as 353_400) and 500K for GPT-6.1 Sol
 # and Terra and GPT-6.2 Sol (reported as 475_000). We divide back by the factor below to
@@ -4744,8 +4744,8 @@ class CodexSessionCompute(BaseSessionCompute):
         #   input window. We divide it back by
         #   :data:`_TASK_STARTED_WINDOW_HEADROOM_FACTOR` and snap to the
         #   nearest 1000 to recover the nominal window — per-model, see
-        #   ``CodexModelExtra.context_window`` (272K for GPT-6, GPT-6.2 Astra
-        #   and pre-5.6, 372K for the GPT-5.6 tiers, 500K for GPT-6.1 Sol and
+        #   ``CodexModelExtra.context_window`` (272K for Astra and
+        #   GPT-6, 372K for the GPT-5.6 tiers, 500K for GPT-6.1 Sol and
         #   Terra and GPT-6.2 Sol) — then surface it as ``context_max`` so
         #   the base loop can write it onto ``Session.context_max``.
         #   This gives us a real window value for sessions imported

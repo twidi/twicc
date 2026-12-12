@@ -101,8 +101,8 @@ AGENT_SETTINGS_CHOICES: dict[str, list] = {
     # One entry per distinct ``CodexModelExtra.context_window`` value, derived
     # from the live registry so it never lists a window no model runs. Unlike
     # Claude's 200K/1M these are not a user choice: the window is pinned to the
-    # model by ``enforce_agent_settings_consistency`` (272K for GPT-6, GPT-6.2
-    # Astra and pre-5.6, 372K for the GPT-5.6 tiers, 500K for GPT-6.1 Sol and
+    # model by ``enforce_agent_settings_consistency`` (272K for Astra and
+    # GPT-6, 372K for the GPT-5.6 tiers, 500K for GPT-6.1 Sol and
     # Terra and GPT-6.2 Sol); the catalogue only tells validation
     # which concrete values exist. While ``GPT_56_CONTEXT_WINDOW_TEMPORARILY_REDUCED`` is on the
     # 5.6 tiers run at 272K, so 372K drops out here and reappears on revert — no
@@ -306,7 +306,7 @@ class CodexHelpers(BaseProviderHelpers):
     # bucket. Keep them honest anyway, so the fallback never understates a cost
     # if those tokens ever start being counted.
     DEFAULT_FAMILY_PRICES: ClassVar[dict[str, FamilyPrices]] = {
-        "gpt-astra": FamilyPrices(  # gpt-6.2-astra pricing (gpt-6-astra: $10/$50, cache read 1.00)
+        "gpt-astra": FamilyPrices(  # gpt-6.3-astra and gpt-6.2-astra pricing (gpt-6-astra: $10/$50, cache read 1.00)
             input_price=Decimal("8.00"),
             output_price=Decimal("40.00"),
             cache_read_price=Decimal("0.40"),
@@ -582,8 +582,8 @@ class CodexHelpers(BaseProviderHelpers):
     def selected_model_context_window(self, selected_model: str | None) -> int | None:
         """Return the model's Codex input window (or the default fallback's).
 
-        The window is a fixed per-model property (272K for GPT-6, GPT-6.2
-        Astra and pre-5.6, 372K for the GPT-5.6 tiers, 500K for GPT-6.1 Sol and
+        The window is a fixed per-model property (272K for Astra and
+        GPT-6, 372K for the GPT-5.6 tiers, 500K for GPT-6.1 Sol and
         Terra and GPT-6.2 Sol — see :class:`CodexModelExtra`), not a user
         choice.
         Returns ``None`` when neither the given model nor the synced default
@@ -635,9 +635,9 @@ class CodexHelpers(BaseProviderHelpers):
            takes ``max`` but not ``ultra``, so ``ultra`` lands on ``max`` rather
            than falling all the way down.
         3. Clears ``fast_mode`` when the model does not expose the Priority
-           service tier (currently GPT-5.4 mini).
+           service tier.
         4. Pins ``context_max`` to the (post-substitution) model's fixed
-           window (272K for GPT-6, GPT-6.2 Astra and pre-5.6, 372K for the
+           window (272K for Astra and GPT-6, 372K for the
            GPT-5.6 tiers, 500K for GPT-6.1 Sol and Terra and GPT-6.2 Sol).
            Unlike Claude's 1M cap this is bidirectional — the window is not a
            user choice, so any stored value that diverges (stale row, cross-model preset) is

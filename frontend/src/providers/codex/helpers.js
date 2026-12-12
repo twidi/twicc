@@ -163,8 +163,8 @@ const AGENT_SETTINGS_CHOICES = () => ({
         },
         { value: false, label: i18n.global.t('agentSettings.disabled'), display_label: i18n.global.t('agentSettings.summary.noFastMode') },
     ],
-    // Not a user choice: the window is fixed by the model (272K for GPT-6,
-    // GPT-6.2 Astra and pre-5.6, 372K for the GPT-5.6 tiers, 500K for GPT-6.1
+    // Not a user choice: the window is fixed by the model (272K for Astra and
+    // GPT-6, 372K for the GPT-5.6 tiers, 500K for GPT-6.1
     // Sol and Terra and GPT-6.2 Sol) — for the selected model the
     // non-matching option is disabled, a window no model supports is dropped entirely by
     // ``getFieldChoices``, and ``enforceAgentSettingsConsistency`` pins the
@@ -351,8 +351,8 @@ export class CodexHelpers extends BaseProviderHelpers {
     /**
      * Effective context window for a Codex session.
      *
-     * The window is a fixed per-model property (272K for GPT-6, GPT-6.2 Astra
-     * and pre-5.6, 372K for the GPT-5.6 tiers, 500K for GPT-6.1 Sol and Terra
+     * The window is a fixed per-model property (272K for Astra and
+     * GPT-6, 372K for the GPT-5.6 tiers, 500K for GPT-6.1 Sol and Terra
      * and GPT-6.2 Sol — the registry's
      * ``provider_extra.context_window``), so
      * when the session names a model the registry knows, that window wins
@@ -460,8 +460,8 @@ export class CodexHelpers extends BaseProviderHelpers {
     }
 
     /**
-     * The model's fixed Codex input window (272K for GPT-6, GPT-6.2 Astra and
-     * pre-5.6, 372K for the GPT-5.6 tiers, 500K for GPT-6.1 Sol and Terra and
+     * The model's fixed Codex input window (272K for Astra and
+     * GPT-6, 372K for the GPT-5.6 tiers, 500K for GPT-6.1 Sol and Terra and
      * GPT-6.2 Sol), from the registry's
      * ``provider_extra.context_window``.
      * Falls back to the default model when ``selectedModel`` is unknown

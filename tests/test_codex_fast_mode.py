@@ -30,6 +30,7 @@ def temp_settings(tmp_path, monkeypatch):
     ("selected_model", "expected"),
     [
         ("gpt-astra", True),
+        ("gpt-astra-6.2", True),
         ("gpt-astra-6", True),
         ("gpt-sol", True),
         ("gpt-sol-6.1", True),
@@ -58,7 +59,7 @@ def test_fast_mode_is_idle_setting_with_default(helpers) -> None:
 def test_fast_constraint_lists_only_supported_models(helpers) -> None:
     supported = set(helpers.get_agent_settings_constraints()["fast_mode"][True])
     assert supported == {
-        "gpt-astra-6.2", "gpt-astra-6", "gpt-astra",
+        "gpt-astra-6.3", "gpt-astra-6.2", "gpt-astra-6", "gpt-astra",
         "gpt-sol-6.2", "gpt-sol-6.1", "gpt-sol-6", "gpt-sol-5.6", "gpt-sol",
         "gpt-terra-6.1", "gpt-terra-5.6", "gpt-terra",
         "gpt-luna-6", "gpt-luna-5.6", "gpt-luna",

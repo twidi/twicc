@@ -100,7 +100,7 @@ AGENT_SETTINGS_DESCRIPTIONS: dict[str, dict] = {
         "yolo": "No restrictions.",
     },
     "fast_mode": {
-        True: "Faster generation — 2x on GPT-6 and GPT-6.2 Astra and on GPT-6.1 and GPT-6.2 Sol, 1.5x on other models; uses credits at 2.5x.",
+        True: "Faster generation — 2x on every Astra model and on GPT-6.1 and GPT-6.2 Sol, 1.5x on other models; uses credits at 2.5x.",
     },
 }
 
@@ -121,7 +121,7 @@ AGENT_SETTINGS_ALIASES: dict[str, dict[str, str]] = {
     # of GPT-6.1 and GPT-6.2 Sol ($2/$10). They pointed at Sol while Terra
     # stayed on 5.6 ($2/$12), which Sol undercut.
     # ``max``/``strongest`` point at Astra; the bare ``gpt-astra`` alias now
-    # resolves to GPT-6.2 Astra.
+    # resolves to GPT-6.3 Astra.
     "selected_model": {
         "min": "gpt-luna", "fastest": "gpt-luna", "cheapest": "gpt-luna",
         "medium": "gpt-terra", "balanced": "gpt-terra",
@@ -163,13 +163,18 @@ class CodexModelExtra(NamedTuple):
     single-agent reasoning) and ``ultra`` (subagent parallelisation). They are
     NOT uniform across the family, and not Sol-only as the launch coverage
     claimed — the CLI is the source of truth and reports the per-model set in
-    ``model/list`` under ``supportedReasoningEfforts``. Astra (6 and 6.2), Sol
-    (5.6, 6, 6.1 and 6.2), and Terra expose both, Luna (5.6 and 6) exposes
-    ``max`` only, and every pre-5.6 model exposes neither. Mirrors
+    ``model/list`` under ``supportedReasoningEfforts``. Astra (6, 6.2 and 6.3),
+    Sol (5.6, 6, 6.1 and 6.2), and Terra expose both, Luna (5.6 and 6) exposes
+    ``max`` only. Mirrors
     ``claude_code.constants.ClaudeCodeModelExtra``.
 
+    GPT-6.3 Astra also exposes a ``persistent`` effort (Codex 0.177): a
+    long-running mode with a 24-hour turn budget renewed every 12 hours. TwiCC
+    does not offer it: it is absent from ``AGENT_SETTINGS_CHOICES`` and has no
+    flag here.
+
     ``supports_fast`` mirrors the model catalog's ``serviceTiers`` list: every
-    model exposes the ``priority`` tier except GPT-5.4 mini. Keeping it in the
+    active model exposes the ``priority`` tier. Keeping it in the
     registry lets every settings surface use the same model gate without
     guessing from a model name.
 
@@ -178,8 +183,8 @@ class CodexModelExtra(NamedTuple):
     1M opt-in). It is well below the API-advertised window: Codex reserves
     128K for output and publishes 95% of the input part in
     ``task_started.model_context_window`` (see ``compute.py``'s
-    ``_TASK_STARTED_WINDOW_HEADROOM_FACTOR``). Empirically: 272K for GPT-6
-    Astra, Sol and Luna, GPT-6.2 Astra and the pre-5.6 models (400K total =
+    ``_TASK_STARTED_WINDOW_HEADROOM_FACTOR``). Empirically: 272K for every
+    Astra model, GPT-6 Sol and GPT-6 Luna (400K total =
     272K input + 128K output, published as 258_400), 372K for the GPT-5.6 tiers
     (published as 353_400), and 500K for GPT-6.1 Sol, GPT-6.1 Terra and GPT-6.2
     Sol (published as 475_000). The Codex model catalogue
@@ -239,6 +244,7 @@ GPT_56_CONTEXT_WINDOW_TEMPORARILY_REDUCED = True
 # GPT-6.1. GPT-6.1 ships Sol and Terra: ``gpt-6.1-sol`` and ``gpt-6.1-terra`` are
 # version ``6.1`` of their families. GPT-6.2 ships Astra and Sol:
 # ``gpt-6.2-astra`` and ``gpt-6.2-sol`` are version ``6.2`` of their families.
+# GPT-6.3 ships Astra only: ``gpt-6.3-astra`` is version ``6.3`` of ``gpt-astra``.
 #
 # ``weight`` is laid out by *tier block*, not by generation — the same shape as
 # Claude Code, where Sonnet 5 sits below Opus 4.5. Each tier opens a block with
@@ -257,10 +263,25 @@ MODEL_VERSIONS: list[ModelVersion] = [
     ModelVersion(
         provider=Provider.CODEX,
         model="gpt-astra",
+        version="6.3",
+        full_name="gpt-6.3-astra",
+        retirement_date=None,
+        latest=True,
+        weight=320,
+        provider_extra=CodexModelExtra(
+            supports_effort_max=True,
+            supports_effort_ultra=True,
+            supports_fast=True,
+            context_window=272_000,
+        ),
+    ),
+    ModelVersion(
+        provider=Provider.CODEX,
+        model="gpt-astra",
         version="6.2",
         full_name="gpt-6.2-astra",
         retirement_date=None,
-        latest=True,
+        latest=False,
         weight=310,
         provider_extra=CodexModelExtra(
             supports_effort_max=True,

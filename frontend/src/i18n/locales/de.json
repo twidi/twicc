@@ -90,7 +90,7 @@
     "agentSettings.claude.thinkingRequired": "Für dieses Modell immer aktiv – Thinking kann nicht deaktiviert werden.",
     "agentSettings.claude.usageLink": "Nutzung auf claude.ai ansehen",
     "agentSettings.codex.contextHelp": "Vom Modell festgelegt: 500K bei GPT-6.1 Sol, GPT-6.1 Terra und GPT-6.2 Sol, 272K bei den übrigen Codex-Modellen.",
-    "agentSettings.codex.fastDescription": "Schnellere Generierung – 2-fach bei GPT-6 und GPT-6.2 Astra sowie bei GPT-6.1 und GPT-6.2 Sol, 1,5-fach bei anderen Modellen; verbraucht Guthaben mit Faktor 2,5.",
+    "agentSettings.codex.fastDescription": "Schnellere Generierung – 2-fach bei allen Astra-Modellen sowie bei GPT-6.1 und GPT-6.2 Sol, 1,5-fach bei anderen Modellen; verbraucht Guthaben mit Faktor 2,5.",
     "agentSettings.codex.fastUnavailable": "Der Fast-Modus ist für dieses Modell nicht verfügbar.",
     "agentSettings.codex.fixedContext": "Das Kontextfenster wird vom Modell festgelegt.",
     "agentSettings.codex.statusTooltip": "Status von Codex auf Seiten von OpenAI",
