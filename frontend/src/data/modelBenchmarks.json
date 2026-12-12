@@ -1,58 +1,58 @@
 {
   "source": "Artificial Analysis",
   "url": "https://artificialanalysis.ai/",
-  "retrieved_at": "2026-11-18",
+  "retrieved_at": "2026-12-12",
   "rows": [
     {
       "provider": "claude_code",
       "model": "claude-fable-5-2",
       "effort": "low",
-      "intelligence_index": 53.92,
+      "intelligence_index": 53.89,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.545,
           "cost_usd": 4.34,
-          "time_s": 473
+          "time_s": 495
         },
         "frontiercode_2_0": {
           "score": 0.384,
           "cost_usd": 2.12,
-          "time_s": 228
+          "time_s": 239
         },
         "aa_briefcase": {
           "score": 1560,
           "cost_usd": 5.62,
-          "time_s": 598
+          "time_s": 624
         },
         "gdp_pdf": {
           "score": 0.268,
           "cost_usd": 1.53,
-          "time_s": 28.2
+          "time_s": 29.5
         },
         "automationbench_aa": {
           "score": 0.68,
           "cost_usd": 1.28,
-          "time_s": 142
+          "time_s": 149
         },
         "hle_diamond": {
           "score": 0.608,
           "cost_usd": 0.128,
-          "time_s": 27.5
+          "time_s": 28.7
         },
         "critpt_v2_hard": {
           "score": 0.6,
           "cost_usd": 0.313,
-          "time_s": 53.4
+          "time_s": 55.8
         },
         "terminal_bench_science": {
           "score": 0.538,
           "cost_usd": 8.78,
-          "time_s": 886
+          "time_s": 925
         },
         "aa_omniscience": {
           "score": 62.9,
           "cost_usd": 0.0138,
-          "time_s": 2.77
+          "time_s": 2.9
         }
       }
     },
@@ -60,52 +60,52 @@
       "provider": "claude_code",
       "model": "claude-fable-5-2",
       "effort": "medium",
-      "intelligence_index": 56.41,
+      "intelligence_index": 56.32,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.551,
+        "terminalbench_4_1": {
+          "score": 0.545,
           "cost_usd": 5.25,
-          "time_s": 561
+          "time_s": 590
         },
         "frontiercode_2_0": {
           "score": 0.413,
           "cost_usd": 2.69,
-          "time_s": 281
+          "time_s": 296
         },
         "aa_briefcase": {
           "score": 1620,
           "cost_usd": 6.84,
-          "time_s": 713
+          "time_s": 750
         },
         "gdp_pdf": {
           "score": 0.238,
           "cost_usd": 1.56,
-          "time_s": 33.6
+          "time_s": 35.3
         },
         "automationbench_aa": {
           "score": 0.688,
           "cost_usd": 1.33,
-          "time_s": 147
+          "time_s": 155
         },
         "hle_diamond": {
           "score": 0.663,
           "cost_usd": 0.183,
-          "time_s": 39.4
+          "time_s": 41.5
         },
         "critpt_v2_hard": {
           "score": 0.615,
           "cost_usd": 0.367,
-          "time_s": 62.2
+          "time_s": 65.5
         },
         "terminal_bench_science": {
           "score": 0.605,
           "cost_usd": 11,
-          "time_s": 1050
+          "time_s": 1110
         },
         "aa_omniscience": {
           "score": 63.5,
           "cost_usd": 0.0153,
-          "time_s": 3.1
+          "time_s": 3.26
         }
       }
     },
@@ -113,52 +113,52 @@
       "provider": "claude_code",
       "model": "claude-fable-5-2",
       "effort": "high",
-      "intelligence_index": 61.82,
+      "intelligence_index": 61.87,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.596,
+        "terminalbench_4_1": {
+          "score": 0.601,
           "cost_usd": 13.5,
-          "time_s": 1440
+          "time_s": 1490
         },
         "frontiercode_2_0": {
           "score": 0.491,
           "cost_usd": 9.64,
-          "time_s": 958
+          "time_s": 987
         },
         "aa_briefcase": {
-          "score": 1680,
+          "score": 1670,
           "cost_usd": 15.5,
-          "time_s": 1540
+          "time_s": 1580
         },
         "gdp_pdf": {
           "score": 0.218,
           "cost_usd": 1.64,
-          "time_s": 54.4
+          "time_s": 56.1
         },
         "automationbench_aa": {
           "score": 0.714,
           "cost_usd": 1.69,
-          "time_s": 201
+          "time_s": 207
         },
         "hle_diamond": {
           "score": 0.738,
           "cost_usd": 0.464,
-          "time_s": 105
+          "time_s": 108
         },
         "critpt_v2_hard": {
           "score": 0.73,
           "cost_usd": 1.05,
-          "time_s": 189
+          "time_s": 194
         },
         "terminal_bench_science": {
           "score": 0.7,
           "cost_usd": 24.3,
-          "time_s": 2210
+          "time_s": 2280
         },
         "aa_omniscience": {
           "score": 64,
           "cost_usd": 0.0196,
-          "time_s": 4.15
+          "time_s": 4.28
         }
       }
     },
@@ -168,50 +168,50 @@
       "effort": "xhigh",
       "intelligence_index": 62.22,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.616,
           "cost_usd": 20.8,
-          "time_s": 2320
+          "time_s": 2400
         },
         "frontiercode_2_0": {
           "score": 0.476,
           "cost_usd": 21.4,
-          "time_s": 1960
+          "time_s": 2030
         },
         "aa_briefcase": {
-          "score": 1740,
+          "score": 1730,
           "cost_usd": 28.6,
-          "time_s": 2560
+          "time_s": 2650
         },
         "gdp_pdf": {
           "score": 0.214,
           "cost_usd": 1.85,
-          "time_s": 99
+          "time_s": 103
         },
         "automationbench_aa": {
           "score": 0.742,
           "cost_usd": 2.27,
-          "time_s": 283
+          "time_s": 293
         },
         "hle_diamond": {
           "score": 0.758,
           "cost_usd": 0.876,
-          "time_s": 194
+          "time_s": 201
         },
         "critpt_v2_hard": {
           "score": 0.735,
           "cost_usd": 2.47,
-          "time_s": 431
+          "time_s": 446
         },
         "terminal_bench_science": {
           "score": 0.676,
           "cost_usd": 31.4,
-          "time_s": 3020
+          "time_s": 3130
         },
         "aa_omniscience": {
           "score": 64.8,
           "cost_usd": 0.0326,
-          "time_s": 6.97
+          "time_s": 7.22
         }
       }
     },
@@ -219,52 +219,52 @@
       "provider": "claude_code",
       "model": "claude-fable-5-2",
       "effort": "max",
-      "intelligence_index": 64.56,
+      "intelligence_index": 64.77,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.596,
+        "terminalbench_4_1": {
+          "score": 0.616,
           "cost_usd": 31.6,
-          "time_s": 3390
+          "time_s": 3480
         },
         "frontiercode_2_0": {
           "score": 0.488,
           "cost_usd": 43.4,
-          "time_s": 3780
+          "time_s": 3870
         },
         "aa_briefcase": {
           "score": 1780,
           "cost_usd": 59.4,
-          "time_s": 4960
+          "time_s": 5080
         },
         "gdp_pdf": {
           "score": 0.242,
           "cost_usd": 2.52,
-          "time_s": 251
+          "time_s": 257
         },
         "automationbench_aa": {
           "score": 0.764,
           "cost_usd": 4.45,
-          "time_s": 621
+          "time_s": 636
         },
         "hle_diamond": {
           "score": 0.802,
           "cost_usd": 1.73,
-          "time_s": 389
+          "time_s": 399
         },
         "critpt_v2_hard": {
           "score": 0.765,
           "cost_usd": 6.35,
-          "time_s": 1110
+          "time_s": 1140
         },
         "terminal_bench_science": {
           "score": 0.733,
           "cost_usd": 45.2,
-          "time_s": 4100
+          "time_s": 4200
         },
         "aa_omniscience": {
           "score": 66.8,
           "cost_usd": 0.219,
-          "time_s": 49
+          "time_s": 50.2
         }
       }
     },
@@ -274,50 +274,50 @@
       "effort": "low",
       "intelligence_index": 38.68,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.404,
           "cost_usd": 7.2,
-          "time_s": 793
+          "time_s": 771
         },
         "frontiercode_2_0": {
           "score": 0.228,
           "cost_usd": 3.51,
-          "time_s": 360
+          "time_s": 350
         },
         "aa_briefcase": {
           "score": 1480,
           "cost_usd": 6.72,
-          "time_s": 746
+          "time_s": 725
         },
         "gdp_pdf": {
           "score": 0.28,
           "cost_usd": 1.91,
-          "time_s": 42.4
+          "time_s": 41.2
         },
         "automationbench_aa": {
           "score": 0.522,
           "cost_usd": 1.5,
-          "time_s": 188
+          "time_s": 183
         },
         "hle_diamond": {
           "score": 0.374,
           "cost_usd": 0.199,
-          "time_s": 47.1
+          "time_s": 45.8
         },
         "critpt_v2_hard": {
           "score": 0.495,
           "cost_usd": 0.892,
-          "time_s": 163
+          "time_s": 158
         },
         "terminal_bench_science": {
           "score": 0.214,
           "cost_usd": 12.9,
-          "time_s": 1170
+          "time_s": 1140
         },
         "aa_omniscience": {
           "score": 33.9,
           "cost_usd": 0.00799,
-          "time_s": 1.52
+          "time_s": 1.47
         }
       }
     },
@@ -325,22 +325,22 @@
       "provider": "claude_code",
       "model": "claude-fable-5-1",
       "effort": "medium",
-      "intelligence_index": 43.17,
+      "intelligence_index": 43.22,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.449,
+        "terminalbench_4_1": {
+          "score": 0.455,
           "cost_usd": 8.98,
           "time_s": 994
         },
         "frontiercode_2_0": {
           "score": 0.288,
           "cost_usd": 4.78,
-          "time_s": 472
+          "time_s": 473
         },
         "aa_briefcase": {
           "score": 1520,
           "cost_usd": 8.58,
-          "time_s": 910
+          "time_s": 911
         },
         "gdp_pdf": {
           "score": 0.268,
@@ -355,12 +355,12 @@
         "hle_diamond": {
           "score": 0.45,
           "cost_usd": 0.457,
-          "time_s": 108
+          "time_s": 109
         },
         "critpt_v2_hard": {
           "score": 0.585,
           "cost_usd": 1.38,
-          "time_s": 257
+          "time_s": 258
         },
         "terminal_bench_science": {
           "score": 0.29,
@@ -380,7 +380,7 @@
       "effort": "high",
       "intelligence_index": 47.17,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.52,
           "cost_usd": 11.5,
           "time_s": 1340
@@ -388,7 +388,7 @@
         "frontiercode_2_0": {
           "score": 0.303,
           "cost_usd": 7.43,
-          "time_s": 711
+          "time_s": 710
         },
         "aa_briefcase": {
           "score": 1580,
@@ -398,7 +398,7 @@
         "gdp_pdf": {
           "score": 0.268,
           "cost_usd": 2,
-          "time_s": 65.7
+          "time_s": 65.6
         },
         "automationbench_aa": {
           "score": 0.553,
@@ -413,12 +413,12 @@
         "critpt_v2_hard": {
           "score": 0.62,
           "cost_usd": 2.39,
-          "time_s": 444
+          "time_s": 443
         },
         "terminal_bench_science": {
           "score": 0.395,
           "cost_usd": 20.3,
-          "time_s": 1900
+          "time_s": 1890
         },
         "aa_omniscience": {
           "score": 39.9,
@@ -431,52 +431,52 @@
       "provider": "claude_code",
       "model": "claude-fable-5-1",
       "effort": "xhigh",
-      "intelligence_index": 50.02,
+      "intelligence_index": 50.04,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.551,
+        "terminalbench_4_1": {
+          "score": 0.556,
           "cost_usd": 15.5,
-          "time_s": 1900
+          "time_s": 1840
         },
         "frontiercode_2_0": {
-          "score": 0.357,
+          "score": 0.355,
           "cost_usd": 12.6,
-          "time_s": 1150
+          "time_s": 1110
         },
         "aa_briefcase": {
           "score": 1650,
           "cost_usd": 17.8,
-          "time_s": 1810
+          "time_s": 1750
         },
         "gdp_pdf": {
           "score": 0.262,
           "cost_usd": 2.31,
-          "time_s": 139
+          "time_s": 134
         },
         "automationbench_aa": {
           "score": 0.578,
           "cost_usd": 2.18,
-          "time_s": 300
+          "time_s": 290
         },
         "hle_diamond": {
           "score": 0.588,
           "cost_usd": 1.87,
-          "time_s": 452
+          "time_s": 437
         },
         "critpt_v2_hard": {
           "score": 0.6,
           "cost_usd": 4.33,
-          "time_s": 807
+          "time_s": 781
         },
         "terminal_bench_science": {
           "score": 0.405,
           "cost_usd": 25.8,
-          "time_s": 2520
+          "time_s": 2440
         },
         "aa_omniscience": {
           "score": 44.3,
           "cost_usd": 0.0908,
-          "time_s": 21.4
+          "time_s": 20.7
         }
       }
     },
@@ -484,52 +484,52 @@
       "provider": "claude_code",
       "model": "claude-fable-5-1",
       "effort": "max",
-      "intelligence_index": 49.16,
+      "intelligence_index": 49.28,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.52,
+        "terminalbench_4_1": {
+          "score": 0.535,
           "cost_usd": 18.8,
-          "time_s": 2110
+          "time_s": 2320
         },
         "frontiercode_2_0": {
-          "score": 0.316,
+          "score": 0.314,
           "cost_usd": 16.3,
-          "time_s": 1320
+          "time_s": 1450
         },
         "aa_briefcase": {
-          "score": 1670,
+          "score": 1660,
           "cost_usd": 22.7,
-          "time_s": 2060
+          "time_s": 2270
         },
         "gdp_pdf": {
           "score": 0.262,
           "cost_usd": 2.76,
-          "time_s": 224
+          "time_s": 247
         },
         "automationbench_aa": {
           "score": 0.594,
           "cost_usd": 2.59,
-          "time_s": 342
+          "time_s": 377
         },
         "hle_diamond": {
           "score": 0.601,
           "cost_usd": 2.77,
-          "time_s": 613
+          "time_s": 675
         },
         "critpt_v2_hard": {
           "score": 0.525,
           "cost_usd": 4.55,
-          "time_s": 785
+          "time_s": 865
         },
         "terminal_bench_science": {
           "score": 0.433,
           "cost_usd": 28.1,
-          "time_s": 2670
+          "time_s": 2940
         },
         "aa_omniscience": {
           "score": 46.3,
           "cost_usd": 0.326,
-          "time_s": 71.6
+          "time_s": 78.8
         }
       }
     },
@@ -539,50 +539,50 @@
       "effort": "low",
       "intelligence_index": 34.75,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.313,
           "cost_usd": 2.08,
-          "time_s": 361
+          "time_s": 352
         },
         "frontiercode_2_0": {
           "score": 0.158,
           "cost_usd": 0.627,
-          "time_s": 134
+          "time_s": 131
         },
         "aa_briefcase": {
           "score": 1280,
           "cost_usd": 1.15,
-          "time_s": 255
+          "time_s": 249
         },
         "gdp_pdf": {
           "score": 0.256,
           "cost_usd": 0.764,
-          "time_s": 27.7
+          "time_s": 27
         },
         "automationbench_aa": {
           "score": 0.529,
           "cost_usd": 0.493,
-          "time_s": 114
+          "time_s": 111
         },
         "hle_diamond": {
           "score": 0.417,
           "cost_usd": 0.0351,
-          "time_s": 15.1
+          "time_s": 14.8
         },
         "critpt_v2_hard": {
           "score": 0.36,
           "cost_usd": 0.119,
-          "time_s": 41.9
+          "time_s": 40.8
         },
         "terminal_bench_science": {
           "score": 0.243,
           "cost_usd": 2.81,
-          "time_s": 495
+          "time_s": 483
         },
         "aa_omniscience": {
           "score": 39,
           "cost_usd": 0.00627,
-          "time_s": 2.66
+          "time_s": 2.59
         }
       }
     },
@@ -590,27 +590,27 @@
       "provider": "claude_code",
       "model": "claude-opus-5-5",
       "effort": "medium",
-      "intelligence_index": 48.21,
+      "intelligence_index": 48.26,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.525,
+        "terminalbench_4_1": {
+          "score": 0.53,
           "cost_usd": 4.04,
-          "time_s": 711
+          "time_s": 708
         },
         "frontiercode_2_0": {
           "score": 0.331,
           "cost_usd": 1.71,
-          "time_s": 292
+          "time_s": 290
         },
         "aa_briefcase": {
-          "score": 1620,
+          "score": 1610,
           "cost_usd": 4.4,
-          "time_s": 783
+          "time_s": 780
         },
         "gdp_pdf": {
           "score": 0.256,
           "cost_usd": 0.795,
-          "time_s": 41.9
+          "time_s": 41.7
         },
         "automationbench_aa": {
           "score": 0.612,
@@ -620,12 +620,12 @@
         "hle_diamond": {
           "score": 0.514,
           "cost_usd": 0.13,
-          "time_s": 59.3
+          "time_s": 59
         },
         "critpt_v2_hard": {
           "score": 0.54,
           "cost_usd": 0.251,
-          "time_s": 88.2
+          "time_s": 87.8
         },
         "terminal_bench_science": {
           "score": 0.433,
@@ -635,7 +635,7 @@
         "aa_omniscience": {
           "score": 39.8,
           "cost_usd": 0.00824,
-          "time_s": 3.54
+          "time_s": 3.53
         }
       }
     },
@@ -643,52 +643,52 @@
       "provider": "claude_code",
       "model": "claude-opus-5-5",
       "effort": "high",
-      "intelligence_index": 51.84,
+      "intelligence_index": 51.79,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.566,
+        "terminalbench_4_1": {
+          "score": 0.561,
           "cost_usd": 5.12,
-          "time_s": 929
+          "time_s": 918
         },
         "frontiercode_2_0": {
           "score": 0.359,
           "cost_usd": 2.49,
-          "time_s": 397
+          "time_s": 392
         },
         "aa_briefcase": {
           "score": 1680,
           "cost_usd": 6.27,
-          "time_s": 1050
+          "time_s": 1040
         },
         "gdp_pdf": {
           "score": 0.288,
           "cost_usd": 0.825,
-          "time_s": 55.4
+          "time_s": 54.7
         },
         "automationbench_aa": {
           "score": 0.632,
           "cost_usd": 0.699,
-          "time_s": 153
+          "time_s": 152
         },
         "hle_diamond": {
           "score": 0.556,
           "cost_usd": 0.194,
-          "time_s": 88.1
+          "time_s": 87
         },
         "critpt_v2_hard": {
           "score": 0.595,
           "cost_usd": 0.384,
-          "time_s": 134
+          "time_s": 132
         },
         "terminal_bench_science": {
           "score": 0.49,
           "cost_usd": 10,
-          "time_s": 1430
+          "time_s": 1410
         },
         "aa_omniscience": {
           "score": 42.4,
           "cost_usd": 0.00931,
-          "time_s": 3.99
+          "time_s": 3.94
         }
       }
     },
@@ -696,52 +696,52 @@
       "provider": "claude_code",
       "model": "claude-opus-5-5",
       "effort": "xhigh",
-      "intelligence_index": 57.44,
+      "intelligence_index": 57.52,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.596,
           "cost_usd": 8.78,
-          "time_s": 1560
+          "time_s": 1510
         },
         "frontiercode_2_0": {
-          "score": 0.438,
+          "score": 0.442,
           "cost_usd": 6.49,
-          "time_s": 935
+          "time_s": 909
         },
         "aa_briefcase": {
-          "score": 1760,
+          "score": 1750,
           "cost_usd": 12.3,
-          "time_s": 1820
+          "time_s": 1770
         },
         "gdp_pdf": {
           "score": 0.266,
           "cost_usd": 0.964,
-          "time_s": 119
+          "time_s": 115
         },
         "automationbench_aa": {
           "score": 0.65,
           "cost_usd": 0.878,
-          "time_s": 200
+          "time_s": 194
         },
         "hle_diamond": {
           "score": 0.64,
           "cost_usd": 0.47,
-          "time_s": 214
+          "time_s": 208
         },
         "critpt_v2_hard": {
           "score": 0.675,
           "cost_usd": 0.966,
-          "time_s": 337
+          "time_s": 327
         },
         "terminal_bench_science": {
           "score": 0.619,
           "cost_usd": 14.1,
-          "time_s": 2060
+          "time_s": 2000
         },
         "aa_omniscience": {
           "score": 43.1,
           "cost_usd": 0.0148,
-          "time_s": 6.46
+          "time_s": 6.28
         }
       }
     },
@@ -749,52 +749,52 @@
       "provider": "claude_code",
       "model": "claude-opus-5-5",
       "effort": "max",
-      "intelligence_index": 59.11,
+      "intelligence_index": 59.12,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.596,
+        "terminalbench_4_1": {
+          "score": 0.591,
           "cost_usd": 13.1,
-          "time_s": 2150
+          "time_s": 2170
         },
         "frontiercode_2_0": {
-          "score": 0.464,
+          "score": 0.469,
           "cost_usd": 13.5,
-          "time_s": 1700
+          "time_s": 1720
         },
         "aa_briefcase": {
-          "score": 1800,
+          "score": 1790,
           "cost_usd": 21,
-          "time_s": 2880
+          "time_s": 2900
         },
         "gdp_pdf": {
           "score": 0.262,
           "cost_usd": 1.55,
-          "time_s": 360
+          "time_s": 363
         },
         "automationbench_aa": {
           "score": 0.695,
           "cost_usd": 1.43,
-          "time_s": 350
+          "time_s": 353
         },
         "hle_diamond": {
           "score": 0.679,
           "cost_usd": 1.2,
-          "time_s": 508
+          "time_s": 512
         },
         "critpt_v2_hard": {
           "score": 0.68,
           "cost_usd": 2.58,
-          "time_s": 827
+          "time_s": 834
         },
         "terminal_bench_science": {
           "score": 0.59,
           "cost_usd": 20,
-          "time_s": 2610
+          "time_s": 2630
         },
         "aa_omniscience": {
           "score": 48.1,
           "cost_usd": 0.187,
-          "time_s": 79.4
+          "time_s": 80.1
         }
       }
     },
@@ -804,50 +804,50 @@
       "effort": "max",
       "intelligence_index": 44.16,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.49,
           "cost_usd": 19.3,
-          "time_s": 2570
+          "time_s": 2750
         },
         "frontiercode_2_0": {
           "score": 0.312,
           "cost_usd": 12.3,
-          "time_s": 1290
+          "time_s": 1380
         },
         "aa_briefcase": {
           "score": 1650,
           "cost_usd": 17.8,
-          "time_s": 2130
+          "time_s": 2280
         },
         "gdp_pdf": {
           "score": 0.216,
           "cost_usd": 1.09,
-          "time_s": 102
+          "time_s": 109
         },
         "automationbench_aa": {
           "score": 0.566,
           "cost_usd": 1.32,
-          "time_s": 303
+          "time_s": 324
         },
         "hle_diamond": {
           "score": 0.448,
           "cost_usd": 1.06,
-          "time_s": 528
+          "time_s": 565
         },
         "critpt_v2_hard": {
           "score": 0.5,
           "cost_usd": 2.9,
-          "time_s": 1020
+          "time_s": 1090
         },
         "terminal_bench_science": {
           "score": 0.286,
           "cost_usd": 32.4,
-          "time_s": 3560
+          "time_s": 3800
         },
         "aa_omniscience": {
           "score": 37.6,
           "cost_usd": 0.0267,
-          "time_s": 13
+          "time_s": 13.9
         }
       }
     },
@@ -855,52 +855,52 @@
       "provider": "claude_code",
       "model": "claude-sonnet-5-5",
       "effort": "low",
-      "intelligence_index": 25.65,
+      "intelligence_index": 25.6,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.207,
+        "terminalbench_4_1": {
+          "score": 0.202,
           "cost_usd": 1.28,
-          "time_s": 299
+          "time_s": 295
         },
         "frontiercode_2_0": {
           "score": 0.0713,
           "cost_usd": 0.25,
-          "time_s": 77.8
+          "time_s": 76.6
         },
         "aa_briefcase": {
           "score": 1270,
           "cost_usd": 0.802,
-          "time_s": 339
+          "time_s": 334
         },
         "gdp_pdf": {
           "score": 0.16,
           "cost_usd": 0.372,
-          "time_s": 14.3
+          "time_s": 14.1
         },
         "automationbench_aa": {
           "score": 0.494,
           "cost_usd": 0.241,
-          "time_s": 82.8
+          "time_s": 81.6
         },
         "hle_diamond": {
           "score": 0.206,
           "cost_usd": 0.015,
-          "time_s": 10.1
+          "time_s": 9.93
         },
         "critpt_v2_hard": {
           "score": 0.26,
           "cost_usd": 0.0731,
-          "time_s": 37.3
+          "time_s": 36.7
         },
         "terminal_bench_science": {
           "score": 0.105,
           "cost_usd": 1.23,
-          "time_s": 351
+          "time_s": 345
         },
         "aa_omniscience": {
           "score": 20.3,
           "cost_usd": 0.00291,
-          "time_s": 1.9
+          "time_s": 1.87
         }
       }
     },
@@ -908,52 +908,52 @@
       "provider": "claude_code",
       "model": "claude-sonnet-5-5",
       "effort": "medium",
-      "intelligence_index": 30.82,
+      "intelligence_index": 30.87,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.298,
+        "terminalbench_4_1": {
+          "score": 0.303,
           "cost_usd": 1.58,
-          "time_s": 377
+          "time_s": 374
         },
         "frontiercode_2_0": {
           "score": 0.11,
           "cost_usd": 0.324,
-          "time_s": 97.3
+          "time_s": 96.4
         },
         "aa_briefcase": {
-          "score": 1440,
+          "score": 1430,
           "cost_usd": 1.39,
-          "time_s": 524
+          "time_s": 519
         },
         "gdp_pdf": {
           "score": 0.202,
           "cost_usd": 0.381,
-          "time_s": 20.8
+          "time_s": 20.6
         },
         "automationbench_aa": {
           "score": 0.549,
           "cost_usd": 0.262,
-          "time_s": 89.4
+          "time_s": 88.6
         },
         "hle_diamond": {
           "score": 0.238,
           "cost_usd": 0.0327,
-          "time_s": 22.9
+          "time_s": 22.7
         },
         "critpt_v2_hard": {
           "score": 0.335,
           "cost_usd": 0.0926,
-          "time_s": 49.4
+          "time_s": 49
         },
         "terminal_bench_science": {
           "score": 0.162,
           "cost_usd": 2.14,
-          "time_s": 539
+          "time_s": 534
         },
         "aa_omniscience": {
           "score": 18.6,
           "cost_usd": 0.00312,
-          "time_s": 2.03
+          "time_s": 2.01
         }
       }
     },
@@ -961,52 +961,52 @@
       "provider": "claude_code",
       "model": "claude-sonnet-5-5",
       "effort": "high",
-      "intelligence_index": 41.52,
+      "intelligence_index": 41.48,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.439,
           "cost_usd": 2.19,
-          "time_s": 552
+          "time_s": 548
         },
         "frontiercode_2_0": {
-          "score": 0.257,
+          "score": 0.255,
           "cost_usd": 0.76,
-          "time_s": 199
+          "time_s": 197
         },
         "aa_briefcase": {
           "score": 1630,
           "cost_usd": 3.27,
-          "time_s": 1010
+          "time_s": 1000
         },
         "gdp_pdf": {
           "score": 0.252,
           "cost_usd": 0.409,
-          "time_s": 40
+          "time_s": 39.8
         },
         "automationbench_aa": {
           "score": 0.594,
           "cost_usd": 0.313,
-          "time_s": 106
+          "time_s": 105
         },
         "hle_diamond": {
           "score": 0.338,
           "cost_usd": 0.107,
-          "time_s": 76
+          "time_s": 75.5
         },
         "critpt_v2_hard": {
           "score": 0.515,
           "cost_usd": 0.181,
-          "time_s": 98.6
+          "time_s": 97.9
         },
         "terminal_bench_science": {
           "score": 0.343,
           "cost_usd": 4.98,
-          "time_s": 1060
+          "time_s": 1050
         },
         "aa_omniscience": {
           "score": 18.7,
           "cost_usd": 0.00567,
-          "time_s": 3.84
+          "time_s": 3.81
         }
       }
     },
@@ -1014,52 +1014,52 @@
       "provider": "claude_code",
       "model": "claude-sonnet-5-5",
       "effort": "xhigh",
-      "intelligence_index": 49.92,
+      "intelligence_index": 49.87,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.571,
+        "terminalbench_4_1": {
+          "score": 0.566,
           "cost_usd": 6.08,
-          "time_s": 1340
+          "time_s": 1370
         },
         "frontiercode_2_0": {
           "score": 0.356,
           "cost_usd": 2.71,
-          "time_s": 594
+          "time_s": 608
         },
         "aa_briefcase": {
-          "score": 1740,
+          "score": 1730,
           "cost_usd": 6.98,
-          "time_s": 1680
+          "time_s": 1720
         },
         "gdp_pdf": {
           "score": 0.246,
           "cost_usd": 0.46,
-          "time_s": 74.5
+          "time_s": 76.2
         },
         "automationbench_aa": {
           "score": 0.655,
           "cost_usd": 0.422,
-          "time_s": 145
+          "time_s": 148
         },
         "hle_diamond": {
           "score": 0.441,
           "cost_usd": 0.246,
-          "time_s": 170
+          "time_s": 174
         },
         "critpt_v2_hard": {
           "score": 0.575,
           "cost_usd": 0.448,
-          "time_s": 241
+          "time_s": 247
         },
         "terminal_bench_science": {
           "score": 0.524,
           "cost_usd": 12.8,
-          "time_s": 2150
+          "time_s": 2200
         },
         "aa_omniscience": {
           "score": 20.6,
           "cost_usd": 0.00883,
-          "time_s": 5.9
+          "time_s": 6.04
         }
       }
     },
@@ -1067,47 +1067,47 @@
       "provider": "claude_code",
       "model": "claude-sonnet-5-5",
       "effort": "max",
-      "intelligence_index": 54.54,
+      "intelligence_index": 54.73,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.636,
+        "terminalbench_4_1": {
+          "score": 0.652,
           "cost_usd": 12.6,
-          "time_s": 2590
+          "time_s": 2600
         },
         "frontiercode_2_0": {
-          "score": 0.417,
+          "score": 0.419,
           "cost_usd": 11.6,
-          "time_s": 2140
+          "time_s": 2150
         },
         "aa_briefcase": {
-          "score": 1820,
+          "score": 1800,
           "cost_usd": 20.5,
-          "time_s": 4240
+          "time_s": 4260
         },
         "gdp_pdf": {
           "score": 0.258,
           "cost_usd": 0.794,
-          "time_s": 299
+          "time_s": 301
         },
         "automationbench_aa": {
           "score": 0.718,
           "cost_usd": 1.03,
-          "time_s": 413
+          "time_s": 415
         },
         "hle_diamond": {
           "score": 0.533,
           "cost_usd": 0.804,
-          "time_s": 544
+          "time_s": 546
         },
         "critpt_v2_hard": {
           "score": 0.59,
           "cost_usd": 1.93,
-          "time_s": 955
+          "time_s": 960
         },
         "terminal_bench_science": {
           "score": 0.533,
           "cost_usd": 23.8,
-          "time_s": 3450
+          "time_s": 3470
         },
         "aa_omniscience": {
           "score": 30.5,
@@ -1122,30 +1122,30 @@
       "effort": "low",
       "intelligence_index": 18.62,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.126,
-          "cost_usd": 0.119,
-          "time_s": 327
+          "cost_usd": 0.412,
+          "time_s": 326
         },
         "frontiercode_2_0": {
           "score": 0.0804,
-          "cost_usd": 0.0389,
-          "time_s": 121
+          "cost_usd": 0.0924,
+          "time_s": 120
         },
         "aa_briefcase": {
           "score": 1110,
-          "cost_usd": 0.0472,
+          "cost_usd": 0.104,
           "time_s": 187
         },
         "gdp_pdf": {
           "score": 0.112,
-          "cost_usd": 0.0193,
-          "time_s": 15.9
+          "cost_usd": 0.0847,
+          "time_s": 15.8
         },
         "automationbench_aa": {
           "score": 0.229,
-          "cost_usd": 0.0153,
-          "time_s": 60.6
+          "cost_usd": 0.0156,
+          "time_s": 60.4
         },
         "hle_diamond": {
           "score": 0.141,
@@ -1155,17 +1155,17 @@
         "critpt_v2_hard": {
           "score": 0.215,
           "cost_usd": 0.00829,
-          "time_s": 57.2
+          "time_s": 57
         },
         "terminal_bench_science": {
           "score": 0.019,
-          "cost_usd": 0.108,
+          "cost_usd": 0.32,
           "time_s": 272
         },
         "aa_omniscience": {
           "score": 2.17,
           "cost_usd": 0.000253,
-          "time_s": 2.2
+          "time_s": 2.19
         }
       }
     },
@@ -1175,50 +1175,50 @@
       "effort": "medium",
       "intelligence_index": 24.6,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.152,
-          "cost_usd": 0.194,
-          "time_s": 474
+          "cost_usd": 0.766,
+          "time_s": 497
         },
         "frontiercode_2_0": {
           "score": 0.161,
-          "cost_usd": 0.0762,
-          "time_s": 210
+          "cost_usd": 0.234,
+          "time_s": 220
         },
         "aa_briefcase": {
-          "score": 1370,
-          "cost_usd": 0.133,
-          "time_s": 438
+          "score": 1360,
+          "cost_usd": 0.537,
+          "time_s": 460
         },
         "gdp_pdf": {
           "score": 0.152,
-          "cost_usd": 0.0206,
-          "time_s": 26.6
+          "cost_usd": 0.0883,
+          "time_s": 27.9
         },
         "automationbench_aa": {
           "score": 0.286,
-          "cost_usd": 0.0191,
-          "time_s": 75
+          "cost_usd": 0.0208,
+          "time_s": 78.6
         },
         "hle_diamond": {
           "score": 0.168,
           "cost_usd": 0.0043,
-          "time_s": 37.6
+          "time_s": 39.4
         },
         "critpt_v2_hard": {
           "score": 0.305,
           "cost_usd": 0.0167,
-          "time_s": 109
+          "time_s": 114
         },
         "terminal_bench_science": {
           "score": 0.0714,
-          "cost_usd": 0.246,
-          "time_s": 483
+          "cost_usd": 0.963,
+          "time_s": 507
         },
         "aa_omniscience": {
           "score": 4.17,
           "cost_usd": 0.000314,
-          "time_s": 2.64
+          "time_s": 2.77
         }
       }
     },
@@ -1226,52 +1226,52 @@
       "provider": "claude_code",
       "model": "claude-haiku-5-5",
       "effort": "high",
-      "intelligence_index": 29.87,
+      "intelligence_index": 29.98,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.217,
-          "cost_usd": 0.331,
-          "time_s": 731
+        "terminalbench_4_1": {
+          "score": 0.227,
+          "cost_usd": 1.44,
+          "time_s": 736
         },
         "frontiercode_2_0": {
           "score": 0.232,
-          "cost_usd": 0.14,
-          "time_s": 367
+          "cost_usd": 0.524,
+          "time_s": 370
         },
         "aa_briefcase": {
           "score": 1440,
-          "cost_usd": 0.223,
-          "time_s": 690
+          "cost_usd": 0.993,
+          "time_s": 695
         },
         "gdp_pdf": {
           "score": 0.172,
-          "cost_usd": 0.0226,
-          "time_s": 44
+          "cost_usd": 0.094,
+          "time_s": 44.3
         },
         "automationbench_aa": {
           "score": 0.337,
-          "cost_usd": 0.0227,
-          "time_s": 92.8
+          "cost_usd": 0.0264,
+          "time_s": 93.5
         },
         "hle_diamond": {
           "score": 0.237,
           "cost_usd": 0.0111,
-          "time_s": 96.9
+          "time_s": 97.6
         },
         "critpt_v2_hard": {
           "score": 0.45,
           "cost_usd": 0.0334,
-          "time_s": 212
+          "time_s": 213
         },
         "terminal_bench_science": {
           "score": 0.1,
-          "cost_usd": 0.428,
-          "time_s": 785
+          "cost_usd": 1.86,
+          "time_s": 791
         },
         "aa_omniscience": {
           "score": 5.3,
           "cost_usd": 0.000402,
-          "time_s": 3.38
+          "time_s": 3.41
         }
       }
     },
@@ -1279,52 +1279,52 @@
       "provider": "claude_code",
       "model": "claude-haiku-5-5",
       "effort": "xhigh",
-      "intelligence_index": 34.64,
+      "intelligence_index": 34.59,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.293,
-          "cost_usd": 0.46,
-          "time_s": 979
+        "terminalbench_4_1": {
+          "score": 0.288,
+          "cost_usd": 2.06,
+          "time_s": 994
         },
         "frontiercode_2_0": {
           "score": 0.299,
-          "cost_usd": 0.256,
-          "time_s": 624
+          "cost_usd": 1.09,
+          "time_s": 633
         },
         "aa_briefcase": {
           "score": 1520,
-          "cost_usd": 0.366,
-          "time_s": 1020
+          "cost_usd": 1.71,
+          "time_s": 1030
         },
         "gdp_pdf": {
           "score": 0.182,
-          "cost_usd": 0.0273,
-          "time_s": 82
+          "cost_usd": 0.11,
+          "time_s": 83.2
         },
         "automationbench_aa": {
           "score": 0.36,
-          "cost_usd": 0.0276,
-          "time_s": 118
+          "cost_usd": 0.0363,
+          "time_s": 120
         },
         "hle_diamond": {
           "score": 0.288,
           "cost_usd": 0.0242,
-          "time_s": 204
+          "time_s": 207
         },
         "critpt_v2_hard": {
           "score": 0.475,
           "cost_usd": 0.0594,
-          "time_s": 364
+          "time_s": 369
         },
         "terminal_bench_science": {
           "score": 0.181,
-          "cost_usd": 0.652,
-          "time_s": 1090
+          "cost_usd": 3.01,
+          "time_s": 1110
         },
         "aa_omniscience": {
           "score": 7.83,
           "cost_usd": 0.000693,
-          "time_s": 5.71
+          "time_s": 5.79
         }
       }
     },
@@ -1332,52 +1332,317 @@
       "provider": "claude_code",
       "model": "claude-haiku-5-5",
       "effort": "max",
-      "intelligence_index": 36.48,
+      "intelligence_index": 36.54,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.328,
-          "cost_usd": 0.652,
-          "time_s": 1360
+        "terminalbench_4_1": {
+          "score": 0.333,
+          "cost_usd": 2.99,
+          "time_s": 1350
         },
         "frontiercode_2_0": {
           "score": 0.349,
-          "cost_usd": 0.461,
-          "time_s": 998
+          "cost_usd": 2.12,
+          "time_s": 992
         },
         "aa_briefcase": {
           "score": 1570,
-          "cost_usd": 0.675,
-          "time_s": 1670
+          "cost_usd": 3.2,
+          "time_s": 1650
         },
         "gdp_pdf": {
           "score": 0.208,
-          "cost_usd": 0.0527,
-          "time_s": 275
+          "cost_usd": 0.19,
+          "time_s": 273
         },
         "automationbench_aa": {
           "score": 0.354,
-          "cost_usd": 0.0423,
-          "time_s": 200
+          "cost_usd": 0.085,
+          "time_s": 198
         },
         "hle_diamond": {
           "score": 0.296,
           "cost_usd": 0.0467,
-          "time_s": 366
+          "time_s": 363
         },
         "critpt_v2_hard": {
           "score": 0.435,
           "cost_usd": 0.101,
-          "time_s": 579
+          "time_s": 575
         },
         "terminal_bench_science": {
           "score": 0.2,
-          "cost_usd": 1.03,
-          "time_s": 1490
+          "cost_usd": 4.93,
+          "time_s": 1480
         },
         "aa_omniscience": {
           "score": 12.3,
           "cost_usd": 0.00601,
-          "time_s": 47
+          "time_s": 46.6
+        }
+      }
+    },
+    {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "low",
+      "intelligence_index": 43.24,
+      "evals": {
+        "terminalbench_4_1": {
+          "score": 0.485,
+          "cost_usd": 0.551,
+          "time_s": 91.1
+        },
+        "frontiercode_2_0": {
+          "score": 0.233,
+          "cost_usd": 0.414,
+          "time_s": 66.5
+        },
+        "aa_briefcase": {
+          "score": 1170,
+          "cost_usd": 0.454,
+          "time_s": 85.2
+        },
+        "gdp_pdf": {
+          "score": 0.334,
+          "cost_usd": 1.4,
+          "time_s": 49.5
+        },
+        "automationbench_aa": {
+          "score": 0.648,
+          "cost_usd": 0.479,
+          "time_s": 86.1
+        },
+        "hle_diamond": {
+          "score": 0.459,
+          "cost_usd": 0.0197,
+          "time_s": 6.78
+        },
+        "critpt_v2_hard": {
+          "score": 0.58,
+          "cost_usd": 0.0898,
+          "time_s": 28
+        },
+        "terminal_bench_science": {
+          "score": 0.419,
+          "cost_usd": 0.633,
+          "time_s": 108
+        },
+        "aa_omniscience": {
+          "score": 37.5,
+          "cost_usd": 0.00265,
+          "time_s": 0.779
+        }
+      }
+    },
+    {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "medium",
+      "intelligence_index": 57.24,
+      "evals": {
+        "terminalbench_4_1": {
+          "score": 0.606,
+          "cost_usd": 1.26,
+          "time_s": 192
+        },
+        "frontiercode_2_0": {
+          "score": 0.448,
+          "cost_usd": 1.19,
+          "time_s": 138
+        },
+        "aa_briefcase": {
+          "score": 1490,
+          "cost_usd": 1.51,
+          "time_s": 220
+        },
+        "gdp_pdf": {
+          "score": 0.324,
+          "cost_usd": 1.4,
+          "time_s": 45.6
+        },
+        "automationbench_aa": {
+          "score": 0.723,
+          "cost_usd": 0.6,
+          "time_s": 99
+        },
+        "hle_diamond": {
+          "score": 0.562,
+          "cost_usd": 0.0444,
+          "time_s": 16.7
+        },
+        "critpt_v2_hard": {
+          "score": 0.665,
+          "cost_usd": 0.193,
+          "time_s": 56.4
+        },
+        "terminal_bench_science": {
+          "score": 0.733,
+          "cost_usd": 2.4,
+          "time_s": 314
+        },
+        "aa_omniscience": {
+          "score": 40.6,
+          "cost_usd": 0.00492,
+          "time_s": 1.67
+        }
+      }
+    },
+    {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "high",
+      "intelligence_index": 61.05,
+      "evals": {
+        "terminalbench_4_1": {
+          "score": 0.641,
+          "cost_usd": 2.39,
+          "time_s": 349
+        },
+        "frontiercode_2_0": {
+          "score": 0.45,
+          "cost_usd": 2.56,
+          "time_s": 278
+        },
+        "aa_briefcase": {
+          "score": 1650,
+          "cost_usd": 3.91,
+          "time_s": 477
+        },
+        "gdp_pdf": {
+          "score": 0.32,
+          "cost_usd": 1.41,
+          "time_s": 51
+        },
+        "automationbench_aa": {
+          "score": 0.741,
+          "cost_usd": 0.755,
+          "time_s": 126
+        },
+        "hle_diamond": {
+          "score": 0.66,
+          "cost_usd": 0.114,
+          "time_s": 47.9
+        },
+        "critpt_v2_hard": {
+          "score": 0.705,
+          "cost_usd": 0.399,
+          "time_s": 123
+        },
+        "terminal_bench_science": {
+          "score": 0.781,
+          "cost_usd": 3.86,
+          "time_s": 473
+        },
+        "aa_omniscience": {
+          "score": 43.1,
+          "cost_usd": 0.0162,
+          "time_s": 6.67
+        }
+      }
+    },
+    {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "xhigh",
+      "intelligence_index": 62.17,
+      "evals": {
+        "terminalbench_4_1": {
+          "score": 0.667,
+          "cost_usd": 3.1,
+          "time_s": 457
+        },
+        "frontiercode_2_0": {
+          "score": 0.446,
+          "cost_usd": 3.75,
+          "time_s": 412
+        },
+        "aa_briefcase": {
+          "score": 1690,
+          "cost_usd": 5.88,
+          "time_s": 649
+        },
+        "gdp_pdf": {
+          "score": 0.332,
+          "cost_usd": 1.45,
+          "time_s": 65.2
+        },
+        "automationbench_aa": {
+          "score": 0.747,
+          "cost_usd": 0.923,
+          "time_s": 144
+        },
+        "hle_diamond": {
+          "score": 0.691,
+          "cost_usd": 0.224,
+          "time_s": 90.6
+        },
+        "critpt_v2_hard": {
+          "score": 0.71,
+          "cost_usd": 0.615,
+          "time_s": 188
+        },
+        "terminal_bench_science": {
+          "score": 0.79,
+          "cost_usd": 5.17,
+          "time_s": 589
+        },
+        "aa_omniscience": {
+          "score": 44.9,
+          "cost_usd": 0.0402,
+          "time_s": 16.2
+        }
+      }
+    },
+    {
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "effort": "max",
+      "intelligence_index": 64.03,
+      "evals": {
+        "terminalbench_4_1": {
+          "score": 0.662,
+          "cost_usd": 5.3,
+          "time_s": 886
+        },
+        "frontiercode_2_0": {
+          "score": 0.484,
+          "cost_usd": 7.78,
+          "time_s": 976
+        },
+        "aa_briefcase": {
+          "score": 1750,
+          "cost_usd": 14.4,
+          "time_s": 1480
+        },
+        "gdp_pdf": {
+          "score": 0.316,
+          "cost_usd": 1.61,
+          "time_s": 132
+        },
+        "automationbench_aa": {
+          "score": 0.762,
+          "cost_usd": 1.22,
+          "time_s": 219
+        },
+        "hle_diamond": {
+          "score": 0.739,
+          "cost_usd": 0.584,
+          "time_s": 242
+        },
+        "critpt_v2_hard": {
+          "score": 0.72,
+          "cost_usd": 1.15,
+          "time_s": 369
+        },
+        "terminal_bench_science": {
+          "score": 0.829,
+          "cost_usd": 12.8,
+          "time_s": 1330
+        },
+        "aa_omniscience": {
+          "score": 43.2,
+          "cost_usd": 0.206,
+          "time_s": 85.8
         }
       }
     },
@@ -1387,50 +1652,50 @@
       "effort": "low",
       "intelligence_index": 45.65,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.51,
           "cost_usd": 0.795,
-          "time_s": 137
+          "time_s": 197
         },
         "frontiercode_2_0": {
           "score": 0.327,
           "cost_usd": 0.808,
-          "time_s": 109
+          "time_s": 158
         },
         "aa_briefcase": {
           "score": 1040,
           "cost_usd": 0.42,
-          "time_s": 70.8
+          "time_s": 102
         },
         "gdp_pdf": {
           "score": 0.28,
           "cost_usd": 1.32,
-          "time_s": 15.7
+          "time_s": 22.6
         },
         "automationbench_aa": {
           "score": 0.686,
           "cost_usd": 0.449,
-          "time_s": 82.8
+          "time_s": 120
         },
         "hle_diamond": {
           "score": 0.477,
           "cost_usd": 0.0178,
-          "time_s": 5.94
+          "time_s": 8.58
         },
         "critpt_v2_hard": {
           "score": 0.61,
           "cost_usd": 0.0937,
-          "time_s": 29.5
+          "time_s": 42.7
         },
         "terminal_bench_science": {
           "score": 0.51,
           "cost_usd": 1.99,
-          "time_s": 323
+          "time_s": 467
         },
         "aa_omniscience": {
           "score": 38.7,
           "cost_usd": 0.00285,
-          "time_s": 0.874
+          "time_s": 1.26
         }
       }
     },
@@ -1438,52 +1703,52 @@
       "provider": "codex",
       "model": "gpt-6.2-astra",
       "effort": "medium",
-      "intelligence_index": 57.0,
+      "intelligence_index": 57.05,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.586,
+        "terminalbench_4_1": {
+          "score": 0.591,
           "cost_usd": 1.75,
-          "time_s": 293
+          "time_s": 408
         },
         "frontiercode_2_0": {
           "score": 0.466,
           "cost_usd": 1.91,
-          "time_s": 238
+          "time_s": 331
         },
         "aa_briefcase": {
           "score": 1410,
           "cost_usd": 1.26,
-          "time_s": 203
+          "time_s": 284
         },
         "gdp_pdf": {
           "score": 0.284,
           "cost_usd": 1.33,
-          "time_s": 18.5
+          "time_s": 25.8
         },
         "automationbench_aa": {
           "score": 0.728,
           "cost_usd": 0.57,
-          "time_s": 108
+          "time_s": 151
         },
         "hle_diamond": {
           "score": 0.56,
           "cost_usd": 0.0433,
-          "time_s": 18.1
+          "time_s": 25.2
         },
         "critpt_v2_hard": {
           "score": 0.675,
           "cost_usd": 0.193,
-          "time_s": 64.7
+          "time_s": 90.2
         },
         "terminal_bench_science": {
           "score": 0.748,
           "cost_usd": 5.64,
-          "time_s": 928
+          "time_s": 1290
         },
         "aa_omniscience": {
           "score": 44.8,
           "cost_usd": 0.00673,
-          "time_s": 2.73
+          "time_s": 3.8
         }
       }
     },
@@ -1491,52 +1756,52 @@
       "provider": "codex",
       "model": "gpt-6.2-astra",
       "effort": "high",
-      "intelligence_index": 60.09,
+      "intelligence_index": 60.29,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.601,
+        "terminalbench_4_1": {
+          "score": 0.621,
           "cost_usd": 2.5,
-          "time_s": 426
+          "time_s": 656
         },
         "frontiercode_2_0": {
           "score": 0.471,
           "cost_usd": 3.08,
-          "time_s": 370
+          "time_s": 570
         },
         "aa_briefcase": {
-          "score": 1570,
+          "score": 1560,
           "cost_usd": 2.79,
-          "time_s": 417
+          "time_s": 644
         },
         "gdp_pdf": {
           "score": 0.286,
           "cost_usd": 1.36,
-          "time_s": 29.4
+          "time_s": 45.3
         },
         "automationbench_aa": {
           "score": 0.76,
           "cost_usd": 0.676,
-          "time_s": 122
+          "time_s": 189
         },
         "hle_diamond": {
           "score": 0.659,
           "cost_usd": 0.147,
-          "time_s": 63.6
+          "time_s": 98
         },
         "critpt_v2_hard": {
           "score": 0.715,
           "cost_usd": 0.447,
-          "time_s": 147
+          "time_s": 227
         },
         "terminal_bench_science": {
           "score": 0.752,
           "cost_usd": 5.19,
-          "time_s": 865
+          "time_s": 1330
         },
         "aa_omniscience": {
           "score": 46.8,
           "cost_usd": 0.0245,
-          "time_s": 10.6
+          "time_s": 16.3
         }
       }
     },
@@ -1544,52 +1809,52 @@
       "provider": "codex",
       "model": "gpt-6.2-astra",
       "effort": "xhigh",
-      "intelligence_index": 61.56,
+      "intelligence_index": 61.76,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.641,
+        "terminalbench_4_1": {
+          "score": 0.662,
           "cost_usd": 2.88,
-          "time_s": 547
+          "time_s": 785
         },
         "frontiercode_2_0": {
           "score": 0.49,
           "cost_usd": 3.75,
-          "time_s": 490
+          "time_s": 703
         },
         "aa_briefcase": {
           "score": 1590,
           "cost_usd": 3.54,
-          "time_s": 557
+          "time_s": 799
         },
         "gdp_pdf": {
           "score": 0.28,
           "cost_usd": 1.4,
-          "time_s": 52.6
+          "time_s": 75.5
         },
         "automationbench_aa": {
           "score": 0.761,
           "cost_usd": 0.759,
-          "time_s": 143
+          "time_s": 205
         },
         "hle_diamond": {
           "score": 0.673,
           "cost_usd": 0.234,
-          "time_s": 106
+          "time_s": 152
         },
         "critpt_v2_hard": {
           "score": 0.705,
           "cost_usd": 0.607,
-          "time_s": 211
+          "time_s": 303
         },
         "terminal_bench_science": {
           "score": 0.786,
           "cost_usd": 6.27,
-          "time_s": 1030
+          "time_s": 1480
         },
         "aa_omniscience": {
           "score": 48.3,
           "cost_usd": 0.0467,
-          "time_s": 21.1
+          "time_s": 30.3
         }
       }
     },
@@ -1597,52 +1862,52 @@
       "provider": "codex",
       "model": "gpt-6.2-astra",
       "effort": "max",
-      "intelligence_index": 62.14,
+      "intelligence_index": 62.19,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.641,
+        "terminalbench_4_1": {
+          "score": 0.646,
           "cost_usd": 4.66,
-          "time_s": 1060
+          "time_s": 1460
         },
         "frontiercode_2_0": {
           "score": 0.454,
           "cost_usd": 5.87,
-          "time_s": 922
+          "time_s": 1280
         },
         "aa_briefcase": {
           "score": 1640,
           "cost_usd": 5.49,
-          "time_s": 957
+          "time_s": 1320
         },
         "gdp_pdf": {
           "score": 0.298,
           "cost_usd": 1.67,
-          "time_s": 180
+          "time_s": 249
         },
         "automationbench_aa": {
           "score": 0.772,
           "cost_usd": 0.948,
-          "time_s": 199
+          "time_s": 276
         },
         "hle_diamond": {
           "score": 0.722,
           "cost_usd": 0.657,
-          "time_s": 307
+          "time_s": 425
         },
         "critpt_v2_hard": {
           "score": 0.715,
           "cost_usd": 1.28,
-          "time_s": 488
+          "time_s": 676
         },
         "terminal_bench_science": {
           "score": 0.781,
           "cost_usd": 9.78,
-          "time_s": 1800
+          "time_s": 2490
         },
         "aa_omniscience": {
           "score": 50,
           "cost_usd": 0.256,
-          "time_s": 120
+          "time_s": 166
         }
       }
     },
@@ -1650,52 +1915,52 @@
       "provider": "codex",
       "model": "gpt-6-astra",
       "effort": "low",
-      "intelligence_index": 43.33,
+      "intelligence_index": 43.49,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.419,
-          "cost_usd": 2.25,
-          "time_s": 327
+        "terminalbench_4_1": {
+          "score": 0.434,
+          "cost_usd": 2.42,
+          "time_s": 312
         },
         "frontiercode_2_0": {
           "score": 0.262,
           "cost_usd": 1.34,
-          "time_s": 149
+          "time_s": 143
         },
         "aa_briefcase": {
           "score": 1260,
           "cost_usd": 1.44,
-          "time_s": 218
+          "time_s": 208
         },
         "gdp_pdf": {
           "score": 0.304,
-          "cost_usd": 1.7,
-          "time_s": 27.5
+          "cost_usd": 2.63,
+          "time_s": 26.3
         },
         "automationbench_aa": {
           "score": 0.591,
           "cost_usd": 0.999,
-          "time_s": 134
+          "time_s": 128
         },
         "hle_diamond": {
           "score": 0.451,
           "cost_usd": 0.05,
-          "time_s": 19.1
+          "time_s": 18.3
         },
         "critpt_v2_hard": {
           "score": 0.63,
           "cost_usd": 0.237,
-          "time_s": 77.4
+          "time_s": 74
         },
         "terminal_bench_science": {
           "score": 0.371,
-          "cost_usd": 4.12,
-          "time_s": 631
+          "cost_usd": 4.44,
+          "time_s": 603
         },
         "aa_omniscience": {
           "score": 40.3,
           "cost_usd": 0.00697,
-          "time_s": 2.53
+          "time_s": 2.41
         }
       }
     },
@@ -1703,52 +1968,52 @@
       "provider": "codex",
       "model": "gpt-6-astra",
       "effort": "medium",
-      "intelligence_index": 51.55,
+      "intelligence_index": 51.71,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.495,
-          "cost_usd": 4.43,
-          "time_s": 643
+        "terminalbench_4_1": {
+          "score": 0.51,
+          "cost_usd": 4.91,
+          "time_s": 608
         },
         "frontiercode_2_0": {
           "score": 0.366,
           "cost_usd": 2.8,
-          "time_s": 292
+          "time_s": 276
         },
         "aa_briefcase": {
           "score": 1460,
           "cost_usd": 3.94,
-          "time_s": 573
+          "time_s": 542
         },
         "gdp_pdf": {
           "score": 0.304,
-          "cost_usd": 1.72,
-          "time_s": 37.3
+          "cost_usd": 2.65,
+          "time_s": 35.3
         },
         "automationbench_aa": {
           "score": 0.646,
           "cost_usd": 1.18,
-          "time_s": 170
+          "time_s": 160
         },
         "hle_diamond": {
           "score": 0.527,
           "cost_usd": 0.12,
-          "time_s": 49.2
+          "time_s": 46.6
         },
         "critpt_v2_hard": {
           "score": 0.72,
           "cost_usd": 0.407,
-          "time_s": 136
+          "time_s": 128
         },
         "terminal_bench_science": {
           "score": 0.533,
-          "cost_usd": 7.2,
-          "time_s": 1120
+          "cost_usd": 8.32,
+          "time_s": 1060
         },
         "aa_omniscience": {
           "score": 41.4,
           "cost_usd": 0.0109,
-          "time_s": 4.21
+          "time_s": 3.98
         }
       }
     },
@@ -1756,52 +2021,52 @@
       "provider": "codex",
       "model": "gpt-6-astra",
       "effort": "high",
-      "intelligence_index": 54.85,
+      "intelligence_index": 54.9,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.54,
+        "terminalbench_4_1": {
+          "score": 0.545,
           "cost_usd": 4.05,
-          "time_s": 696
+          "time_s": 647
         },
         "frontiercode_2_0": {
           "score": 0.401,
           "cost_usd": 3.77,
-          "time_s": 435
+          "time_s": 404
         },
         "aa_briefcase": {
           "score": 1500,
           "cost_usd": 4.76,
-          "time_s": 735
+          "time_s": 683
         },
         "gdp_pdf": {
           "score": 0.31,
-          "cost_usd": 1.79,
-          "time_s": 73.7
+          "cost_usd": 2.74,
+          "time_s": 68.5
         },
         "automationbench_aa": {
           "score": 0.666,
           "cost_usd": 1.3,
-          "time_s": 210
+          "time_s": 195
         },
         "hle_diamond": {
           "score": 0.593,
           "cost_usd": 0.257,
-          "time_s": 115
+          "time_s": 107
         },
         "critpt_v2_hard": {
           "score": 0.715,
           "cost_usd": 0.714,
-          "time_s": 257
+          "time_s": 239
         },
         "terminal_bench_science": {
           "score": 0.595,
-          "cost_usd": 8.66,
-          "time_s": 1540
+          "cost_usd": 9.75,
+          "time_s": 1430
         },
         "aa_omniscience": {
           "score": 44.6,
           "cost_usd": 0.028,
-          "time_s": 12.2
+          "time_s": 11.4
         }
       }
     },
@@ -1809,52 +2074,52 @@
       "provider": "codex",
       "model": "gpt-6-astra",
       "effort": "xhigh",
-      "intelligence_index": 55.31,
+      "intelligence_index": 55.36,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.596,
-          "cost_usd": 5.86,
-          "time_s": 991
+        "terminalbench_4_1": {
+          "score": 0.601,
+          "cost_usd": 6.98,
+          "time_s": 1010
         },
         "frontiercode_2_0": {
           "score": 0.414,
           "cost_usd": 4.04,
-          "time_s": 467
+          "time_s": 475
         },
         "aa_briefcase": {
-          "score": 1540,
+          "score": 1550,
           "cost_usd": 6.56,
-          "time_s": 1020
+          "time_s": 1040
         },
         "gdp_pdf": {
           "score": 0.322,
-          "cost_usd": 1.91,
-          "time_s": 128
+          "cost_usd": 2.87,
+          "time_s": 130
         },
         "automationbench_aa": {
           "score": 0.672,
           "cost_usd": 1.41,
-          "time_s": 236
+          "time_s": 240
         },
         "hle_diamond": {
           "score": 0.615,
           "cost_usd": 0.37,
-          "time_s": 167
+          "time_s": 170
         },
         "critpt_v2_hard": {
           "score": 0.71,
           "cost_usd": 0.849,
-          "time_s": 310
+          "time_s": 315
         },
         "terminal_bench_science": {
           "score": 0.548,
-          "cost_usd": 7.91,
-          "time_s": 1470
+          "cost_usd": 8.53,
+          "time_s": 1490
         },
         "aa_omniscience": {
           "score": 43.7,
           "cost_usd": 0.0518,
-          "time_s": 23.2
+          "time_s": 23.6
         }
       }
     },
@@ -1864,50 +2129,50 @@
       "effort": "max",
       "intelligence_index": 56.85,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.591,
-          "cost_usd": 8.5,
-          "time_s": 1740
+          "cost_usd": 9.49,
+          "time_s": 1660
         },
         "frontiercode_2_0": {
           "score": 0.424,
-          "cost_usd": 6.54,
-          "time_s": 855
+          "cost_usd": 6.81,
+          "time_s": 812
         },
         "aa_briefcase": {
           "score": 1570,
-          "cost_usd": 9.5,
-          "time_s": 1580
+          "cost_usd": 9.52,
+          "time_s": 1500
         },
         "gdp_pdf": {
           "score": 0.31,
-          "cost_usd": 2.08,
-          "time_s": 213
+          "cost_usd": 3.03,
+          "time_s": 203
         },
         "automationbench_aa": {
           "score": 0.685,
           "cost_usd": 1.6,
-          "time_s": 297
+          "time_s": 283
         },
         "hle_diamond": {
           "score": 0.638,
           "cost_usd": 0.551,
-          "time_s": 251
+          "time_s": 239
         },
         "critpt_v2_hard": {
           "score": 0.705,
           "cost_usd": 1.14,
-          "time_s": 421
+          "time_s": 400
         },
         "terminal_bench_science": {
           "score": 0.633,
-          "cost_usd": 17.5,
-          "time_s": 3720
+          "cost_usd": 21.9,
+          "time_s": 3540
         },
         "aa_omniscience": {
           "score": 42.4,
           "cost_usd": 0.0988,
-          "time_s": 45
+          "time_s": 42.8
         }
       }
     },
@@ -1917,50 +2182,50 @@
       "effort": "low",
       "intelligence_index": 40.55,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.379,
           "cost_usd": 0.35,
-          "time_s": 157
+          "time_s": 195
         },
         "frontiercode_2_0": {
           "score": 0.314,
           "cost_usd": 0.224,
-          "time_s": 102
+          "time_s": 127
         },
         "aa_briefcase": {
           "score": 1230,
           "cost_usd": 0.181,
-          "time_s": 96.4
+          "time_s": 120
         },
         "gdp_pdf": {
           "score": 0.286,
           "cost_usd": 0.331,
-          "time_s": 12.1
+          "time_s": 15.1
         },
         "automationbench_aa": {
           "score": 0.632,
           "cost_usd": 0.131,
-          "time_s": 71.2
+          "time_s": 88.6
         },
         "hle_diamond": {
           "score": 0.345,
           "cost_usd": 0.00451,
-          "time_s": 4.56
+          "time_s": 5.68
         },
         "critpt_v2_hard": {
           "score": 0.58,
           "cost_usd": 0.0306,
-          "time_s": 31.1
+          "time_s": 38.7
         },
         "terminal_bench_science": {
           "score": 0.371,
           "cost_usd": 0.408,
-          "time_s": 211
+          "time_s": 263
         },
         "aa_omniscience": {
           "score": 24.8,
           "cost_usd": 0.000538,
-          "time_s": 0.415
+          "time_s": 0.517
         }
       }
     },
@@ -1968,52 +2233,52 @@
       "provider": "codex",
       "model": "gpt-6.2-sol",
       "effort": "medium",
-      "intelligence_index": 52.68,
+      "intelligence_index": 52.43,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.561,
+        "terminalbench_4_1": {
+          "score": 0.535,
           "cost_usd": 0.677,
-          "time_s": 305
+          "time_s": 390
         },
         "frontiercode_2_0": {
           "score": 0.414,
           "cost_usd": 0.458,
-          "time_s": 183
+          "time_s": 234
         },
         "aa_briefcase": {
           "score": 1490,
           "cost_usd": 0.525,
-          "time_s": 253
+          "time_s": 323
         },
         "gdp_pdf": {
           "score": 0.292,
           "cost_usd": 0.334,
-          "time_s": 16.1
+          "time_s": 20.6
         },
         "automationbench_aa": {
           "score": 0.703,
           "cost_usd": 0.18,
-          "time_s": 93.5
+          "time_s": 119
         },
         "hle_diamond": {
           "score": 0.507,
           "cost_usd": 0.0187,
-          "time_s": 24
+          "time_s": 30.6
         },
         "critpt_v2_hard": {
           "score": 0.64,
           "cost_usd": 0.0852,
-          "time_s": 86.1
+          "time_s": 110
         },
         "terminal_bench_science": {
           "score": 0.605,
           "cost_usd": 1.03,
-          "time_s": 499
+          "time_s": 637
         },
         "aa_omniscience": {
           "score": 34.2,
           "cost_usd": 0.00212,
-          "time_s": 2.58
+          "time_s": 3.29
         }
       }
     },
@@ -2021,52 +2286,52 @@
       "provider": "codex",
       "model": "gpt-6.2-sol",
       "effort": "high",
-      "intelligence_index": 54.89,
+      "intelligence_index": 54.84,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.586,
+        "terminalbench_4_1": {
+          "score": 0.581,
           "cost_usd": 0.771,
-          "time_s": 395
+          "time_s": 566
         },
         "frontiercode_2_0": {
           "score": 0.402,
           "cost_usd": 0.658,
-          "time_s": 248
+          "time_s": 356
         },
         "aa_briefcase": {
           "score": 1540,
           "cost_usd": 0.793,
-          "time_s": 357
+          "time_s": 512
         },
         "gdp_pdf": {
           "score": 0.288,
           "cost_usd": 0.341,
-          "time_s": 23.7
+          "time_s": 34
         },
         "automationbench_aa": {
           "score": 0.699,
           "cost_usd": 0.209,
-          "time_s": 103
+          "time_s": 148
         },
         "hle_diamond": {
           "score": 0.583,
           "cost_usd": 0.0422,
-          "time_s": 52.5
+          "time_s": 75.3
         },
         "critpt_v2_hard": {
           "score": 0.615,
           "cost_usd": 0.145,
-          "time_s": 139
+          "time_s": 198
         },
         "terminal_bench_science": {
           "score": 0.676,
           "cost_usd": 1.48,
-          "time_s": 680
+          "time_s": 975
         },
         "aa_omniscience": {
           "score": 38.3,
           "cost_usd": 0.00662,
-          "time_s": 8.19
+          "time_s": 11.7
         }
       }
     },
@@ -2074,52 +2339,52 @@
       "provider": "codex",
       "model": "gpt-6.2-sol",
       "effort": "xhigh",
-      "intelligence_index": 55.74,
+      "intelligence_index": 55.63,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.561,
+        "terminalbench_4_1": {
+          "score": 0.551,
           "cost_usd": 0.934,
-          "time_s": 448
+          "time_s": 646
         },
         "frontiercode_2_0": {
           "score": 0.428,
           "cost_usd": 0.801,
-          "time_s": 299
+          "time_s": 432
         },
         "aa_briefcase": {
-          "score": 1580,
+          "score": 1570,
           "cost_usd": 1.01,
-          "time_s": 438
+          "time_s": 632
         },
         "gdp_pdf": {
           "score": 0.284,
           "cost_usd": 0.359,
-          "time_s": 44.5
+          "time_s": 64.2
         },
         "automationbench_aa": {
           "score": 0.706,
           "cost_usd": 0.237,
-          "time_s": 117
+          "time_s": 168
         },
         "hle_diamond": {
           "score": 0.618,
           "cost_usd": 0.076,
-          "time_s": 92.2
+          "time_s": 133
         },
         "critpt_v2_hard": {
           "score": 0.625,
           "cost_usd": 0.196,
-          "time_s": 185
+          "time_s": 267
         },
         "terminal_bench_science": {
           "score": 0.667,
           "cost_usd": 1.49,
-          "time_s": 702
+          "time_s": 1010
         },
         "aa_omniscience": {
           "score": 38.6,
           "cost_usd": 0.0197,
-          "time_s": 24
+          "time_s": 34.7
         }
       }
     },
@@ -2129,50 +2394,50 @@
       "effort": "max",
       "intelligence_index": 57.26,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.601,
           "cost_usd": 1.29,
-          "time_s": 647
+          "time_s": 992
         },
         "frontiercode_2_0": {
           "score": 0.444,
           "cost_usd": 1.3,
-          "time_s": 479
+          "time_s": 735
         },
         "aa_briefcase": {
           "score": 1610,
           "cost_usd": 1.57,
-          "time_s": 695
+          "time_s": 1060
         },
         "gdp_pdf": {
           "score": 0.3,
           "cost_usd": 0.396,
-          "time_s": 87.1
+          "time_s": 134
         },
         "automationbench_aa": {
           "score": 0.713,
           "cost_usd": 0.271,
-          "time_s": 138
+          "time_s": 211
         },
         "hle_diamond": {
           "score": 0.64,
           "cost_usd": 0.149,
-          "time_s": 174
+          "time_s": 267
         },
         "critpt_v2_hard": {
           "score": 0.625,
           "cost_usd": 0.314,
-          "time_s": 288
+          "time_s": 441
         },
         "terminal_bench_science": {
           "score": 0.676,
           "cost_usd": 2.45,
-          "time_s": 1130
+          "time_s": 1730
         },
         "aa_omniscience": {
           "score": 40.4,
           "cost_usd": 0.0528,
-          "time_s": 62.2
+          "time_s": 95.3
         }
       }
     },
@@ -2182,50 +2447,50 @@
       "effort": "low",
       "intelligence_index": 34.8,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.308,
-          "cost_usd": 0.383,
-          "time_s": 338
+          "cost_usd": 0.408,
+          "time_s": 386
         },
         "frontiercode_2_0": {
           "score": 0.202,
           "cost_usd": 0.201,
-          "time_s": 121
+          "time_s": 139
         },
         "aa_briefcase": {
-          "score": 1110,
+          "score": 1120,
           "cost_usd": 0.177,
-          "time_s": 131
+          "time_s": 149
         },
         "gdp_pdf": {
           "score": 0.27,
-          "cost_usd": 0.334,
-          "time_s": 22.3
+          "cost_usd": 0.516,
+          "time_s": 25.5
         },
         "automationbench_aa": {
           "score": 0.526,
           "cost_usd": 0.159,
-          "time_s": 106
+          "time_s": 121
         },
         "hle_diamond": {
           "score": 0.382,
           "cost_usd": 0.00863,
-          "time_s": 14.3
+          "time_s": 16.3
         },
         "critpt_v2_hard": {
           "score": 0.625,
           "cost_usd": 0.0433,
-          "time_s": 63.6
+          "time_s": 72.6
         },
         "terminal_bench_science": {
           "score": 0.11,
           "cost_usd": 0.242,
-          "time_s": 183
+          "time_s": 209
         },
         "aa_omniscience": {
           "score": 38,
           "cost_usd": 0.00149,
-          "time_s": 2.43
+          "time_s": 2.78
         }
       }
     },
@@ -2235,50 +2500,50 @@
       "effort": "medium",
       "intelligence_index": 46.35,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.48,
-          "cost_usd": 0.614,
-          "time_s": 613
+          "cost_usd": 0.676,
+          "time_s": 769
         },
         "frontiercode_2_0": {
           "score": 0.334,
-          "cost_usd": 0.411,
-          "time_s": 240
+          "cost_usd": 0.412,
+          "time_s": 301
         },
         "aa_briefcase": {
           "score": 1360,
           "cost_usd": 0.464,
-          "time_s": 359
+          "time_s": 451
         },
         "gdp_pdf": {
           "score": 0.3,
-          "cost_usd": 0.337,
-          "time_s": 28.4
+          "cost_usd": 0.52,
+          "time_s": 35.6
         },
         "automationbench_aa": {
           "score": 0.626,
           "cost_usd": 0.196,
-          "time_s": 144
+          "time_s": 180
         },
         "hle_diamond": {
           "score": 0.46,
           "cost_usd": 0.0185,
-          "time_s": 33.1
+          "time_s": 41.5
         },
         "critpt_v2_hard": {
           "score": 0.67,
           "cost_usd": 0.0714,
-          "time_s": 106
+          "time_s": 134
         },
         "terminal_bench_science": {
           "score": 0.371,
-          "cost_usd": 0.872,
-          "time_s": 567
+          "cost_usd": 0.906,
+          "time_s": 712
         },
         "aa_omniscience": {
           "score": 40.2,
           "cost_usd": 0.00215,
-          "time_s": 3.66
+          "time_s": 4.59
         }
       }
     },
@@ -2286,52 +2551,52 @@
       "provider": "codex",
       "model": "gpt-6.1-sol",
       "effort": "high",
-      "intelligence_index": 50.33,
+      "intelligence_index": 50.28,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.515,
-          "cost_usd": 0.828,
-          "time_s": 864
+        "terminalbench_4_1": {
+          "score": 0.51,
+          "cost_usd": 0.893,
+          "time_s": 994
         },
         "frontiercode_2_0": {
           "score": 0.367,
-          "cost_usd": 0.63,
-          "time_s": 384
+          "cost_usd": 0.632,
+          "time_s": 442
         },
         "aa_briefcase": {
           "score": 1470,
           "cost_usd": 0.837,
-          "time_s": 675
+          "time_s": 777
         },
         "gdp_pdf": {
           "score": 0.32,
-          "cost_usd": 0.349,
-          "time_s": 52.9
+          "cost_usd": 0.533,
+          "time_s": 60.9
         },
         "automationbench_aa": {
           "score": 0.645,
           "cost_usd": 0.226,
-          "time_s": 182
+          "time_s": 209
         },
         "hle_diamond": {
           "score": 0.519,
           "cost_usd": 0.0433,
-          "time_s": 83.2
+          "time_s": 95.8
         },
         "critpt_v2_hard": {
           "score": 0.685,
           "cost_usd": 0.134,
-          "time_s": 212
+          "time_s": 244
         },
         "terminal_bench_science": {
           "score": 0.462,
-          "cost_usd": 1.61,
-          "time_s": 1060
+          "cost_usd": 1.83,
+          "time_s": 1220
         },
         "aa_omniscience": {
           "score": 41,
           "cost_usd": 0.00493,
-          "time_s": 9.28
+          "time_s": 10.7
         }
       }
     },
@@ -2339,52 +2604,52 @@
       "provider": "codex",
       "model": "gpt-6.1-sol",
       "effort": "xhigh",
-      "intelligence_index": 52.46,
+      "intelligence_index": 52.41,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.54,
-          "cost_usd": 1.03,
-          "time_s": 1060
+        "terminalbench_4_1": {
+          "score": 0.535,
+          "cost_usd": 1.13,
+          "time_s": 1390
         },
         "frontiercode_2_0": {
           "score": 0.385,
-          "cost_usd": 0.703,
-          "time_s": 408
+          "cost_usd": 0.707,
+          "time_s": 533
         },
         "aa_briefcase": {
-          "score": 1500,
+          "score": 1510,
           "cost_usd": 1.04,
-          "time_s": 812
+          "time_s": 1060
         },
         "gdp_pdf": {
           "score": 0.318,
-          "cost_usd": 0.368,
-          "time_s": 84.7
+          "cost_usd": 0.554,
+          "time_s": 111
         },
         "automationbench_aa": {
           "score": 0.666,
           "cost_usd": 0.251,
-          "time_s": 198
+          "time_s": 259
         },
         "hle_diamond": {
           "score": 0.558,
           "cost_usd": 0.0663,
-          "time_s": 121
+          "time_s": 159
         },
         "critpt_v2_hard": {
           "score": 0.695,
           "cost_usd": 0.167,
-          "time_s": 252
+          "time_s": 329
         },
         "terminal_bench_science": {
           "score": 0.505,
-          "cost_usd": 2.3,
-          "time_s": 1470
+          "cost_usd": 2.75,
+          "time_s": 1930
         },
         "aa_omniscience": {
           "score": 42.4,
           "cost_usd": 0.00918,
-          "time_s": 16.7
+          "time_s": 21.8
         }
       }
     },
@@ -2392,52 +2657,52 @@
       "provider": "codex",
       "model": "gpt-6.1-sol",
       "effort": "max",
-      "intelligence_index": 54.61,
+      "intelligence_index": 54.66,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.561,
-          "cost_usd": 1.82,
-          "time_s": 2240
+        "terminalbench_4_1": {
+          "score": 0.566,
+          "cost_usd": 2.07,
+          "time_s": 2570
         },
         "frontiercode_2_0": {
           "score": 0.406,
-          "cost_usd": 1.13,
-          "time_s": 824
+          "cost_usd": 1.2,
+          "time_s": 944
         },
         "aa_briefcase": {
           "score": 1560,
-          "cost_usd": 2.31,
-          "time_s": 2380
+          "cost_usd": 2.48,
+          "time_s": 2730
         },
         "gdp_pdf": {
           "score": 0.31,
-          "cost_usd": 0.42,
-          "time_s": 202
+          "cost_usd": 0.612,
+          "time_s": 231
         },
         "automationbench_aa": {
           "score": 0.649,
           "cost_usd": 0.297,
-          "time_s": 289
+          "time_s": 332
         },
         "hle_diamond": {
           "score": 0.588,
           "cost_usd": 0.109,
-          "time_s": 224
+          "time_s": 256
         },
         "critpt_v2_hard": {
           "score": 0.695,
           "cost_usd": 0.23,
-          "time_s": 391
+          "time_s": 448
         },
         "terminal_bench_science": {
           "score": 0.581,
-          "cost_usd": 3.34,
-          "time_s": 4060
+          "cost_usd": 4.12,
+          "time_s": 4650
         },
         "aa_omniscience": {
           "score": 42,
           "cost_usd": 0.0183,
-          "time_s": 37.5
+          "time_s": 42.9
         }
       }
     },
@@ -2445,52 +2710,52 @@
       "provider": "codex",
       "model": "gpt-6-sol",
       "effort": "max",
-      "intelligence_index": 44.16,
+      "intelligence_index": 44.1,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.439,
-          "cost_usd": 4,
-          "time_s": 832
+        "terminalbench_4_1": {
+          "score": 0.434,
+          "cost_usd": 5.48,
+          "time_s": 821
         },
         "frontiercode_2_0": {
           "score": 0.356,
-          "cost_usd": 2.34,
-          "time_s": 426
+          "cost_usd": 2.61,
+          "time_s": 421
         },
         "aa_briefcase": {
-          "score": 1480,
-          "cost_usd": 2.62,
-          "time_s": 582
+          "score": 1470,
+          "cost_usd": 2.66,
+          "time_s": 574
         },
         "gdp_pdf": {
           "score": 0.252,
-          "cost_usd": 0.425,
-          "time_s": 87.8
+          "cost_usd": 0.617,
+          "time_s": 86.6
         },
         "automationbench_aa": {
           "score": 0.616,
           "cost_usd": 0.358,
-          "time_s": 116
+          "time_s": 114
         },
         "hle_diamond": {
           "score": 0.452,
           "cost_usd": 0.185,
-          "time_s": 157
+          "time_s": 155
         },
         "critpt_v2_hard": {
           "score": 0.665,
           "cost_usd": 0.384,
-          "time_s": 237
+          "time_s": 234
         },
         "terminal_bench_science": {
           "score": 0.3,
-          "cost_usd": 8.14,
-          "time_s": 1160
+          "cost_usd": 12.2,
+          "time_s": 1140
         },
         "aa_omniscience": {
           "score": 21.4,
           "cost_usd": 0.0236,
-          "time_s": 20
+          "time_s": 19.7
         }
       }
     },
@@ -2500,50 +2765,50 @@
       "effort": "low",
       "intelligence_index": 29.42,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.152,
           "cost_usd": 0.107,
-          "time_s": 125
+          "time_s": 129
         },
         "frontiercode_2_0": {
           "score": 0.245,
           "cost_usd": 0.107,
-          "time_s": 99.7
+          "time_s": 103
         },
         "aa_briefcase": {
           "score": 1030,
           "cost_usd": 0.0848,
-          "time_s": 101
+          "time_s": 104
         },
         "gdp_pdf": {
           "score": 0.256,
           "cost_usd": 0.164,
-          "time_s": 10.2
+          "time_s": 10.5
         },
         "automationbench_aa": {
           "score": 0.562,
           "cost_usd": 0.0783,
-          "time_s": 94.3
+          "time_s": 97.5
         },
         "hle_diamond": {
           "score": 0.249,
           "cost_usd": 0.00314,
-          "time_s": 8.32
+          "time_s": 8.6
         },
         "critpt_v2_hard": {
           "score": 0.505,
           "cost_usd": 0.0178,
-          "time_s": 41.2
+          "time_s": 42.6
         },
         "terminal_bench_science": {
           "score": 0.0762,
           "cost_usd": 0.117,
-          "time_s": 138
+          "time_s": 142
         },
         "aa_omniscience": {
           "score": 22.9,
           "cost_usd": 0.000786,
-          "time_s": 2.21
+          "time_s": 2.29
         }
       }
     },
@@ -2551,52 +2816,52 @@
       "provider": "codex",
       "model": "gpt-6.1-terra",
       "effort": "medium",
-      "intelligence_index": 38.17,
+      "intelligence_index": 38.11,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.323,
+        "terminalbench_4_1": {
+          "score": 0.318,
           "cost_usd": 0.276,
-          "time_s": 304
+          "time_s": 326
         },
         "frontiercode_2_0": {
           "score": 0.345,
           "cost_usd": 0.257,
-          "time_s": 216
+          "time_s": 231
         },
         "aa_briefcase": {
           "score": 1190,
           "cost_usd": 0.184,
-          "time_s": 206
+          "time_s": 220
         },
         "gdp_pdf": {
           "score": 0.284,
           "cost_usd": 0.167,
-          "time_s": 16.9
+          "time_s": 18.1
         },
         "automationbench_aa": {
           "score": 0.578,
           "cost_usd": 0.0957,
-          "time_s": 113
+          "time_s": 121
         },
         "hle_diamond": {
           "score": 0.313,
           "cost_usd": 0.00896,
-          "time_s": 26.2
+          "time_s": 28.1
         },
         "critpt_v2_hard": {
           "score": 0.565,
           "cost_usd": 0.0405,
-          "time_s": 95.9
+          "time_s": 103
         },
         "terminal_bench_science": {
           "score": 0.248,
           "cost_usd": 0.378,
-          "time_s": 391
+          "time_s": 418
         },
         "aa_omniscience": {
           "score": 26.6,
           "cost_usd": 0.00162,
-          "time_s": 4.73
+          "time_s": 5.07
         }
       }
     },
@@ -2604,52 +2869,52 @@
       "provider": "codex",
       "model": "gpt-6.1-terra",
       "effort": "high",
-      "intelligence_index": 42.43,
+      "intelligence_index": 42.54,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.419,
+        "terminalbench_4_1": {
+          "score": 0.429,
           "cost_usd": 0.438,
-          "time_s": 464
+          "time_s": 494
         },
         "frontiercode_2_0": {
           "score": 0.375,
           "cost_usd": 0.392,
-          "time_s": 315
+          "time_s": 335
         },
         "aa_briefcase": {
-          "score": 1270,
+          "score": 1260,
           "cost_usd": 0.276,
-          "time_s": 296
+          "time_s": 315
         },
         "gdp_pdf": {
           "score": 0.28,
           "cost_usd": 0.171,
-          "time_s": 30
+          "time_s": 32
         },
         "automationbench_aa": {
           "score": 0.585,
           "cost_usd": 0.108,
-          "time_s": 130
+          "time_s": 139
         },
         "hle_diamond": {
           "score": 0.354,
           "cost_usd": 0.0183,
-          "time_s": 53.8
+          "time_s": 57.3
         },
         "critpt_v2_hard": {
           "score": 0.615,
           "cost_usd": 0.0691,
-          "time_s": 162
+          "time_s": 172
         },
         "terminal_bench_science": {
           "score": 0.333,
           "cost_usd": 0.615,
-          "time_s": 581
+          "time_s": 618
         },
         "aa_omniscience": {
           "score": 27.8,
           "cost_usd": 0.00295,
-          "time_s": 8.65
+          "time_s": 9.21
         }
       }
     },
@@ -2659,50 +2924,50 @@
       "effort": "xhigh",
       "intelligence_index": 45.25,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.465,
           "cost_usd": 0.657,
-          "time_s": 728
+          "time_s": 767
         },
         "frontiercode_2_0": {
           "score": 0.369,
           "cost_usd": 0.57,
-          "time_s": 452
+          "time_s": 477
         },
         "aa_briefcase": {
           "score": 1330,
           "cost_usd": 0.406,
-          "time_s": 443
+          "time_s": 466
         },
         "gdp_pdf": {
           "score": 0.266,
           "cost_usd": 0.182,
-          "time_s": 64.3
+          "time_s": 67.7
         },
         "automationbench_aa": {
           "score": 0.599,
           "cost_usd": 0.128,
-          "time_s": 160
+          "time_s": 169
         },
         "hle_diamond": {
           "score": 0.423,
           "cost_usd": 0.0412,
-          "time_s": 124
+          "time_s": 131
         },
         "critpt_v2_hard": {
           "score": 0.605,
           "cost_usd": 0.118,
-          "time_s": 275
+          "time_s": 290
         },
         "terminal_bench_science": {
           "score": 0.419,
           "cost_usd": 1.04,
-          "time_s": 931
+          "time_s": 981
         },
         "aa_omniscience": {
           "score": 28.9,
           "cost_usd": 0.00794,
-          "time_s": 23.9
+          "time_s": 25.2
         }
       }
     },
@@ -2710,105 +2975,52 @@
       "provider": "codex",
       "model": "gpt-6.1-terra",
       "effort": "max",
-      "intelligence_index": 51.33,
+      "intelligence_index": 51.39,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.556,
+        "terminalbench_4_1": {
+          "score": 0.566,
           "cost_usd": 1.49,
-          "time_s": 1480
+          "time_s": 1640
         },
         "frontiercode_2_0": {
-          "score": 0.423,
+          "score": 0.421,
           "cost_usd": 1.29,
-          "time_s": 993
+          "time_s": 1100
         },
         "aa_briefcase": {
           "score": 1400,
           "cost_usd": 0.808,
-          "time_s": 895
+          "time_s": 994
         },
         "gdp_pdf": {
           "score": 0.286,
           "cost_usd": 0.235,
-          "time_s": 215
+          "time_s": 239
         },
         "automationbench_aa": {
           "score": 0.602,
           "cost_usd": 0.185,
-          "time_s": 240
+          "time_s": 266
         },
         "hle_diamond": {
           "score": 0.473,
           "cost_usd": 0.147,
-          "time_s": 425
+          "time_s": 472
         },
         "critpt_v2_hard": {
           "score": 0.68,
           "cost_usd": 0.251,
-          "time_s": 559
+          "time_s": 621
         },
         "terminal_bench_science": {
           "score": 0.576,
           "cost_usd": 2.87,
-          "time_s": 2010
+          "time_s": 2230
         },
         "aa_omniscience": {
           "score": 29.6,
           "cost_usd": 0.0425,
-          "time_s": 124
-        }
-      }
-    },
-    {
-      "provider": "codex",
-      "model": "gpt-5.6-terra",
-      "effort": "max",
-      "intelligence_index": 32.34,
-      "evals": {
-        "terminalbench_4_0": {
-          "score": 0.354,
-          "cost_usd": 6.39,
-          "time_s": 1480
-        },
-        "frontiercode_2_0": {
-          "score": 0.239,
-          "cost_usd": 3.7,
-          "time_s": 589
-        },
-        "aa_briefcase": {
-          "score": 1330,
-          "cost_usd": 2.83,
-          "time_s": 731
-        },
-        "gdp_pdf": {
-          "score": 0.24,
-          "cost_usd": 0.589,
-          "time_s": 250
-        },
-        "automationbench_aa": {
-          "score": 0.596,
-          "cost_usd": 0.73,
-          "time_s": 238
-        },
-        "hle_diamond": {
-          "score": 0.288,
-          "cost_usd": 0.381,
-          "time_s": 356
-        },
-        "critpt_v2_hard": {
-          "score": 0.505,
-          "cost_usd": 0.624,
-          "time_s": 431
-        },
-        "terminal_bench_science": {
-          "score": 0.138,
-          "cost_usd": 12.9,
-          "time_s": 1900
-        },
-        "aa_omniscience": {
-          "score": -9.27,
-          "cost_usd": 0.0777,
-          "time_s": 72.6
+          "time_s": 137
         }
       }
     },
@@ -2818,50 +3030,50 @@
       "effort": "low",
       "intelligence_index": 9.666,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.0,
           "cost_usd": 0.00545,
-          "time_s": 42
+          "time_s": 31.5
         },
         "frontiercode_2_0": {
           "score": 0.022,
           "cost_usd": 0.00733,
-          "time_s": 29.3
+          "time_s": 22
         },
         "aa_briefcase": {
-          "score": 740,
+          "score": 744,
           "cost_usd": 0.00609,
-          "time_s": 49
+          "time_s": 36.7
         },
         "gdp_pdf": {
           "score": 0.09,
-          "cost_usd": 0.0166,
-          "time_s": 10.6
+          "cost_usd": 0.0257,
+          "time_s": 7.97
         },
         "automationbench_aa": {
           "score": 0.12,
           "cost_usd": 0.00588,
-          "time_s": 36.8
+          "time_s": 27.6
         },
         "hle_diamond": {
           "score": 0.102,
           "cost_usd": 0.000529,
-          "time_s": 10.6
+          "time_s": 7.92
         },
         "critpt_v2_hard": {
           "score": 0.095,
           "cost_usd": 0.00189,
-          "time_s": 31.1
+          "time_s": 23.3
         },
         "terminal_bench_science": {
           "score": 0.00952,
           "cost_usd": 0.00777,
-          "time_s": 96.2
+          "time_s": 72.1
         },
         "aa_omniscience": {
           "score": -18.1,
           "cost_usd": 0.000178,
-          "time_s": 3.78
+          "time_s": 2.83
         }
       }
     },
@@ -2871,50 +3083,50 @@
       "effort": "medium",
       "intelligence_index": 18.45,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.0253,
-          "cost_usd": 0.0716,
-          "time_s": 473
+          "cost_usd": 0.0782,
+          "time_s": 341
         },
         "frontiercode_2_0": {
           "score": 0.128,
-          "cost_usd": 0.0528,
-          "time_s": 181
+          "cost_usd": 0.0563,
+          "time_s": 131
         },
         "aa_briefcase": {
           "score": 1100,
           "cost_usd": 0.0331,
-          "time_s": 244
+          "time_s": 176
         },
         "gdp_pdf": {
           "score": 0.138,
-          "cost_usd": 0.0174,
-          "time_s": 27.2
+          "cost_usd": 0.0266,
+          "time_s": 19.6
         },
         "automationbench_aa": {
           "score": 0.405,
           "cost_usd": 0.0166,
-          "time_s": 130
+          "time_s": 93.8
         },
         "hle_diamond": {
           "score": 0.151,
           "cost_usd": 0.00172,
-          "time_s": 34.8
+          "time_s": 25.1
         },
         "critpt_v2_hard": {
           "score": 0.275,
           "cost_usd": 0.00549,
-          "time_s": 85.4
+          "time_s": 61.7
         },
         "terminal_bench_science": {
           "score": 0.0143,
-          "cost_usd": 0.131,
-          "time_s": 507
+          "cost_usd": 0.145,
+          "time_s": 366
         },
         "aa_omniscience": {
           "score": -13.6,
           "cost_usd": 0.000361,
-          "time_s": 7.32
+          "time_s": 5.29
         }
       }
     },
@@ -2922,52 +3134,52 @@
       "provider": "codex",
       "model": "gpt-6-luna",
       "effort": "high",
-      "intelligence_index": 21.43,
+      "intelligence_index": 21.48,
       "evals": {
-        "terminalbench_4_0": {
-          "score": 0.0455,
-          "cost_usd": 0.12,
-          "time_s": 790
+        "terminalbench_4_1": {
+          "score": 0.0505,
+          "cost_usd": 0.132,
+          "time_s": 556
         },
         "frontiercode_2_0": {
           "score": 0.186,
-          "cost_usd": 0.0844,
-          "time_s": 315
+          "cost_usd": 0.0917,
+          "time_s": 222
         },
         "aa_briefcase": {
-          "score": 1190,
+          "score": 1180,
           "cost_usd": 0.0622,
-          "time_s": 452
+          "time_s": 318
         },
         "gdp_pdf": {
           "score": 0.182,
-          "cost_usd": 0.0188,
-          "time_s": 57.2
+          "cost_usd": 0.0282,
+          "time_s": 40.3
         },
         "automationbench_aa": {
           "score": 0.478,
           "cost_usd": 0.0207,
-          "time_s": 177
+          "time_s": 125
         },
         "hle_diamond": {
           "score": 0.156,
           "cost_usd": 0.00363,
-          "time_s": 75.8
+          "time_s": 53.4
         },
         "critpt_v2_hard": {
           "score": 0.31,
           "cost_usd": 0.00964,
-          "time_s": 150
+          "time_s": 105
         },
         "terminal_bench_science": {
           "score": 0.0286,
-          "cost_usd": 0.237,
-          "time_s": 795
+          "cost_usd": 0.295,
+          "time_s": 560
         },
         "aa_omniscience": {
           "score": -12.8,
           "cost_usd": 0.000573,
-          "time_s": 11.9
+          "time_s": 8.41
         }
       }
     },
@@ -2977,50 +3189,50 @@
       "effort": "xhigh",
       "intelligence_index": 23.45,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.0808,
-          "cost_usd": 0.198,
-          "time_s": 1040
+          "cost_usd": 0.251,
+          "time_s": 732
         },
         "frontiercode_2_0": {
           "score": 0.184,
-          "cost_usd": 0.11,
-          "time_s": 383
+          "cost_usd": 0.129,
+          "time_s": 269
         },
         "aa_briefcase": {
-          "score": 1240,
+          "score": 1230,
           "cost_usd": 0.0825,
-          "time_s": 573
+          "time_s": 402
         },
         "gdp_pdf": {
           "score": 0.186,
-          "cost_usd": 0.0207,
-          "time_s": 90.6
+          "cost_usd": 0.0302,
+          "time_s": 63.6
         },
         "automationbench_aa": {
           "score": 0.478,
           "cost_usd": 0.0233,
-          "time_s": 200
+          "time_s": 140
         },
         "hle_diamond": {
           "score": 0.189,
           "cost_usd": 0.0062,
-          "time_s": 123
+          "time_s": 86.1
         },
         "critpt_v2_hard": {
           "score": 0.37,
           "cost_usd": 0.0129,
-          "time_s": 196
+          "time_s": 138
         },
         "terminal_bench_science": {
           "score": 0.0524,
-          "cost_usd": 0.341,
-          "time_s": 948
+          "cost_usd": 0.49,
+          "time_s": 666
         },
         "aa_omniscience": {
           "score": -13,
           "cost_usd": 0.000885,
-          "time_s": 17.5
+          "time_s": 12.3
         }
       }
     },
@@ -3030,50 +3242,50 @@
       "effort": "max",
       "intelligence_index": 27.86,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.126,
-          "cost_usd": 0.236,
-          "time_s": 1360
+          "cost_usd": 0.308,
+          "time_s": 948
         },
         "frontiercode_2_0": {
           "score": 0.252,
-          "cost_usd": 0.176,
-          "time_s": 675
+          "cost_usd": 0.224,
+          "time_s": 470
         },
         "aa_briefcase": {
-          "score": 1340,
-          "cost_usd": 0.17,
-          "time_s": 1060
+          "score": 1330,
+          "cost_usd": 0.195,
+          "time_s": 740
         },
         "gdp_pdf": {
           "score": 0.228,
-          "cost_usd": 0.0285,
-          "time_s": 240
+          "cost_usd": 0.0389,
+          "time_s": 167
         },
         "automationbench_aa": {
           "score": 0.532,
           "cost_usd": 0.0364,
-          "time_s": 329
+          "time_s": 229
         },
         "hle_diamond": {
           "score": 0.222,
           "cost_usd": 0.0149,
-          "time_s": 287
+          "time_s": 199
         },
         "critpt_v2_hard": {
           "score": 0.425,
           "cost_usd": 0.0325,
-          "time_s": 471
+          "time_s": 328
         },
         "terminal_bench_science": {
           "score": 0.0857,
-          "cost_usd": 0.454,
-          "time_s": 1460
+          "cost_usd": 0.675,
+          "time_s": 1020
         },
         "aa_omniscience": {
           "score": -8.27,
           "cost_usd": 0.00234,
-          "time_s": 45.1
+          "time_s": 31.4
         }
       }
     },
@@ -3083,50 +3295,50 @@
       "effort": "max",
       "intelligence_index": 23.79,
       "evals": {
-        "terminalbench_4_0": {
+        "terminalbench_4_1": {
           "score": 0.116,
           "cost_usd": 0.849,
-          "time_s": 1350
+          "time_s": 1320
         },
         "frontiercode_2_0": {
           "score": 0.176,
-          "cost_usd": 0.376,
-          "time_s": 481
+          "cost_usd": 0.461,
+          "time_s": 467
         },
         "aa_briefcase": {
           "score": 1340,
           "cost_usd": 0.395,
-          "time_s": 789
+          "time_s": 766
         },
         "gdp_pdf": {
           "score": 0.24,
           "cost_usd": 0.0568,
-          "time_s": 207
+          "time_s": 201
         },
         "automationbench_aa": {
           "score": 0.502,
           "cost_usd": 0.0912,
-          "time_s": 235
+          "time_s": 228
         },
         "hle_diamond": {
           "score": 0.209,
           "cost_usd": 0.0417,
-          "time_s": 351
+          "time_s": 341
         },
         "critpt_v2_hard": {
           "score": 0.305,
           "cost_usd": 0.0768,
-          "time_s": 467
+          "time_s": 454
         },
         "terminal_bench_science": {
           "score": 0.0333,
           "cost_usd": 0.732,
-          "time_s": 1030
+          "time_s": 999
         },
         "aa_omniscience": {
           "score": -17.1,
           "cost_usd": 0.0103,
-          "time_s": 87.1
+          "time_s": 84.5
         }
       }
     }

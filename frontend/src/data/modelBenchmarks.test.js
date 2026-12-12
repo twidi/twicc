@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 const data = JSON.parse(readFileSync(new URL('./modelBenchmarks.json', import.meta.url), 'utf8'))
 
 const EVAL_KEYS = [
-    'terminalbench_4_0', 'frontiercode_2_0', 'aa_briefcase', 'gdp_pdf', 'automationbench_aa',
+    'terminalbench_4_1', 'frontiercode_2_0', 'aa_briefcase', 'gdp_pdf', 'automationbench_aa',
     'hle_diamond', 'critpt_v2_hard', 'terminal_bench_science', 'aa_omniscience',
 ]
 
@@ -16,13 +16,13 @@ const isNumOrNull = v => v === null || (typeof v === 'number' && Number.isFinite
 test('carries the source metadata', () => {
     assert.equal(data.source, 'Artificial Analysis')
     assert.equal(data.url, 'https://artificialanalysis.ai/')
-    assert.equal(data.retrieved_at, '2026-11-18')
+    assert.equal(data.retrieved_at, '2026-12-12')
 })
 
-test('holds the 59 rows of the snapshot, with unique keys', () => {
-    assert.equal(data.rows.length, 59)
+test('holds the 63 rows of the snapshot, with unique keys', () => {
+    assert.equal(data.rows.length, 63)
     const keys = new Set(data.rows.map(r => `${r.provider} ${r.model} ${r.effort}`))
-    assert.equal(keys.size, 59)
+    assert.equal(keys.size, 63)
     for (const r of data.rows) {
         assert.ok(['claude_code', 'codex'].includes(r.provider), r.provider)
         assert.ok(['low', 'medium', 'high', 'xhigh', 'max'].includes(r.effort), r.effort)

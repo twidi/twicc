@@ -20,8 +20,8 @@ As pontuações usam as avaliações publicadas pelo
 de benchmarks. Ele mede cada modelo, em cada esforço de raciocínio, em
 várias avaliações. Também mede o **custo** e o **tempo** de cada tarefa.
 
-O TwiCC inclui uma cópia desses resultados obtida em **2026-11-18**, na
-versão 5.0.1 do Intelligence Index. Ela não é atualizada automaticamente.
+O TwiCC inclui uma cópia desses resultados obtida em **2026-12-12**, na
+versão 5.0.2 do Intelligence Index. Ela não é atualizada automaticamente.
 
 ## Os controles
 
@@ -60,15 +60,15 @@ pontos. Uma combinação muito abaixo perde tantos pontos que um preço baixo n�
   selecionado continua visível e recebe uma pontuação em relação aos modelos
   mais recentes (no máximo 100), mas nunca recebe o anel nem **Selecionar o
   melhor automaticamente**.
-- A versão 5.0.1 do Intelligence Index mede apenas alguns modelos antigos,
+- A versão 5.0.2 do Intelligence Index mede apenas alguns modelos antigos,
   muitas vezes só no esforço mais alto. As outras células deles mostram **?**.
 
 ## Tipos de tarefa
 
 | Tipo de tarefa | Base |
 |---|---|
-| Geral (Intelligence Index) | Intelligence Index (pontuação geral do Artificial Analysis); custo e tempo do Terminal-Bench 4.0 |
-| Programação e terminal | Terminal-Bench 4.0 (programação por agentes em um terminal), FrontierCode 2.0 (programação) |
+| Geral (Intelligence Index) | Intelligence Index (pontuação geral do Artificial Analysis); custo e tempo do Terminal-Bench 4.1 |
+| Programação e terminal | Terminal-Bench 4.1 (programação por agentes em um terminal), FrontierCode 2.0 (programação) |
 | Escritório e trabalho intelectual | AA-Briefcase (entregas de trabalho intelectual), GDP.pdf (raciocínio sobre documentos) |
 | Automação e ferramentas | AutomationBench-AA (workflows SaaS com ferramentas) |
 | Ciência e raciocínio | HLE Diamond (raciocínio difícil), CritPt v2 Hard (física), Terminal-Bench-Science (trabalho científico em um terminal) |

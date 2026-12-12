@@ -20,7 +20,7 @@ Les scores sont construits à partir des évaluations publiées par
 Il mesure chaque modèle, à chaque effort de réflexion, sur de nombreuses évaluations, avec le
 **coût** et la **durée** de chaque tâche.
 
-TwiCC fournit un instantané de ces résultats, pris le **18/11/2026**, sur la version 5.0.1 de
+TwiCC fournit un instantané de ces résultats, pris le **12/12/2026**, sur la version 5.0.2 de
 l'Intelligence Index. Il n'est pas actualisé automatiquement.
 
 ## Les commandes
@@ -60,15 +60,15 @@ en dessous en perd tant qu'un prix bas ne peut pas la sauver.
   sur une cellule visible. Un modèle plus ancien déjà sélectionné reste visible et reçoit un
   score face aux modèles les plus récents (100 au maximum), mais il n'a jamais l'anneau ni la
   **Sélection auto du meilleur**.
-- La version 5.0.1 de l'Intelligence Index ne mesure que quelques modèles plus anciens, souvent
+- La version 5.0.2 de l'Intelligence Index ne mesure que quelques modèles plus anciens, souvent
   à leur effort le plus élevé uniquement. Leurs autres cellules affichent **?**.
 
 ## Types de tâche
 
 | Type de tâche | Basé sur |
 |---|---|
-| Général | Intelligence Index (score global d'Artificial Analysis) ; coût et durée issus de Terminal-Bench 4.0 |
-| Code et terminal | Terminal-Bench 4.0 (code agentique dans un terminal), FrontierCode 2.0 (code) |
+| Général | Intelligence Index (score global d'Artificial Analysis) ; coût et durée issus de Terminal-Bench 4.1 |
+| Code et terminal | Terminal-Bench 4.1 (code agentique dans un terminal), FrontierCode 2.0 (code) |
 | Bureautique et travail intellectuel | AA-Briefcase (livrables de travail intellectuel), GDP.pdf (raisonnement sur documents) |
 | Automatisation et outils | AutomationBench-AA (workflows SaaS avec outils) |
 | Science et raisonnement | HLE Diamond (raisonnement difficile), CritPt v2 Hard (physique), Terminal-Bench-Science (travail scientifique dans un terminal) |

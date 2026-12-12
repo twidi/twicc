@@ -36,8 +36,8 @@ test('exposes the 6 task types in order, general first', () => {
     assert.equal(EVAL_KEYS.length, 9)
 })
 
-test('general uses the Intelligence Index and Terminal-Bench 4.0 cost / time', () => {
-    const r = row('m', 42, { evals: { terminalbench_4_0: { cost_usd: 2, time_s: 300 } } })
+test('general uses the Intelligence Index and Terminal-Bench 4.1 cost / time', () => {
+    const r = row('m', 42, { evals: { terminalbench_4_1: { cost_usd: 2, time_s: 300 } } })
     assert.deepEqual(typeMetrics(r, 'general'), { ability: 42, cost: 2, time: 300 })
 })
 
@@ -53,7 +53,7 @@ test('normalizes Elo and Omniscience scores to 0..100', () => {
 })
 
 test('averages cost and time over the type evaluations', () => {
-    const r = row('m', 50, { evals: { terminalbench_4_0: { cost_usd: 5, time_s: 600 }, frontiercode_2_0: { cost_usd: 1, time_s: 10 } } })
+    const r = row('m', 50, { evals: { terminalbench_4_1: { cost_usd: 5, time_s: 600 }, frontiercode_2_0: { cost_usd: 1, time_s: 10 } } })
     assert.deepEqual(typeMetrics(r, 'coding'), { ability: 50, cost: 3, time: 305 })
 })
 
@@ -74,9 +74,9 @@ test('the target follows the curve over the range', () => {
 
 test('no distance penalty above the target: the cheapest wins', () => {
     const rows = [
-        row('a', 30, { evals: { terminalbench_4_0: { cost_usd: 1 } } }),
-        row('b', 40, { evals: { terminalbench_4_0: { cost_usd: 2 } } }),
-        row('c', 50, { evals: { terminalbench_4_0: { cost_usd: 4 } } }),
+        row('a', 30, { evals: { terminalbench_4_1: { cost_usd: 1 } } }),
+        row('b', 40, { evals: { terminalbench_4_1: { cost_usd: 2 } } }),
+        row('c', 50, { evals: { terminalbench_4_1: { cost_usd: 4 } } }),
     ]
     const s = computeBenchmarkScores(rows, opts({ difficulty: 0 }), ALL)
     assert.deepEqual(rows.map(r => s.get(key(r)).score), [100, 50, 39]) // 100 / (1 + log2(1 + d))
@@ -91,7 +91,7 @@ test('general tolerance is 2 points: 2 below the target at equal cost scores 50'
 
 test('the tolerance scales with the type range', () => {
     // coding abilities 20 / 40 / 39 (range 20); general 20 / 60 / 40 (range 40) → tolerance 1.
-    const coding = (a) => ({ terminalbench_4_0: { score: a }, frontiercode_2_0: { score: a } })
+    const coding = (a) => ({ terminalbench_4_1: { score: a }, frontiercode_2_0: { score: a } })
     const rows = [row('x', 20, { evals: coding(0.2) }), row('y', 60, { evals: coding(0.4) }), row('z', 40, { evals: coding(0.39) })]
     const s = computeBenchmarkScores(rows, opts({ taskType: 'coding', difficulty: 100 }), ALL)
     assert.equal(s.get(key(rows[1])).score, 100)
@@ -99,7 +99,7 @@ test('the tolerance scales with the type range', () => {
 })
 
 test('Speed uses the time; a null time gives no score in Speed but keeps the Cost score', () => {
-    const rows = [row('fast', 50, { evals: { terminalbench_4_0: { time_s: 50 } } }), row('slow', 50), row('nulltime', 50, { evals: { terminalbench_4_0: { time_s: null } } })]
+    const rows = [row('fast', 50, { evals: { terminalbench_4_1: { time_s: 50 } } }), row('slow', 50), row('nulltime', 50, { evals: { terminalbench_4_1: { time_s: null } } })]
     const speed = computeBenchmarkScores(rows, opts({ favor: 'speed' }), ALL)
     assert.equal(speed.get(key(rows[0])).score, 100)
     assert.equal(speed.get(key(rows[1])).score, 50)
@@ -108,7 +108,7 @@ test('Speed uses the time; a null time gives no score in Speed but keeps the Cos
 })
 
 test('a non-positive or null metric gives no score', () => {
-    const rows = [row('ok', 50), row('zero', 50, { evals: { terminalbench_4_0: { cost_usd: 0 } } })]
+    const rows = [row('ok', 50), row('zero', 50, { evals: { terminalbench_4_1: { cost_usd: 0 } } })]
     const s = computeBenchmarkScores(rows, opts(), ALL)
     assert.equal(s.has(key(rows[1])), false)
 })
@@ -123,22 +123,22 @@ test('rows outside the scoring set get no score and do not move the range', () =
 test('degenerate cases return safe results', () => {
     assert.equal(computeBenchmarkScores([], opts(), ALL).size, 0)
     // Flat type range: target = min, no distance penalty.
-    const flat = [row('a', 50, { evals: { terminalbench_4_0: { cost_usd: 1 } } }), row('b', 50, { evals: { terminalbench_4_0: { cost_usd: 2 } } })]
+    const flat = [row('a', 50, { evals: { terminalbench_4_1: { cost_usd: 1 } } }), row('b', 50, { evals: { terminalbench_4_1: { cost_usd: 2 } } })]
     const s = computeBenchmarkScores(flat, opts({ difficulty: 100 }), ALL)
     assert.equal(s.get(key(flat[0])).target, 50)
     assert.deepEqual(flat.map(r => s.get(key(r)).score), [100, 50])
     // Flat general range, spread coding range: tolerance stays 2.
-    const coding = (a) => ({ terminalbench_4_0: { score: a }, frontiercode_2_0: { score: a } })
+    const coding = (a) => ({ terminalbench_4_1: { score: a }, frontiercode_2_0: { score: a } })
     const g = [row('p', 50, { evals: coding(0.2) }), row('q', 50, { evals: coding(0.6) }), row('r', 50, { evals: coding(0.58) })]
     const sg = computeBenchmarkScores(g, opts({ taskType: 'coding', difficulty: 100 }), ALL)
     assert.equal(sg.get(key(g[2])).score, 50)
     // No row with both ability and cost: empty map, even in Speed mode.
-    const noCost = [row('n', 50, { evals: { terminalbench_4_0: { cost_usd: null } } })]
+    const noCost = [row('n', 50, { evals: { terminalbench_4_1: { cost_usd: null } } })]
     assert.equal(computeBenchmarkScores(noCost, opts({ favor: 'speed' }), ALL).size, 0)
 })
 
 test('scores are global across providers', () => {
-    const rows = [row('cheap', 50, { provider: 'codex' }), row('dear', 50, { provider: 'claude_code', evals: { terminalbench_4_0: { cost_usd: 4 } } })]
+    const rows = [row('cheap', 50, { provider: 'codex' }), row('dear', 50, { provider: 'claude_code', evals: { terminalbench_4_1: { cost_usd: 4 } } })]
     const s = computeBenchmarkScores(rows, opts(), ALL)
     assert.equal(s.get(key(rows[0])).score, 100)
     assert.equal(s.get(key(rows[1])).score, 39)
@@ -154,7 +154,7 @@ test('below the target, the distance penalty grows with the 4th power', () => {
 
 test('far couples keep small, non-zero scores, still decreasing', () => {
     const costs = [1, 2 ** 10, 2 ** 20]
-    const rows = costs.map((c, i) => row(`m${i}`, 50, { evals: { terminalbench_4_0: { cost_usd: c } } }))
+    const rows = costs.map((c, i) => row(`m${i}`, 50, { evals: { terminalbench_4_1: { cost_usd: c } } }))
     const s = computeBenchmarkScores(rows, opts(), ALL)
     assert.deepEqual(rows.map(r => s.get(key(r)).score), [100, 22, 19])
 })
@@ -176,7 +176,7 @@ function fakeHelpers({ registry, efforts = ['low', 'medium', 'high', 'xhigh', 'm
 }
 
 test('non-reference rows are scored against the reference but never move it', () => {
-    const rows = [row('old-cheap', 60, { evals: { terminalbench_4_0: { cost_usd: 0.5 } } }), row('lo', 20), row('best', 50)]
+    const rows = [row('old-cheap', 60, { evals: { terminalbench_4_1: { cost_usd: 0.5 } } }), row('lo', 20), row('best', 50)]
     const isReference = r => r.model !== 'old-cheap'
     const s = computeBenchmarkScores(rows, opts({ difficulty: 100 }), ALL, isReference)
     // The reference range is 20..50, so the target at 100 is 50 (not 60).
@@ -247,7 +247,7 @@ test('formats cost and time as the spec says', () => {
 const opusHigh = row('claude-opus-5-5', 51.69, {
     provider: 'claude_code',
     evals: {
-        terminalbench_4_0: { score: 0.566, cost_usd: 5.12, time_s: 777 },
+        terminalbench_4_1: { score: 0.566, cost_usd: 5.12, time_s: 777 },
         frontiercode_2_0: { score: 0.359, cost_usd: 2.49, time_s: 331 },
     },
 })
@@ -280,15 +280,15 @@ const data = JSON.parse(readFileSync(new URL('../data/modelBenchmarks.json', imp
 // Appendix B of the design doc (tolerance 4, square penalty, 2^-d score); the
 // values below follow the tuned model (tolerance 2, 4th-power penalty,
 // 100 / (1 + log2(1 + d)) score) and were computed by an independent script
-// on the 2026-11-18 snapshot (Intelligence Index v5.0.1).
+// on the 2026-12-12 snapshot (Intelligence Index v5.0.2).
 const REFERENCE_CASES = [
     ['general', 'cost', 0, 9.67, ['codex gpt-6-luna low', 100], ['codex gpt-6-luna medium', 31]],
-    ['general', 'cost', 50, 47.16, ['codex gpt-6.1-sol medium', 100], ['codex gpt-6.2-sol medium', 87]],
-    ['general', 'cost', 100, 64.56, ['codex gpt-6.2-astra max', 100], ['claude_code claude-fable-5-2 max', 59]],
-    ['general', 'speed', 50, 47.16, ['codex gpt-6.2-astra low', 100], ['codex gpt-6.2-astra medium', 55]],
-    ['coding', 'cost', 50, 38.97, ['codex gpt-6.1-terra high', 100], ['codex gpt-6.1-sol medium', 72]],
-    ['office', 'cost', 100, 45.90, ['claude_code claude-opus-5-5 xhigh', 100], ['claude_code claude-sonnet-5-5 max', 83]],
-    ['knowledge', 'speed', 0, 40.95, ['codex gpt-6.2-sol low', 100], ['codex gpt-6.2-astra low', 49]],
+    ['general', 'cost', 50, 47.30, ['codex gpt-6.2-sol medium', 100], ['codex gpt-6.1-sol medium', 93]],
+    ['general', 'cost', 100, 64.77, ['codex gpt-6.3-astra max', 100], ['codex gpt-6.3-astra xhigh', 38]],
+    ['general', 'speed', 50, 47.30, ['codex gpt-6.3-astra medium', 100], ['codex gpt-6.2-astra low', 63]],
+    ['coding', 'cost', 50, 39.69, ['codex gpt-6.1-terra high', 100], ['codex gpt-6.1-sol medium', 68]],
+    ['office', 'cost', 100, 47.05, ['codex gpt-6.3-astra xhigh', 100], ['codex gpt-6.3-astra max', 49]],
+    ['knowledge', 'speed', 0, 40.95, ['codex gpt-6.2-sol low', 100], ['codex gpt-6.3-astra low', 60]],
     ['science', 'cost', 50, 54.55, ['codex gpt-6.2-sol medium', 100], ['codex gpt-6.2-sol high', 61]],
 ]
 

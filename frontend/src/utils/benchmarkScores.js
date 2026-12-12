@@ -8,7 +8,8 @@ import { i18n } from '../i18n/index.js'
  * score 100 / (1 + log2(1 + d)) (was 100 × 2^-d); older models only form the
  * scoring reference while shown (was: always); no "Based on" detail row;
  * Intelligence Index v5.0 evaluations (was v4.3), 6 task types ("Long
- * documents" dropped: AA-LCR left the index with its cost and time).
+ * documents" dropped: AA-LCR left the index with its cost and time);
+ * Terminal-Bench 4.1 (was 4.0) since Intelligence Index v5.0.2.
  * Rows come from the frozen Artificial Analysis snapshot
  * (``data/modelBenchmarks.json``). The user picks a task type, a difficulty and
  * whether to favor cost or speed. The difficulty sets a target on the task
@@ -41,7 +42,7 @@ export const PENALTY_EXPONENT = 4
 // names (the keys drive TASK_TYPES and the data tests; the help page lists the names).
 // The nine evaluations of the Intelligence Index v5.0.
 export const EVAL_LABELS = {
-    terminalbench_4_0: 'Terminal-Bench 4.0',
+    terminalbench_4_1: 'Terminal-Bench 4.1',
     frontiercode_2_0: 'FrontierCode 2.0',
     aa_briefcase: 'AA-Briefcase',
     gdp_pdf: 'GDP.pdf',
@@ -53,10 +54,10 @@ export const EVAL_LABELS = {
 }
 
 // Task types, in display order. ``evals: null`` = the Intelligence Index, with
-// Terminal-Bench 4.0 cost and time.
+// Terminal-Bench 4.1 cost and time.
 export const TASK_TYPES = [
     { id: 'general', get label() { return i18n.global.t('session.benchmarks.taskTypes.general') }, evals: null },
-    { id: 'coding', get label() { return i18n.global.t('session.benchmarks.taskTypes.coding') }, evals: ['terminalbench_4_0', 'frontiercode_2_0'] },
+    { id: 'coding', get label() { return i18n.global.t('session.benchmarks.taskTypes.coding') }, evals: ['terminalbench_4_1', 'frontiercode_2_0'] },
     { id: 'office', get label() { return i18n.global.t('session.benchmarks.taskTypes.office') }, evals: ['aa_briefcase', 'gdp_pdf'] },
     { id: 'automation', get label() { return i18n.global.t('session.benchmarks.taskTypes.automation') }, evals: ['automationbench_aa'] },
     { id: 'science', get label() { return i18n.global.t('session.benchmarks.taskTypes.science') }, evals: ['hle_diamond', 'critpt_v2_hard', 'terminal_bench_science'] },
@@ -95,7 +96,7 @@ export function typeMetrics(row, taskType) {
     const type = TASK_TYPES.find(t => t.id === taskType)
     if (!type) return { ability: null, cost: null, time: null }
     if (type.evals === null) {
-        const tb = row.evals?.terminalbench_4_0
+        const tb = row.evals?.terminalbench_4_1
         return {
             ability: isNum(row.intelligence_index) ? row.intelligence_index : null,
             cost: isNum(tb?.cost_usd) ? tb.cost_usd : null,
