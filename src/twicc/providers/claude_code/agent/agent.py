@@ -180,6 +180,18 @@ def build_sdk_flag_settings(fast_mode: bool) -> str:
     return orjson.dumps({**FORCED_CLI_SETTINGS, "fastMode": bool(fast_mode)}).decode()
 
 
+def await_initialize_through_launcher(options: ClaudeAgentOptions, launcher: str | None) -> None:
+    """Pass ``--await-initialize`` on a resume through the operator launcher.
+
+    On a resume, the CLI can rerun a tool call that a hook deferred. ``--await-initialize`` makes it
+    read ``initialize`` first, so the hooks are registered before that rerun. The SDK adds the flag
+    only when ``cli_path`` is its bundled CLI. The launcher (``TWICC_AGENT_LAUNCHER``) runs that same
+    bundled CLI, so TwiCC adds the flag itself in that case.
+    """
+    if launcher and options.resume:
+        options.extra_args["await-initialize"] = None
+
+
 def result_error_diagnostic(msg: Any) -> str:
     """The reason an error ``ResultMessage`` carries: ``result``, else its ``errors``.
 
@@ -1464,6 +1476,7 @@ class ClaudeCodeAgent(BaseAgent):
             if resume:
                 # Resume existing session
                 options.resume = self.session_id
+                await_initialize_through_launcher(options, launcher)
                 # The frozen addendum reflects launch-time state and is replayed
                 # verbatim on resume, so re-state the whole mutable Context block
                 # on the first message. See twicc.context_injection.
