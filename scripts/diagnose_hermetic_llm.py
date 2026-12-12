@@ -703,8 +703,20 @@ def mcp_list_control_effect(control, user_servers) -> bool:
     return not answers_none(control.text) and bool(mcp_servers_named(control.text, user_servers))
 
 
+def _asks_async_question(item_text: str) -> bool:
+    """An agent message that carries questions: an async question (``request_user_input_async``)."""
+    try:
+        item = json.loads(item_text)
+    except ValueError:
+        return False
+    return isinstance(item, dict) and item.get("type") == "agentMessage" and bool(item.get("questions"))
+
+
 def interact_control_effect(control: ControlRun) -> bool:
-    return bool(control.handler_calls) or _types_contain(control.item_types, "userInput")
+    # Codex >= 0.176 defers the synchronous question tool, so the control model often asks through the async
+    # question tool instead: an agent message with questions is an interaction too.
+    return (bool(control.handler_calls) or _types_contain(control.item_types, "userInput")
+            or any(_asks_async_question(text) for text in control.item_texts))
 
 
 def canary_verdict(

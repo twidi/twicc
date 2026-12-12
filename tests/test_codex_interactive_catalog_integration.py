@@ -172,6 +172,17 @@ supports_websockets=false
             for child in value:
                 yield from names(child)
 
+    def deferred_namespaces(request):
+        # Codex >= 0.176 lists the namespaces it loads on demand in a developer
+        # message: "Deferred tool namespaces:\n- message_user: Ask the user ...".
+        found = set()
+        for item in request.get("input", []):
+            for part in item.get("content") or []:
+                text = part.get("text") if isinstance(part, dict) else None
+                if isinstance(text, str) and "Deferred tool namespaces:" in text:
+                    found.update(line[2:].split(":", 1)[0] for line in text.splitlines() if line.startswith("- "))
+        return found
+
     # Responses Lite puts AdditionalTools items in input; other models use
     # the top-level tools field. Read both wire formats without changing the model.
     for request in requests:
@@ -180,7 +191,10 @@ supports_websockets=false
             if "tools" in item:
                 exposed.update(names(item["tools"]))
         if request_thread_id(request) == root_id:
-            assert "request_user_input" in exposed
+            # The synchronous question tool is exposed directly, or, when the
+            # model can discover tools (Codex >= 0.176), deferred in the
+            # ``message_user`` namespace.
+            assert "request_user_input" in exposed or "message_user" in deferred_namespaces(request)
         assert ("request_user_input_async" in exposed) is (not filtered)
     if scenario == "resume":
         assert len(requests) == 2

@@ -4,7 +4,7 @@
 
 The Codex provider relies on OpenAI's Codex Python SDK (`openai_codex`) plus the Codex CLI binary it drives over JSON-RPC.
 
-- The **SDK** is vendored from the `openai/codex` repository at tag [`rust-v0.174.0`](https://github.com/openai/codex/releases/tag/rust-v0.174.0). A PyPI release (`openai-codex`) exists but currently pins an older runtime version, so we stay on the vendored source to ride a known-good combination with the matching upstream tag.
+- The **SDK** is vendored from the `openai/codex` repository at tag [`rust-v0.177.3`](https://github.com/openai/codex/releases/tag/rust-v0.177.3). A PyPI release (`openai-codex`) exists but currently pins an older runtime version, so we stay on the vendored source to ride a known-good combination with the matching upstream tag.
 - The **CLI binary** is downloaded at first launch from the matching GitHub Release (`openai-codex-cli-bin` wheel), extracted into a shared cache, and pointed at via `CodexConfig(codex_bin=…)`. It is no longer a PyPI dependency: OpenAI stopped publishing stable `openai-codex-cli-bin` wheels on PyPI after `0.136.0` (the wheel is ~122 MB, above practical PyPI quotas), but every tagged stable still ships the same manylinux / macOS wheels as GitHub Release assets. Provisioning lives in `src/twicc/providers/codex/runtime.py`; the download is triggered unconditionally in the background at startup (`OrchestratorRegistry.start_all`) and on demand by `make_codex_config`.
 
 The cache is shared by every checkout on the machine, so bumping `CODEX_VERSION` in a worktree would prune the version the main instance is running on. `TWICC_NO_CODEX_RUNTIME_CLEANUP=1` (set by devctl in worktree mode) downloads without ever pruning, and provisioning re-checks the store on every call so a runtime deleted under a live process is downloaded again.
@@ -28,6 +28,16 @@ Interactive agents pass `disable_async_questions=True` to `make_codex_config`.
 its legacy name `send_user_message_async` from each model's
 `experimental_supported_tools`. Synchronous question widgets retain their
 existing `question_widget` configuration.
+
+Since Codex 0.176, a model that can discover tools no longer receives
+`request_user_input` in its initial tool list: Codex lists the deferred
+`message_user` namespace ("Ask the user questions") and loads the tool on
+demand. The tool is still registered only when
+`tools.experimental_request_user_input` is enabled, and the question still
+reaches TwiCC through the `item/tool/requestUserInput` server request, so
+the widget does not depend on the tool name. The goal tools moved to the
+`goals` namespace in the same release: the frontend compares goal tool
+names through `providers/codex/goalTools.js`.
 
 The generated file lives under `<data_dir>/cache/interactive-codex-catalog-*.json`.
 Its name includes the CLI version, filtered content hash, and transformation
@@ -88,7 +98,7 @@ Deliberate divergences from the pristine upstream tree. Re-apply them after ever
 
 Assumes the new version is published as a `rust-vX.Y.Z` GitHub tag/Release with the `openai-codex-cli-bin` wheels attached (they still are, even though PyPI stopped receiving stable ones).
 
-1. Pick the release tag matching the upstream version you want, e.g. `rust-v0.174.0`. Verify that `sdk/python/src/openai_codex/` exists at that tag and the GitHub Release carries the 4 platform wheels.
+1. Pick the release tag matching the upstream version you want, e.g. `rust-v0.177.3`. Verify that `sdk/python/src/openai_codex/` exists at that tag and the GitHub Release carries the 4 platform wheels.
 2. Re-vendor the SDK source (extract the `openai_codex` package from the tarball):
    ```bash
    rm -rf src/openai_codex
@@ -132,8 +142,7 @@ Assumes the new version is published as a `rust-vX.Y.Z` GitHub tag/Release with 
    Also check the provider-retry reader (`src/twicc/providers/codex/sampling_retry.py`). It depends on internal Codex formats that no SDK type covers. It returns nothing on any surprise, and its tests use fixtures, so an upstream change breaks the "waiting to retry" status line silently. Compare these between the two upstream tags:
    - the log database name (`LOGS_DB_FILENAME` in `codex-rs/state/src`, `logs_<N>.sqlite`);
    - the `logs` table (`codex-rs/state/logs_migrations/`): `id`, `ts`, `ts_nanos`, `target`, `thread_id`, `feedback_log_body`, and the `(thread_id, ts)` index;
-   - the warning in `codex-rs/core/src/responses_retry.rs`: its module path is the log target `codex_core::responses_retry`, and its text is `retrying sampling request (N/M in <delay>)`;
-   - the `last status: NNN` wording of the retry-limit error (`codex-rs/protocol/src/error.rs`);
+   - the warning of `log_retry` in `codex-rs/core/src/responses_retry.rs`: its module path is the log target `codex_core::responses_retry`, its message is `retrying response stream`, and its fields `retries`, `max_retries`, `delay` (a `Duration` in debug form) and `http_status_code` keep their names (the message comes first, then the fields as `name=value`);
    - the `Reconnecting... N/M` message of the `error` notification sent with `willRetry`.
 6. Re-verify the TwiCC MCP server's per-thread config keys (`src/twicc/providers/codex/agent/manager.py`, `_twicc_mcp_server_config`): `url`, `http_headers`, `default_tools_approval_mode`, `tool_timeout_sec`, `startup_timeout_sec` against `codex-rs/config/src/mcp_types.rs`; that the streamable-HTTP MCP client stays un-gated (`codex-rs/codex-mcp/src/connection_manager.rs`); and the `tool_search_always_defer_mcp_tools` feature key (`codex-rs/features/src/lib.rs`) — `Stage::Removed` with `default_enabled: true` since at least 0.144.6, so Codex silently ignores the key and always defers. `_apply_codex_mcp_context_mode` is therefore a harmless no-op: flip `TWICC_MCP_CODEX_DEFER=False` in `src/twicc/mcp/__init__.py` (eager fallback) only if deferral itself regresses, not because the flag disappeared.
 7. Run `uv lock`, then `./scripts/build-release.sh` and check the resulting single `py3-none-any` wheel installs and runs locally (first launch downloads the runtime).

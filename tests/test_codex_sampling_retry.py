@@ -32,12 +32,18 @@ from twicc.providers.codex.sampling_retry import (
 
 THREAD = "01a23682-9a84-7da2-9b38-f85aac8dcf29"
 
-# The body of the real warning, after its tracing span prefix.
-WARNING_429 = (
-    "stream disconnected - retrying sampling request (1/5 in 449.999771347s)... "
-    "turn_id=01a2370b-1367-7ae2-b8e2-3a708ac91279 retries=1 max_retries=5 "
-    "sampling_error=exceeded retry limit, last status: 429 Too Many Requests"
-)
+# The body of the warning (Codex >= 0.177), after its tracing span prefix:
+# the message, then the fields in declaration order (``responses_retry.rs``
+# ``log_retry``).
+def _warning(retries=1, max_retries=5, delay="449.999771347s", status="429", request="Sampling"):
+    status_field = f" http_status_code={status}" if status else ""
+    return (
+        f"retrying response stream turn_id=01a2370b-1367-7ae2-b8e2-3a708ac91279 request={request}"
+        f" retries={retries} max_retries={max_retries} delay={delay} error_kind=RetryLimit{status_field}"
+    )
+
+
+WARNING_429 = _warning()
 
 
 # ---------------------------------------------------------------------------
@@ -54,13 +60,22 @@ def test_warning_gives_attempt_delay_and_status():
 
 
 def test_warning_without_status_keeps_the_delay():
-    retry = parse_retry_warning("retrying sampling request (2/5 in 3.5s)... sampling_error=timeout", 10.0)
+    retry = parse_retry_warning(_warning(retries=2, delay="3.5s", status=None), 10.0)
 
-    assert (retry.retry_at, retry.status, retry.attempt) == (13.5, None, 2)
+    assert (retry.retry_at, retry.status, retry.attempt, retry.max_attempts) == (13.5, None, 2, 5)
+
+
+@pytest.mark.parametrize(("delay", "seconds"), [("250ms", 0.25), ("1.5s", 1.5), ("500µs", 0.0005), ("40ns", 4e-8)])
+def test_every_duration_unit_is_read(delay, seconds):
+    assert parse_retry_warning(_warning(delay=delay), 10.0).retry_at == pytest.approx(10.0 + seconds)
 
 
 def test_other_wording_is_ignored():
     assert parse_retry_warning("stream disconnected - something else", 10.0) is None
+    # The network wait of the same target has no attempt and no ``delay`` field.
+    assert parse_retry_warning("stream connection failed; waiting to retry turn_id=t retry_delay=2s", 10.0) is None
+    # A warning without a readable delay cannot give the time of the next attempt.
+    assert parse_retry_warning(_warning(delay="unknown"), 10.0) is None
 
 
 def test_notification_gives_attempt_without_delay():
@@ -142,8 +157,10 @@ def _retry_row(ts, body=WARNING_429, thread=THREAD, nanos=0):
 
 def test_reads_the_newest_retry_of_the_thread_after_since(codex_home):
     _log_database(codex_home / "logs_2.sqlite", [
-        _retry_row(100, "retrying sampling request (1/5 in 60s)... last status: 503 Service Unavailable"),
+        _retry_row(100, _warning(delay="60s", status="503")),
         _retry_row(200),
+        # The network wait logged after it, same target: not a retry.
+        _retry_row(250, "stream connection failed; waiting to retry turn_id=t retry_delay=2s"),
         _retry_row(300, thread="other-thread"),
         (400, 0, "INFO", "codex_core::client", "unrelated", THREAD),
     ])
@@ -314,7 +331,7 @@ def test_fruitless_reads_back_off_and_a_running_tool_skips_the_read(monkeypatch)
 
         clock = _Clock(agent, monkeypatch, stop_after=4, on_wait=on_wait)
         # A short retry is a normal one: never shown.
-        clock.logged = parse_retry_warning("retrying sampling request (1/5 in 2s)... last status: 429", 1001.0)
+        clock.logged = parse_retry_warning(_warning(delay="2s"), 1001.0)
         agent._open_sampling_turn()
 
         await agent._watch_sampling_retries()

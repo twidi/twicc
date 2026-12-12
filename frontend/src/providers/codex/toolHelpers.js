@@ -37,6 +37,7 @@ import {
 import { parseApplyPatchEnvelope } from './parsePatch'
 import { isExecChainRunning } from '../utils/execRunning.js'
 import { agentControlHeaderLabel, agentControlExpectedCount, maskEncryptedMessage } from './agentControlTools'
+import { goalToolName } from './goalTools'
 import { getTodoDescription } from '../../utils/todoList'
 import { formatDurationMsCompact, formatToolNameForHeader, humanizeToolSegment } from '../../utils/toolNames'
 
@@ -869,6 +870,8 @@ function planToTodos(plan) {
 // DEBUG_ONLY), and ``update_goal`` (mutate status / objective / budget).
 // Only the summary line and header label differ from the generic tool
 // card — the detail (input) and result keep the default JSON rendering.
+// Since Codex 0.176 they come namespaced (``goals__create_goal``): compare
+// through :func:`goalToolName` (``./goalTools.js``), never the raw name.
 
 /**
  * Decompose an ``update_goal`` call's arguments for the summary line. The
@@ -1114,7 +1117,10 @@ export class CodexToolHelpers extends BaseToolHelpers {
         // role of Claude Code's ``TodoWrite``, so users see the same
         // header word across providers.
         if (name === 'update_plan') return i18n.global.t('session.tools.headers.todo')
-        if (name === 'request_user_input_async') return i18n.global.t('session.tools.headers.requestInput')
+        // Codex >= 0.176 can serve it from the deferred ``message_user`` namespace.
+        if (name === 'request_user_input_async' || name === 'message_user__request_user_input_async') {
+            return i18n.global.t('session.tools.headers.requestInput')
+        }
         // ``clock.sleep`` (namespaced function call, name ``clock__sleep``):
         // the "Clock" namespace adds nothing, so the title is just "Sleep"
         // plus the requested duration, so the card reads without being opened.
@@ -1302,7 +1308,8 @@ export class CodexToolHelpers extends BaseToolHelpers {
         // the token_budget is intentionally omitted from the summary (the
         // detail view still shows it). ``update_goal`` shows the changed
         // fields via :class:`GoalUpdateSummary` (see :func:`parseGoalUpdate`).
-        if (name === 'create_goal') {
+        const goalTool = goalToolName(name)
+        if (goalTool === 'create_goal') {
             const objective = typeof input?.objective === 'string' ? input.objective.trim() : ''
             if (!objective) return null
             return {
@@ -1310,7 +1317,7 @@ export class CodexToolHelpers extends BaseToolHelpers {
                 props: { description: objective, fileIconSrc: null, truncate: true },
             }
         }
-        if (name === 'update_goal') {
+        if (goalTool === 'update_goal') {
             const parsed = parseGoalUpdate(input)
             if (!parsed) return null
             return {
@@ -1741,7 +1748,8 @@ export class CodexToolHelpers extends BaseToolHelpers {
         // the goal payload directly instead of the ``{type, call_id,
         // output}`` envelope with ``output`` shown as an opaque JSON
         // string. ``get_goal`` never reaches here — it's DEBUG_ONLY upstream.
-        if (name === 'create_goal' || name === 'update_goal') {
+        const goalTool = goalToolName(name)
+        if (goalTool === 'create_goal' || goalTool === 'update_goal') {
             if (!Array.isArray(resultData)) return undefined
             const row = resultData.find((r) => r?.type === 'function_call_output')
             const out = row?.output

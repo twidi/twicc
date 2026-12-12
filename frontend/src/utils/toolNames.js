@@ -29,8 +29,16 @@ const TOOL_HEADER_KEYS = {
     'create_goal': 'session.tools.headers.createGoal',
     'update_goal': 'session.tools.headers.updateGoal',
     'get_goal': 'session.tools.headers.getGoal',
+    // Codex >= 0.176 namespaces the goal tools (see providers/codex/goalTools.js).
+    'goals__create_goal': 'session.tools.headers.createGoal',
+    'goals__update_goal': 'session.tools.headers.updateGoal',
+    'goals__get_goal': 'session.tools.headers.getGoal',
     'request_user_input': 'session.tools.headers.requestInput',
     'request_user_input_async': 'session.tools.headers.requestInput',
+    // Codex >= 0.176 can serve the question tools from the deferred
+    // ``message_user`` namespace.
+    'message_user__request_user_input': 'session.tools.headers.requestInput',
+    'message_user__request_user_input_async': 'session.tools.headers.requestInput',
     'apply_patch': 'session.tools.headers.edit',
     'update_plan': 'session.tools.headers.todo',
     'exec_command': 'session.tools.headers.shell',

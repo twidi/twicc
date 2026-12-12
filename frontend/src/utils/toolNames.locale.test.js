@@ -13,10 +13,13 @@ test('known first-party headings follow locale at the existing computed consumer
         i18n.global.locale.value = 'en'
         const goal = computed(() => formatToolNameForHeader('create_goal'))
         assert.equal(goal.value, 'Create goal')
+        assert.equal(formatToolNameForHeader('goals__create_goal'), 'Create goal')
         assert.equal(formatToolNameForHeader('request_user_input'), 'Request user input')
+        assert.equal(formatToolNameForHeader('message_user__request_user_input'), 'Request user input')
         i18n.global.locale.value = 'pt-BR'
         assert.equal(goal.value, 'Criar objetivo')
         assert.equal(formatToolNameForHeader('update_goal'), 'Atualizar objetivo')
+        assert.equal(formatToolNameForHeader('goals__update_goal'), 'Atualizar objetivo')
         assert.equal(formatToolNameForHeader('request_user_input'), 'Solicitar entrada do usuário')
         assert.equal(formatToolNameForHeader('TaskCreate'), 'Criar tarefa')
         assert.equal(formatToolNameForHeader('collaboration__send_message'), 'Enviar mensagem')

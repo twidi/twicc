@@ -171,6 +171,10 @@ def test_control_effects():
     assert diag.interact_control_effect(_control(calls=["item/tool/requestUserInput"]))
     assert diag.interact_control_effect(_control(types=["requestUserInput"]))
     assert not diag.interact_control_effect(_control())
+    async_question = '{"type": "agentMessage", "delivery": "async", "questions": [{"title": "Which color?"}]}'
+    assert diag.interact_control_effect(_control(types=["agentMessage"], texts=[async_question]))
+    plain_answer = '{"type": "agentMessage", "questions": null, "text": "Which color do you prefer?"}'
+    assert not diag.interact_control_effect(_control(types=["agentMessage"], texts=[plain_answer, "not json"]))
 
 
 def test_mcp_list_control_effect():

@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Configurable home page** — In edit mode, choose how tall each module can grow, from compact to extra large. Past that height, the module scrolls.
 - **Peer messages** — A message that could not reach a peer can now be sent again, from the inbox or by asking an agent.
 - **Claude Agent SDK** — Upgrade from 0.2.190 to 0.2.193 (bundled Claude Code CLI: 2.1.337 → 2.1.346)
+- **Codex runtime** — Update from v0.174.0 to v0.177.3.
 
 ### Fixed
 

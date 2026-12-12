@@ -4,14 +4,16 @@ Codex retries a failed model request on its own, inside the turn. Two
 sources describe the wait:
 
 - **The ``error`` notification with ``willRetry: true``.** Codex sends it
-  from the second attempt on (``"Reconnecting... 2/5"``), or while it waits
-  for the network. It never carries the delay.
+  from the second attempt on (``"Reconnecting... 2/5"``), for the first one
+  when the server asks for a wait of 10 s or more, or while it waits for the
+  network. It never carries the delay.
 - **Codex's own log database** (``$CODEX_HOME/logs_<N>.sqlite``). It is the
-  only source for the first retry, which Codex never announces: a
-  ``codex_core::responses_retry`` warning with the attempt, the delay and
-  the last HTTP status. A ``429 Too Many Requests`` with a server-given
-  delay can keep a turn silent for several minutes, with the user seeing
-  only "thinking".
+  only source of the delay, and of the first retry when Codex keeps it quiet
+  (a short wait): a ``codex_core::responses_retry`` warning ``retrying
+  response stream`` whose fields give the attempt (``retries``,
+  ``max_retries``), the ``delay`` and the ``http_status_code``. A ``429 Too
+  Many Requests`` with a server-given delay can keep a turn waiting for
+  several minutes, with the user seeing only "thinking".
 
 The log database is an internal Codex format: every read is best effort and
 returns ``None`` on any surprise (no file, other schema, other wording).
@@ -39,8 +41,18 @@ RETRY_LOG_TARGET = "codex_core::responses_retry"
 # Shorter waits are normal retries: no label, so nothing flashes.
 MIN_SHOWN_DELAY_SECONDS = 10.0
 
-_RETRY_WARNING = re.compile(r"retrying sampling request \((\d+)/(\d+) in ([\d.]+)s\)")
-_LAST_STATUS = re.compile(r"last status: (\d{3})\b")
+# The message of the retry warning. The same target also logs a network wait
+# ("stream connection failed; waiting to retry"), which is not a retry.
+_RETRY_MESSAGE = "retrying response stream"
+# The warning's fields, written ``name=value`` after the message. A field name
+# is preceded by a space, so ``retries`` never matches inside ``max_retries``.
+_RETRIES = re.compile(r"(?:^|\s)retries=(\d+)\b")
+_MAX_RETRIES = re.compile(r"(?:^|\s)max_retries=(\d+)\b")
+_HTTP_STATUS = re.compile(r"(?:^|\s)http_status_code=(\d{3})\b")
+# ``delay`` is a Rust ``Duration`` in its debug form: ``449.999771347s``,
+# ``250ms``, ``500µs``.
+_DELAY = re.compile(r"(?:^|\s)delay=(\d+(?:\.\d+)?)(ns|µs|us|ms|s)(?=\s|$)")
+_DELAY_UNIT_SECONDS = {"ns": 1e-9, "µs": 1e-6, "us": 1e-6, "ms": 1e-3, "s": 1.0}
 _ATTEMPT = re.compile(r"\b(\d+)/(\d+)\b")
 _LOG_DB_NAME = re.compile(r"^logs_(\d+)\.sqlite$")
 
@@ -60,16 +72,20 @@ class SamplingRetry(NamedTuple):
 
 def parse_retry_warning(body: str, announced_at: float) -> SamplingRetry | None:
     """Read a ``codex_core::responses_retry`` warning, or ``None`` for other wording."""
-    match = _RETRY_WARNING.search(body)
-    if match is None:
+    if _RETRY_MESSAGE not in body:
         return None
-    status = _LAST_STATUS.search(body)
+    delay = _DELAY.search(body)
+    if delay is None:
+        return None
+    retries = _RETRIES.search(body)
+    max_retries = _MAX_RETRIES.search(body)
+    status = _HTTP_STATUS.search(body)
     return SamplingRetry(
         announced_at=announced_at,
-        retry_at=announced_at + float(match.group(3)),
+        retry_at=announced_at + float(delay.group(1)) * _DELAY_UNIT_SECONDS[delay.group(2)],
         status=int(status.group(1)) if status else None,
-        attempt=int(match.group(1)),
-        max_attempts=int(match.group(2)),
+        attempt=int(retries.group(1)) if retries else None,
+        max_attempts=int(max_retries.group(1)) if max_retries else None,
     )
 
 
@@ -114,9 +130,9 @@ def latest_logged_retry(thread_id: str, since: float) -> SamplingRetry | None:
     try:
         row = connection.execute(
             "SELECT ts, ts_nanos, feedback_log_body FROM logs"
-            " WHERE thread_id = ? AND ts >= ? AND target = ?"
+            " WHERE thread_id = ? AND ts >= ? AND target = ? AND feedback_log_body LIKE ?"
             " ORDER BY ts DESC, ts_nanos DESC, id DESC LIMIT 1",
-            (thread_id, math.floor(since), RETRY_LOG_TARGET),
+            (thread_id, math.floor(since), RETRY_LOG_TARGET, f"%{_RETRY_MESSAGE}%"),
         ).fetchone()
     except sqlite3.Error:
         logger.debug("Cannot read the Codex log database %s", database, exc_info=True)
