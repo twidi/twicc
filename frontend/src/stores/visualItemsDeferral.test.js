@@ -376,7 +376,9 @@ function runEquivalence({ seeds, steps = 70, pageHides = true, body = actionSour
     return counts
 }
 
-test('a session shown again renders what an always-shown session renders', () => {
+test('a session shown again renders what an always-shown session renders', (t) => {
+    // A streaming block takes the clock time at its start: both stores must read the same one.
+    t.mock.timers.enable({ apis: ['Date'], now: T0 })
     const counts = runEquivalence({ seeds: 120 })
     // The sequences must exercise both deferrals: a whole skip, and the projection-only run.
     assert.ok(counts.skipped > 300, `whole recomputes skipped: ${counts.skipped}`)

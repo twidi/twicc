@@ -295,13 +295,14 @@ const isBackgroundWorkStatus = computed(() => props.syntheticKind === SYNTHETIC_
 // Timestamp (date/time) shown at the very bottom of the LAST item of each
 // conversation block (the one rendered with `.is-block-end`), so a multi-item
 // turn carries a single timestamp at its end rather than one per message.
-// Skipped for synthetic / optimistic / streaming placeholders (no real
-// timestamp). While the agent works, the block-end is such a placeholder, so
-// the last real message of the block shows its own time instead.
+// Skipped for synthetic / optimistic placeholders (no real timestamp). While
+// the agent works, the block-end is such a placeholder, so the last message of
+// the block shows its own time instead (markLiveTimestampAnchor). A streaming
+// block counts as a message: it shows the time its stream started.
 const showTimestamp = computed(() =>
     settingsStore.areMessageTimestampsShown
     && (props.isBlockEnd || props.isLiveTimestampAnchor)
-    && !props.content?.syntheticKind
+    && (!props.content?.syntheticKind || props.content.syntheticKind === SYNTHETIC_ITEM.STREAMING_BLOCK.kind)
     && !!props.content?.timestamp
 )
 

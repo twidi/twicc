@@ -404,7 +404,7 @@ export function insertDaySeparators(visualItems) {
 }
 
 // Live placeholders that can close an assistant block while the agent works.
-// They carry no timestamp, so the block would show no time at all.
+// They are not the block's real end, so the block-end time is missing.
 const LIVE_PLACEHOLDER_KINDS = new Set([
     SYNTHETIC_ITEM.STARTING_ASSISTANT_MESSAGE.kind,
     SYNTHETIC_ITEM.STREAMING_BLOCK.kind,
@@ -418,10 +418,15 @@ function isOptimisticUserRow(vi) {
 
 /**
  * While the agent works, the last block ends with a live placeholder (starting,
- * streaming or working message) that has no timestamp. Flag the last real item
- * of that block rendered as a message (`isLiveTimestampAnchor`), so it shows its
- * own time in place of the missing block-end time. When the turn ends, the flag
- * disappears and the time moves back to the real block-end.
+ * streaming or working message). Flag the last item of that block rendered as a
+ * message (`isLiveTimestampAnchor`), so it shows its time in place of the
+ * missing block-end time. When the turn ends, the flag disappears and the time
+ * moves back to the real block-end.
+ *
+ * A streaming block counts as a message: it carries the time its stream started.
+ * The time leaves the previous message as soon as the stream appears, and the
+ * real line that replaces the stream keeps it at the same place, so that swap
+ * does not change the height of anything.
  *
  * Collapsed group heads are skipped: their toggle renders no message, hence no
  * time. The walk stops at the block start (never crosses a user message).
@@ -450,7 +455,8 @@ export function markLiveTimestampAnchor(visualItems) {
     for (let i = start; i >= 0; i--) {
         const vi = visualItems[i]
         if (vi.kind === 'user_message') return
-        if (vi.lineNum >= 0 && !(vi.isGroupHead && !vi.isExpanded)) {
+        const isMessage = vi.lineNum >= 0 || vi.syntheticKind === SYNTHETIC_ITEM.STREAMING_BLOCK.kind
+        if (isMessage && !(vi.isGroupHead && !vi.isExpanded)) {
             vi.isLiveTimestampAnchor = true
             return
         }

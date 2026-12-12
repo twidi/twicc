@@ -85,12 +85,23 @@ test('live timestamp anchor: last real item before the working placeholder', () 
     assert.deepEqual(anchors(items), [3])
 })
 
-test('live timestamp anchor: skips streaming blocks and collapsed group heads', () => {
+test('live timestamp anchor: a streaming block carries the time', () => {
     const streaming = SYNTHETIC_ITEM.STREAMING_BLOCK
     const items = [
         vi(2, 'assistant_message', { isBlockStart: true }),
         vi(3, 'content_items', { isGroupHead: true, isExpanded: false }),
         vi(streaming.baseLineNum, 'assistant_message', { syntheticKind: streaming.kind, isBlockEnd: true }),
+    ]
+    markLiveTimestampAnchor(items)
+    assert.deepEqual(anchors(items), [streaming.baseLineNum])
+})
+
+test('live timestamp anchor: skips collapsed group heads', () => {
+    const working = SYNTHETIC_ITEM.WORKING_ASSISTANT_MESSAGE
+    const items = [
+        vi(2, 'assistant_message', { isBlockStart: true }),
+        vi(3, 'content_items', { isGroupHead: true, isExpanded: false }),
+        vi(working.lineNum, 'assistant_message', { syntheticKind: working.kind, isBlockEnd: true }),
     ]
     markLiveTimestampAnchor(items)
     assert.deepEqual(anchors(items), [2])
@@ -140,7 +151,7 @@ test('live timestamp anchor skips trailing mid-turn bubbles and the working row'
         vi(working.lineNum, 'assistant_message', { syntheticKind: working.kind, isBlockStart: true, isBlockEnd: true }),
     ]
     markLiveTimestampAnchor(items)
-    assert.deepEqual(anchors(items), [5])
+    assert.deepEqual(anchors(items), [streaming.baseLineNum])
 })
 
 test('live timestamp anchor skips a trailing bubble when the working row is hidden', () => {
@@ -151,7 +162,7 @@ test('live timestamp anchor skips a trailing bubble when the working row is hidd
         midTurnBubble(-2001, { isBlockStart: true, isBlockEnd: true }),
     ]
     markLiveTimestampAnchor(items)
-    assert.deepEqual(anchors(items), [5])
+    assert.deepEqual(anchors(items), [streaming.baseLineNum])
 })
 
 test('live timestamp anchor: none when a real item precedes the trailing bubbles', () => {

@@ -4239,6 +4239,7 @@ export const useDataStore = defineStore('data', {
                     setParsedContent(streamItem, {
                         type: 'assistant',
                         syntheticKind: streamingSyntheticKind,
+                        timestamp: block.startedAt,
                         message: { role: 'assistant', content: [contentBlock] },
                     })
                     streamingByLine.set(lineNum, block)
@@ -6929,6 +6930,9 @@ export const useDataStore = defineStore('data', {
             const existing = this.localState.streamingBlocks[sessionId]
             if (existing?.messageId === messageId && existing.blocks.some(block => block.blockIndex === blockIndex)) return
             const publicationIdentity = createStreamPublicationIdentity(sessionId, messageId, blockIndex)
+            // The live row shows this time until the real line brings its own
+            // (markLiveTimestampAnchor): it takes the block's time at once.
+            const startedAt = new Date().toISOString()
             if (!existing || existing.messageId !== messageId) {
                 // New message — start fresh (destroy any old buffers).
                 // Before dropping the previous entry we close any of its
@@ -6955,11 +6959,11 @@ export const useDataStore = defineStore('data', {
                 destroySessionBuffers(sessionId)
                 this.localState.streamingBlocks[sessionId] = {
                     messageId,
-                    blocks: [{ blockIndex, blockType, text: '', displayedText: '', stopped: false, uuid: null, publicationIdentity }],
+                    blocks: [{ blockIndex, blockType, text: '', displayedText: '', stopped: false, uuid: null, publicationIdentity, startedAt }],
                 }
             } else {
                 // Same message, additional block (e.g. thinking then text)
-                existing.blocks.push({ blockIndex, blockType, text: '', displayedText: '', stopped: false, uuid: null, publicationIdentity })
+                existing.blocks.push({ blockIndex, blockType, text: '', displayedText: '', stopped: false, uuid: null, publicationIdentity, startedAt })
             }
 
             // Initialize the adaptive buffer for this block
@@ -7041,6 +7045,7 @@ export const useDataStore = defineStore('data', {
             const newParsed = {
                 type: 'assistant',
                 syntheticKind: streamingSyntheticKind,
+                timestamp: block.startedAt,
                 message: { role: 'assistant', content: [contentBlock] },
             }
 
