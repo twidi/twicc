@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **GPT-6.3 Astra** — support for OpenAI's new Astra model, now the latest Astra (GPT-6.2 Astra remains selectable).
 - **Artifact widgets** — A bookmarked HTML artifact can come with small live widgets. Add them to the Artifacts page, now a widget board, or to your home pages. Ask an agent to create them.
 
 ### Changed
