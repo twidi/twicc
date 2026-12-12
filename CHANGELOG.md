@@ -4,12 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). As a small deviation, each release opens with a one-line **Summary** recapping its highlights, and some entries include illustrative screenshots in nested sub-lists.
 
-## [Unreleased]
+## [1.99.1] - 2026-12-12
+
+### Summary
+
+- **v1.99.1: Widgets, Astra 6.3 & Korean** — small live widgets from your artifacts, OpenAI's new Astra model, and an interface in Korean.
 
 ### Added
 
 - **GPT-6.3 Astra** — support for OpenAI's new Astra model, now the latest Astra (GPT-6.2 Astra remains selectable).
 - **Artifact widgets** — A bookmarked HTML artifact can come with small live widgets. Add them to the Artifacts page, now a widget board, or to your home pages. Ask an agent to create them.
+- **Links in artifacts** — HTML artifacts can now open links in a new tab, after you allow the site.
 - **Korean language** — The interface is now translated into Korean. Pick it in Settings → Display → Language. Thanks to @hanshem84 for the contribution.
 
 ### Changed
@@ -17,12 +22,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Chat scrolling** — The new scrolling mode has graduated from experimental to standard. The previous mode is no longer available.
 - **Configurable home page** — In edit mode, choose how tall each module can grow, from compact to extra large. Past that height, the module scrolls.
 - **Peer messages** — A message that could not reach a peer can now be sent again, from the inbox or by asking an agent.
+- **Peers list** — Sort your peers by latest interaction (the new default), name or creation date.
 - **Claude Agent SDK** — Upgrade from 0.2.190 to 0.2.193 (bundled Claude Code CLI: 2.1.337 → 2.1.346)
 - **Codex runtime** — Update from v0.174.0 to v0.177.3.
 
 ### Fixed
 
 - **Orchestration tab** — Opens and scrolls much faster when there are many sessions or subagents.
+- **Timeline** — A subagent compaction no longer shows the subagent as a session of its own.
 
 ## [1.99.0] - 2026-12-08
 
