@@ -498,7 +498,7 @@ function onAfterShow(event) {
                         v-for="mode in ['recent', 'name', 'created']" :key="mode"
                         size="small"
                         :variant="peerSortMode === mode ? 'brand' : 'neutral'"
-                        :appearance="peerSortMode === mode ? 'accent' : 'outlined'"
+                        appearance="filled"
                         :aria-pressed="peerSortMode === mode"
                         @click="peerSortMode = mode"
                     >{{ $t(`peer.manager.sort.${mode}`) }}</wa-button>
