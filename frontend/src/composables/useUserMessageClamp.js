@@ -8,10 +8,17 @@ export function useUserMessageClamp({ scrollerRef, sendAnchor, onItemResized, re
     const expandedKeys = reactive(new Set())
     let toggleRevision = 0
 
+    // The activity dock shares the chat stage with the scroller: it comes and
+    // goes during a turn and changes the scrollport height. The clamp must not
+    // follow it. A send anchor freezes the height for its send. Without one,
+    // use the whole stage, which the dock does not resize.
     const budget = computed(previous => {
-        const height = scrollerRef.value?.observedClientHeight
+        const scroller = scrollerRef.value
+        const height = scroller?.observedClientHeight
         if (!(height > 0)) return previous ?? null
-        return anchoredClampPx(sendAnchor.getPlacementViewport()?.height ?? height)
+        const placement = sendAnchor.getPlacementViewport()
+        if (placement) return anchoredClampPx(placement.height)
+        return anchoredClampPx(scroller.$el?.closest?.('.chat-stage')?.clientHeight || height)
     })
 
     function budgetFor(item) {

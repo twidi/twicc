@@ -204,11 +204,11 @@ watch([clampEl, clampEnabled], ([el, enabled]) => {
 onBeforeUnmount(stopClampObserver)
 
 // Measure the retained text after the toggle patch, before the list restores
-// the reading position. An expanded body also needs to check budget changes.
-watch([() => props.clampExpanded, () => props.clampMaxHeight], ([expanded], [wasExpanded]) => {
-    if (clampEl.value && clampEnabled.value && (expanded || expanded !== wasExpanded)) {
-        measureClamp(clampEl.value)
-    }
+// the reading position. Also measure after a budget change, before the paint:
+// the cut and fade positions from the old budget would show a wrong height
+// until the resize observer's next frame.
+watch([() => props.clampExpanded, () => props.clampMaxHeight], () => {
+    if (clampEl.value && clampEnabled.value) measureClamp(clampEl.value)
 }, { flush: 'post' })
 
 const rootEl = ref(null)

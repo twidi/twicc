@@ -6,7 +6,7 @@ import { useUserMessageClamp } from './useUserMessageClamp.js'
 
 const userItem = { kind: 'user_message' }
 
-function setup(readingRow, getPlacementViewport = () => null) {
+function setup(readingRow, getPlacementViewport = () => null, stage = null) {
     const height = ref(400)
     const writes = []
     let scrollTop = 1040
@@ -14,6 +14,7 @@ function setup(readingRow, getPlacementViewport = () => null) {
     const container = {
         clientTop: 0, clientHeight: 400,
         contains: () => true,
+        closest: selector => (selector === '.chat-stage' ? stage : null),
         getBoundingClientRect: () => ({ top: 80 }),
     }
     const scroller = {
@@ -62,6 +63,19 @@ test('a keyboard resize keeps text at the reading offset in a collapsed message'
     assert.equal(clamp.budgetFor({ ...userItem, lineNum: 8 }), 50)
     readingRow.value = null
     assert.equal(clamp.budgetFor({ ...userItem, lineNum: 7 }), 50)
+})
+
+test('without a send anchor, the activity dock does not change the budget', () => {
+    const stage = { clientHeight: 446 }
+    const { clamp, height } = setup(undefined, () => null, stage)
+    assert.equal(clamp.budgetFor(userItem), 223)
+    height.value = 446 // The dock disappears.
+    assert.equal(clamp.budgetFor(userItem), 223)
+    height.value = 400 // The dock comes back.
+    assert.equal(clamp.budgetFor(userItem), 223)
+    stage.clientHeight = 300 // The keyboard opens.
+    height.value = 254
+    assert.equal(clamp.budgetFor(userItem), 150)
 })
 
 test('activity disappearing cannot reveal extra lines above the first streamed text', () => {
