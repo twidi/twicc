@@ -5,6 +5,7 @@ import vm from 'node:vm'
 import config, { injectRecoveryMessages } from '../../vite.config.js'
 import en from '../i18n/locales/en.json' with { type: 'json' }
 import ptBR from '../i18n/locales/pt-BR.json' with { type: 'json' }
+import zhCN from '../i18n/locales/zh-CN.json' with { type: 'json' }
 
 const sourceHtml = readFileSync(new URL('../../index.html', import.meta.url), 'utf8')
 const html = await injectRecoveryMessages.transformIndexHtml(sourceHtml)
@@ -166,7 +167,7 @@ test('dev and build embed only the recovery catalog subset before modules', asyn
         assert.ok(!transformed.includes('__TWICC_RECOVERY_MESSAGES__'))
         const source = transformed.match(/const messages = (.+);/)[1]
         const messages = JSON.parse(source)
-        for (const [locale, catalog] of [['en', en], ['pt-BR', ptBR]]) {
+        for (const [locale, catalog] of [['en', en], ['pt-BR', ptBR], ['zh-CN', zhCN]]) {
             assert.deepEqual(Object.keys(messages[locale]).sort(), ['common.actions.retry', 'startup.assetsUnavailable.description'])
             for (const [key, value] of Object.entries(messages[locale])) assert.equal(value, catalog[key])
         }

@@ -3,7 +3,7 @@
 ## Interface languages
 
 Choose **Settings → Display → Language** to switch between **English**,
-**Deutsch**, **Español**, **Français**, **Português (Brasil)** and **한국어**. The change is
+**Deutsch**, **Español**, **Français**, **Português (Brasil)**, **한국어** and **简体中文**. The change is
 immediate.
 
 - The preference is saved in the browser's existing `twicc-settings` localStorage entry.
@@ -29,6 +29,7 @@ responses, project names, saved snippets, terminal output or file contents.
 | Français | `fr` | `vous` | custom: zero and one are singular | `fr.js` | `fr` |
 | Português (Brasil) | `pt-BR` | `você` | default | `pt.js` (not `pt-BR.js`) | `pt-br` |
 | 한국어 | `ko` | formal polite (`합니다체`) | default, one form (no plural inflection) | none (Web Awesome ships no Korean file; the import is omitted) | `ko` |
+| 简体中文 | `zh-CN` | concise, neutral Simplified Chinese | no noun inflection | `zh-cn.js` | `zh-cn` |
 
 The French rule is `pluralRules` in `frontend/src/i18n/index.js`. For
 three-form messages it keeps the default zero/one/other selection.
@@ -541,7 +542,7 @@ deliberate exclusions and the steps to run a new pass.
    - Web Awesome has no `pt-BR.js`: pt-BR uses the language file `pt.js`. The list is in `node_modules/@awesome.me/webawesome/dist/translations`. If Web Awesome has no translation for the language, omit that import.
    - Keep the `typeof window === 'undefined' ? null : import(...)` guard on the Web Awesome import. Node tests import the loader.
 4. **Dates:** add the locale to the Day.js name map in `frontend/src/components/git/GitLog/table/components/TimestampData.vue`.
-5. **Recovery messages:** add the locale to the list in `frontend/vite.config.js` (`injectRecoveryMessages`) and to the `saved === ...` checks in `frontend/index.html`. The catalog must hold `startup.assetsUnavailable.description` and `common.actions.retry`. Otherwise the build throws `Missing recovery message`.
+5. **Recovery messages:** add the locale to the list in `frontend/vite.config.js` (`injectRecoveryMessages`). The catalog must hold `startup.assetsUnavailable.description` and `common.actions.retry`. Otherwise the build throws `Missing recovery message`.
 6. **Plurals:** add a `pluralRules` entry in `index.js` if the language needs one.
 7. **Content:** add one translated body per English source under `frontend/public/help/<locale>/` and `frontend/public/tips/<locale>/`. Use the glossary words.
 8. **README and docs:** add the language to the *Interface languages* section of `README.md`, to the list at the top of this page and to the *Supported languages* table.

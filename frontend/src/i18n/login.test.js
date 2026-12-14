@@ -10,8 +10,9 @@ import { createAppI18n, readInitialLocale, loadLocaleMessages } from './index.js
 import { localUiMessage, resolveUiMessage } from './uiMessages.js'
 import { createAndroidLocaleController } from './androidLocale.js'
 
-// These rendering tests exercise both catalogs; production loads them on demand.
+// Load the optional catalogs used by the rendering tests.
 await loadLocaleMessages('pt-BR')
+await loadLocaleMessages('zh-CN')
 
 const source = readFileSync(new URL('../views/LoginView.vue', import.meta.url), 'utf8')
 const { descriptor } = parse(source)
@@ -44,6 +45,9 @@ test('login renders the restored locale before the authenticated settings bootst
     assert.match(portuguese, /placeholder="Digite a senha"/)
     assert.match(portuguese, /Entrar/)
     assert.doesNotMatch(portuguese, /Password required to continue/)
+    const simplifiedChinese = await renderLogin('zh-CN')
+    assert.match(simplifiedChinese, /placeholder="输入密码"/)
+    assert.match(simplifiedChinese, /登录/)
     const fallback = await renderLogin('unknown')
     assert.match(fallback, /placeholder="Enter password"/)
 })
@@ -53,6 +57,7 @@ test('login translates known errors and preserves server-supplied error text', a
     assert.match(await renderLogin('pt-BR', localUiMessage('auth.errors.network')), /Erro de rede/)
     assert.match(await renderLogin('pt-BR', 'Custom server error'), /Custom server error/)
     assert.match(await renderLogin('pt-BR', 'Network error'), /Network error/)
+    assert.match(await renderLogin('zh-CN', localUiMessage('auth.errors.invalidPassword')), /密码错误/)
 })
 
 // A stale browser profile must never choose the Android login language.
