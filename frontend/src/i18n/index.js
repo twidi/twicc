@@ -9,6 +9,7 @@ export const SUPPORTED_LOCALES = Object.freeze([
     { value: 'fr', label: 'Français' },
     { value: 'pt-BR', label: 'Português (Brasil)' },
     { value: 'ko', label: '한국어' },
+    { value: 'zh-CN', label: '简体中文' },
 ])
 
 export function isSupportedLocale(value) {
@@ -67,6 +68,14 @@ const localeLoaders = {
         const [messages] = await Promise.all([
             import('./locales/ko.js'),
             import('dayjs/locale/ko.js'),
+        ])
+        return messages.default
+    },
+    'zh-CN': async () => {
+        const [messages] = await Promise.all([
+            import('./locales/zh-CN.js'),
+            import('dayjs/locale/zh-cn.js'),
+            typeof window === 'undefined' ? null : import('@awesome.me/webawesome/dist/translations/zh-cn.js'),
         ])
         return messages.default
     },

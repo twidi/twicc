@@ -1,9 +1,10 @@
 import { build } from 'vite'
 import { fileURLToPath } from 'node:url'
 import { readFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { dirname, extname, resolve } from 'node:path'
 
 const frontend = fileURLToPath(new URL('../', import.meta.url))
+const localeDirectory = resolve(frontend, 'src/i18n/locales')
 
 // Use the installed frontend bundler explicitly during catalog generation.
 // Each module is self-contained because native fixture servers serve only these
@@ -25,7 +26,7 @@ export async function generateAndroidTestFixtures(manifest) {
                 enforce: 'pre',
                 async load(id) {
                     const path = id.split('?')[0]
-                    if (!manifest.locales.some(locale => path === resolve(frontend, `src/i18n/locales/${locale}.json`))) return null
+                    if (dirname(path) !== localeDirectory || extname(path) !== '.json') return null
                     const catalog = JSON.parse(await readFile(path, 'utf8'))
                     return JSON.stringify(Object.fromEntries(Object.keys(manifest.messages).sort().map(key => [key, catalog[key]])))
                 },

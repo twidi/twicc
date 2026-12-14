@@ -10,6 +10,7 @@ import es from './locales/es.json' with { type: 'json' }
 import fr from './locales/fr.json' with { type: 'json' }
 import ptBR from './locales/pt-BR.json' with { type: 'json' }
 import ko from './locales/ko.json' with { type: 'json' }
+import zhCN from './locales/zh-CN.json' with { type: 'json' }
 
 // These rendering tests exercise both catalogs; production loads them on demand.
 await loadLocaleMessages('pt-BR')
@@ -17,6 +18,7 @@ await loadLocaleMessages('de')
 await loadLocaleMessages('es')
 await loadLocaleMessages('fr')
 await loadLocaleMessages('ko')
+await loadLocaleMessages('zh-CN')
 
 const storage = value => ({ getItem: () => value })
 
@@ -31,6 +33,7 @@ test('English is the default; only registered locales are accepted', () => {
     assert.equal(isSupportedLocale('es'), true)
     assert.equal(isSupportedLocale('de'), true)
     assert.equal(isSupportedLocale('ko'), true)
+    assert.equal(isSupportedLocale('zh-CN'), true)
 })
 
 test('saved locale is restored before login; corrupt or unavailable storage is harmless', () => {
@@ -39,6 +42,8 @@ test('saved locale is restored before login; corrupt or unavailable storage is h
     assert.equal(readInitialLocale(storage('{"locale":"es"}')), 'es')
     assert.equal(readInitialLocale(storage('{"locale":"de"}')), 'de')
     assert.equal(readInitialLocale(storage('{"locale":"ko"}')), 'ko')
+    assert.equal(readInitialLocale(storage('{"locale":"zh-CN"}')), 'zh-CN')
+    assert.equal(readInitialLocale(storage('{"locale":"en"}')), 'en')
     for (const value of [null, '{', 'null', '{}', '{"locale":"it"}', '{"locale":12}']) {
         assert.equal(readInitialLocale(storage(value)), 'en')
     }
@@ -51,7 +56,8 @@ test('all messages compile and every translation covers the English keys', () =>
     assert.deepEqual(Object.keys(de).sort(), Object.keys(en).sort())
     assert.deepEqual(Object.keys(es).sort(), Object.keys(en).sort())
     assert.deepEqual(Object.keys(ko).sort(), Object.keys(en).sort())
-    for (const [locale, messages] of Object.entries({ en, de, es, fr, 'pt-BR': ptBR, ko })) {
+    assert.deepEqual(Object.keys(zhCN).sort(), Object.keys(en).sort())
+    for (const [locale, messages] of Object.entries({ en, de, es, fr, 'pt-BR': ptBR, ko, 'zh-CN': zhCN })) {
         for (const [key, message] of Object.entries(messages)) {
             assert.equal(typeof message, 'string', `${locale}.${key}`)
             assert.ok(message.trim(), `${locale}.${key} must not be empty`)
