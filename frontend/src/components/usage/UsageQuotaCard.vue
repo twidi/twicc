@@ -110,7 +110,7 @@ function timeLaneWidth(period) {
                     :provider="provider"
                 />
                 <span class="usage-provider-name">{{ label }}</span>
-                <wa-icon v-if="canCycleProvider" class="usage-switch" name="repeat"></wa-icon>
+                <wa-icon v-if="canCycleProvider" class="usage-switch" name="arrow-right-arrow-left"></wa-icon>
             </div>
             <AppTooltip :for="ids.provider" hoist>
                 <div class="usage-provider-tooltip">

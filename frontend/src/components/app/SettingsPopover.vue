@@ -2574,7 +2574,7 @@ function onChangelogClose() {
                     v-if="currentStatusDisplay && hasMultipleStatusProviders"
                     :id="statusNextButtonId"
                     class="settings-footer-status-next"
-                    name="repeat"
+                    name="arrow-right-arrow-left"
                     @click="cycleStatusProvider"
                 ></wa-icon>
                 <AppTooltip v-if="currentStatusDisplay && hasMultipleStatusProviders" :for="statusNextButtonId">{{ $t('settings.status.nextProvider') }}</AppTooltip>
