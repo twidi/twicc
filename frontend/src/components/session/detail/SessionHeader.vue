@@ -35,6 +35,7 @@ import AutoResumeNotice from './AutoResumeNotice.vue'
 import { useSharesStore } from '../../../stores/shares'
 import { toggleSessionMute } from '../../../composables/useSessionMute'
 import { useActionsRowLabels } from '../../../composables/useActionsRowLabels'
+import { useCollapseLevels, rowWrapsOnto } from '../../../composables/useCollapseLevels'
 import { useCodeCommentsStore } from '../../../stores/codeComments'
 import { getSessionUnavailableReason } from '../../../utils/sessionAvailability.js'
 import { sessionRouteLocation } from '../../../utils/sessionRoute.js'
@@ -466,6 +467,39 @@ onClickOutside(headerRef, () => {
 // closed, in the process chip of the panel and of the full header otherwise.
 const codeCommentsCount = computed(() => codeCommentsStore.countBySession(session.value?.project_id, props.sessionId))
 
+// The stats row and the process row collapse before they wrap (see useCollapseLevels). Stats: level 1
+// hides the time of the last activity, level 2 the cost; the message count, the model and the context
+// ring stay. Process row: level 1 drops the buttons' names (the tooltip and the screen-reader name stay),
+// level 2 hides the turn duration, level 3 the memory. The long texts (title, directory, branch) shorten
+// with an ellipsis in CSS, down to a minimum, before any of this.
+const statsGridRef = ref(null)
+// Identity row: the directory (from its left) and the branch shorten with an ellipsis down to a
+// minimum before the branch is let to wrap onto a second line (level 1).
+const gitInfoRef = ref(null)
+const gitLevel = useCollapseLevels(headerRef, gitInfoRef, {
+    maxLevel: 1,
+    wraps: row => row.scrollWidth > row.clientWidth + 1,
+    resetKey: () => [props.sessionId, displayDirectory.value, session.value?.git_branch, rootFontSizePx.value, locale.value],
+})
+const statsLevel = useCollapseLevels(headerRef, statsGridRef, {
+    maxLevel: 2,
+    wraps: row => rowWrapsOnto(row, ':scope > .stat'),
+    resetKey: () => [
+        props.sessionId, session.value?.user_message_count, session.value?.mtime, totalCost.value,
+        formattedModel.value, showCosts.value, settingsStore.isDevMode, rootFontSizePx.value, locale.value,
+    ],
+})
+const processRef = ref(null)
+const processLevel = useCollapseLevels(headerRef, processRef, {
+    maxLevel: 3,
+    wraps: row => rowWrapsOnto(row, ':scope > .process-chip, :scope > .process-actions'),
+    resetKey: () => [
+        props.sessionId, processState.value?.state, processState.value?.memory, codeCommentsCount.value,
+        canInterruptTurn.value, canStopProcess.value, canArchiveWithProcess.value, canStopAgent.value,
+        stoppingProcess.value, rootFontSizePx.value, locale.value,
+    ],
+})
+
 // A request waiting for the user. Its hand lives with the actions, which the
 // collapsed compact header hides, so the compact live group shows it too.
 const hasPendingRequest = computed(() => store.getPendingRequests(props.sessionId).length > 0)
@@ -782,7 +816,7 @@ defineExpose({
             <!-- Identity: directory (truncated from the left, so the last folder always stays visible) and
                  branch. For a draft, displayDirectory falls back to the project path and there is no
                  branch yet, so only the folder shows. A projectless session shows no directory. -->
-            <div v-if="displayDirectory || session.git_branch" class="session-git-info">
+            <div v-if="displayDirectory || session.git_branch" ref="gitInfoRef" class="session-git-info" :data-collapse="gitLevel">
                 <span v-if="displayDirectory" :id="`session-header-${sessionId}-git-directory`" class="git-info-item git-directory" @click="copyToClipboard(displayDirectory, 'session.directory.copied')">
                     <wa-icon auto-width name="folder-open" variant="regular"></wa-icon>
                     <span class="git-directory-text"><span class="git-directory-inner">{{ displayDirectoryParts.head }}<strong>{{ displayDirectoryParts.last }}</strong></span></span>
@@ -992,8 +1026,8 @@ defineExpose({
             </div>
 
             <!-- Stats container (not shown for draft sessions): labelled segments + the context ring -->
-            <div v-if="!session.draft" class="session-stats">
-                <div class="stats-grid">
+            <div v-if="!session.draft" class="session-stats" :data-collapse="statsLevel">
+                <div ref="statsGridRef" class="stats-grid">
 
                     <div :id="`session-header-${sessionId}-messages`" class="stat">
                         <span class="stat-label">{{ $t('session.stats.messages.label') }}</span>
@@ -1014,7 +1048,7 @@ defineExpose({
                     </div>
                     <AppTooltip :for="`session-header-${sessionId}-lines`">{{ $t('session.stats.lines.tooltip') }}</AppTooltip>
 
-                    <div :id="`session-header-${sessionId}-mtime`" class="stat">
+                    <div :id="`session-header-${sessionId}-mtime`" class="stat stat-time">
                         <span class="stat-label">{{ $t('session.stats.activity.label') }}</span>
                         <span class="stat-value">
                             <wa-icon auto-width name="clock" variant="regular"></wa-icon>
@@ -1024,7 +1058,7 @@ defineExpose({
                     <AppTooltip :for="`session-header-${sessionId}-mtime`">{{ $t('session.stats.activity.tooltip') }}</AppTooltip>
 
                     <template v-if="showCosts && totalCost != null">
-                        <div :id="`session-header-${sessionId}-cost`" class="stat">
+                        <div :id="`session-header-${sessionId}-cost`" class="stat stat-cost">
                             <span class="stat-label">{{ $t('session.stats.cost.label') }}</span>
                             <CostDisplay :cost="totalCost" class="stat-value" />
                         </div>
@@ -1089,7 +1123,7 @@ defineExpose({
             />
 
             <!-- Process: status chip (indicator first, then turn duration and memory) + control buttons -->
-            <div v-if="!session.draft && (processState || codeCommentsCount > 0)" class="meta-process">
+            <div v-if="!session.draft && (processState || codeCommentsCount > 0)" ref="processRef" class="meta-process" :data-collapse="processLevel">
                 <span class="process-chip">
                     <!-- The code comments come first: they belong to the status, with the process state. -->
                     <CodeCommentsIndicator :count="codeCommentsCount" />
@@ -1136,7 +1170,7 @@ defineExpose({
                         @click="handleInterrupt"
                     >
                         <wa-icon slot="start" auto-width name="circle-stop"></wa-icon>
-                        {{ $t('session.process.interrupt') }}
+                        <span class="process-label">{{ $t('session.process.interrupt') }}</span>
                     </wa-button>
 
                     <wa-button
@@ -1160,7 +1194,7 @@ defineExpose({
                                 class="stop-overlay-spinner"
                             ></wa-spinner>
                         </span>
-                        {{ stoppingProcess ? $t('session.process.forceKill') : $t('session.process.stop') }}
+                        <span class="process-label">{{ stoppingProcess ? $t('session.process.forceKill') : $t('session.process.stop') }}</span>
                     </wa-button>
 
                     <wa-button
@@ -1173,7 +1207,7 @@ defineExpose({
                         @click="handleArchive"
                     >
                         <wa-icon slot="start" auto-width name="box-archive"></wa-icon>
-                        {{ $t('common.actions.archive') }}
+                        <span class="process-label">{{ $t('common.actions.archive') }}</span>
                     </wa-button>
 
                     <wa-button
@@ -1188,7 +1222,7 @@ defineExpose({
                         @click="handleStopAgent"
                     >
                         <wa-icon slot="start" auto-width name="ban"></wa-icon>
-                        {{ $t('session.process.stopAgent') }}
+                        <span class="process-label">{{ $t('session.process.stopAgent') }}</span>
                     </wa-button>
                 </wa-button-group>
                 <!-- Same v-if as the buttons: wa-tooltip resolves its anchor once, when it connects, and
@@ -1376,7 +1410,9 @@ defineExpose({
 /* Zone 1 — identity: directory (left-truncated, last folder emphasised) + branch pill. */
 .session-git-info {
     display: flex;
-    flex-wrap: wrap;
+    /* One line while the directory and the branch can still shorten; the row wraps only as a last resort
+       (data-collapse="1", set by useCollapseLevels when even the shortened row overflows). */
+    flex-wrap: nowrap;
     align-items: center;
     column-gap: var(--wa-space-m);
     row-gap: var(--wa-space-3xs);
@@ -1402,8 +1438,14 @@ defineExpose({
     white-space: nowrap;
 }
 
+.session-git-info[data-collapse="1"] {
+    flex-wrap: wrap;
+}
+
 .git-directory {
     flex: 1 1 14rem;
+    /* Room for the ellipsis and the last folder (shown in bold) before the row wraps. */
+    min-width: 7rem;
     cursor: pointer;
 }
 
@@ -1429,6 +1471,8 @@ defineExpose({
 
 .git-branch {
     flex: 0 1 auto;
+    /* The branch icon, the start of the name and the ellipsis. */
+    min-width: 4.5rem;
     cursor: pointer;
     padding: 0.125rem var(--wa-space-s) 0.125rem var(--wa-space-xs);
     border-radius: 999px;
@@ -1491,6 +1535,12 @@ defineExpose({
     .stat {
         flex: 0 0 auto;
     }
+}
+
+/* Collapse steps of the stats row (see useCollapseLevels in the script): the time first, then the cost. */
+.session-stats:is([data-collapse="1"], [data-collapse="2"]) .stat-time,
+.session-stats[data-collapse="2"] .stat-cost {
+    display: none;
 }
 
 /* Tooltips sit between the cells in the DOM, so the divider cannot use a sibling combinator. */
@@ -1611,6 +1661,21 @@ wa-divider {
 
 .process-actions {
     margin-inline-start: auto;
+}
+
+/* Collapse steps of the process row (see useCollapseLevels in the script): the buttons' names go (they
+   stay for screen readers, and the tooltips are unchanged), then the turn duration, then the memory. */
+.meta-process:is([data-collapse="1"], [data-collapse="2"], [data-collapse="3"]) .process-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+.meta-process:is([data-collapse="2"], [data-collapse="3"]) .process-duration,
+.meta-process[data-collapse="3"] .process-memory {
+    display: none;
 }
 
 .stop-button {
@@ -1968,5 +2033,32 @@ wa-divider {
 
 :where(html.compact-height) .session-header.compact-expanded .compact-toggle-button--non-main-session {
     bottom: -100%;
+}
+</style>
+
+<style>
+/* Let the full session header share one row when space permits. */
+:root:not(.compact-height) .session-header[data-session-type="session"] {
+    flex-flow: row wrap;
+    align-items: center;
+    column-gap: var(--wa-space-2xs);
+}
+:root:not(.compact-height) .session-header[data-session-type="session"] .session-collapsible-rows,
+:root:not(.compact-height) .session-header[data-session-type="session"] .session-git-info {
+    display: contents;
+}
+:root:not(.compact-height) .session-header[data-session-type="session"] :is(.session-title, .git-directory, .git-branch) {
+    flex: 1 1 0;
+    max-inline-size: max-content;
+}
+:root:not(.compact-height) .session-header[data-session-type="session"] .session-title {
+    min-inline-size: min(100%, 9rem);
+}
+:root:not(.compact-height) .session-header[data-session-type="session"] :is(.session-project-row, .session-actions) {
+    max-inline-size: 100%;
+    margin-block: 0;
+}
+:root:not(.compact-height) .session-header[data-session-type="session"] :is(.session-annotations, .session-auto-resume, wa-divider) {
+    flex-basis: 100%;
 }
 </style>
