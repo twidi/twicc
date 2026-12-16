@@ -3241,7 +3241,7 @@
     "settings.general.language.label": "Langue",
     "settings.general.reduceEffects.hint": "Désactive les animations, le flou de verre et d'autres effets coûteux. Utile sur un appareil plus lent. S'applique uniquement à cet appareil.",
     "settings.general.reduceEffects.label": "Réduire les effets",
-    "settings.general.showChatTitleStats.label": "Afficher les statistiques dans la liste des conversations",
+    "settings.general.showChatTitleStats.label": "Afficher les statistiques du titre de conversation",
     "settings.general.showCosts.label": "Afficher les coûts",
     "settings.general.sortProjectsAlphabetically.hint": "Ordre alphabétique des noms au lieu de l'activité la plus récente. S'applique à la liste des projets de la page d'accueil et aux sélecteurs de projet. Les projets récents de la barre d'icônes restent triés par activité.",
     "settings.general.sortProjectsAlphabetically.label": "Ordre des projets",

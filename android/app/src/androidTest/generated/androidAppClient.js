@@ -12679,7 +12679,7 @@ var Dh, Oh, kh, Ah, jh, Mh, Nh = o((() => {
 		"settings.general.language.label": "언어",
 		"settings.general.reduceEffects.hint": "애니메이션, 유리 흐림 효과 등 부하가 큰 효과를 끕니다. 느린 기기에서 유용합니다. 이 기기에만 적용됩니다.",
 		"settings.general.reduceEffects.label": "효과 줄이기",
-		"settings.general.showChatTitleStats.label": "채팅 목록 통계 표시",
+		"settings.general.showChatTitleStats.label": "채팅 제목 통계 표시",
 		"settings.general.showCosts.label": "비용 표시",
 		"settings.general.sortProjectsAlphabetically.hint": "최근 활동 순 대신 이름 가나다순으로 정렬합니다. 홈 페이지의 프로젝트 목록과 프로젝트 선택기에 적용됩니다. 아이콘 바의 최근 프로젝트는 활동 순으로 유지됩니다.",
 		"settings.general.sortProjectsAlphabetically.label": "프로젝트 순서",

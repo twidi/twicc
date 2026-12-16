@@ -3241,7 +3241,7 @@
     "settings.general.language.label": "Sprache",
     "settings.general.reduceEffects.hint": "Schaltet Animationen, Glasunschärfe und andere aufwendige Effekte aus. Nützlich auf einem langsameren Gerät. Gilt nur für dieses Gerät.",
     "settings.general.reduceEffects.label": "Effekte reduzieren",
-    "settings.general.showChatTitleStats.label": "Statistiken in der Chatliste anzeigen",
+    "settings.general.showChatTitleStats.label": "Statistiken im Chat-Titel anzeigen",
     "settings.general.showCosts.label": "Kosten anzeigen",
     "settings.general.sortProjectsAlphabetically.hint": "Alphabetisch nach Name statt nach letzter Aktivität. Gilt für die Projektliste auf der Startseite und die Projektauswahl. Die letzten Projekte in der Icon-Leiste bleiben nach Aktivität sortiert.",
     "settings.general.sortProjectsAlphabetically.label": "Reihenfolge der Projekte",
