@@ -992,7 +992,7 @@ defineExpose({
             </div>
 
             <!-- Stats container (not shown for draft sessions): labelled segments + the context ring -->
-            <div v-if="!session.draft" class="session-stats">
+            <div v-if="!session.draft && settingsStore.showChatTitleStats" class="session-stats">
                 <div class="stats-grid">
 
                     <div :id="`session-header-${sessionId}-messages`" class="stat">

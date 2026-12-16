@@ -1515,6 +1515,10 @@ function onChangelogClose() {
                                 >{{ option.label }}</wa-option>
                             </wa-select>
                         </div>
+                        <div class="setting-group">
+                            <label class="setting-group-label">{{ $t('settings.general.showChatTitleStats.label') }}</label>
+                            <wa-switch :checked="store.showChatTitleStats" @change="store.showChatTitleStats = $event.target.checked" size="small" class="setting-after-label">{{ $t('common.status.enabled') }}</wa-switch>
+                        </div>
                         <div class="setting-group settings-before-divider">
                             <label class="setting-group-label">{{ $t('settings.general.showCosts.label') }}</label>
                             <wa-switch
