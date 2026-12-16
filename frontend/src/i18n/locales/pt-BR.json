@@ -3241,6 +3241,7 @@
     "settings.general.language.label": "Idioma",
     "settings.general.reduceEffects.hint": "Desativa animações, desfoque e outros efeitos que exigem mais recursos. Útil em dispositivos mais lentos. Aplica-se apenas a este dispositivo.",
     "settings.general.reduceEffects.label": "Reduzir efeitos",
+    "settings.general.showChatTitleStats.label": "Mostrar estatísticas no título da conversa",
     "settings.general.showCosts.label": "Mostrar custos",
     "settings.general.sortProjectsAlphabetically.hint": "Ordem alfabética por nome em vez da atividade mais recente. Vale para a lista de projetos da página inicial e para os seletores de projeto. Os projetos recentes da barra de ícones continuam ordenados por atividade.",
     "settings.general.sortProjectsAlphabetically.label": "Ordem dos projetos",
