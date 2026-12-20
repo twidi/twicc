@@ -373,7 +373,7 @@ _OPEN_DIRECTORY_ERRORS = {
     OpenDirectoryResult.NOT_LOCAL: (403, "The folder can only be opened from the machine running TwiCC", 'backend.directory.open_not_local'),
     OpenDirectoryResult.NO_DIRECTORY: (404, "This session has no directory to open", 'backend.directory.open_none'),
     OpenDirectoryResult.MISSING: (404, "The directory does not exist (any more)", 'backend.directory.open_missing'),
-    OpenDirectoryResult.NO_OPENER: (501, "xdg-open is not installed on the machine running TwiCC", 'backend.directory.open_no_opener'),
+    OpenDirectoryResult.NO_OPENER: (501, "No file explorer launcher is available on the machine running TwiCC", 'backend.directory.open_no_opener'),
     OpenDirectoryResult.FAILED: (500, "The file explorer could not be opened", 'backend.directory.open_failed'),
 }
 

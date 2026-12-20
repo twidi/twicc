@@ -4939,7 +4939,7 @@
     "backend.directory.open_none": "Diese Sitzung hat kein Verzeichnis zum Öffnen",
     "backend.directory.open_not_local": "Der Ordner lässt sich nur von dem Rechner aus öffnen, auf dem TwiCC läuft",
     "backend.directory.open_missing": "Das Verzeichnis existiert nicht (mehr)",
-    "backend.directory.open_no_opener": "xdg-open ist auf dem Rechner, auf dem TwiCC läuft, nicht installiert",
+    "backend.directory.open_no_opener": "Auf dem Rechner, auf dem TwiCC läuft, ist kein Startprogramm für den Dateimanager verfügbar",
     "backend.directory.open_failed": "Der Dateimanager konnte nicht geöffnet werden",
     "backend.sessions.not_found": "Sitzung nicht gefunden",
     "android.instances.subtitle": "Verbinde dich über einen HTTPS-Tunnel mit deinem vorhandenen TwiCC-Server.",

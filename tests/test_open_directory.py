@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import stat
+from unittest.mock import patch
 
 import orjson
 import pytest
 from asgiref.sync import async_to_sync
 from django.test import RequestFactory
 
+import twicc.open_directory
 from twicc import views
 from twicc.core.enums import Provider
 from twicc.core.models import Project, Session, SessionType
@@ -21,6 +23,12 @@ def post(view, key, method="post", **meta):
     request = getattr(RequestFactory(), method)("/x/", data={"directory": "/etc"} if method == "post" else None, **meta)
     response = async_to_sync(view)(request, key)
     return response.status_code, orjson.loads(response.content)
+
+
+@pytest.fixture(autouse=True)
+def use_linux_opener(monkeypatch):
+    # Run the xdg-open checks on either of the application's supported hosts.
+    monkeypatch.setattr(twicc.open_directory, "platform", "linux")
 
 
 @pytest.fixture
@@ -70,6 +78,40 @@ def test_a_missing_xdg_open_is_reported(tmp_path, monkeypatch):
 def test_a_failing_xdg_open_is_reported(tmp_path, fake_xdg_open, monkeypatch):
     monkeypatch.setenv("FAKE_XDG_EXIT", "3")
     assert open_directory(str(tmp_path)) == OpenDirectoryResult.FAILED
+
+
+@pytest.mark.parametrize("exit_code,result", [
+    (0, OpenDirectoryResult.OPENED),
+    (1, OpenDirectoryResult.FAILED),
+])
+def test_macos_opens_the_directory_in_finder(tmp_path, monkeypatch, exit_code, result):
+    monkeypatch.setattr(twicc.open_directory, "platform", "darwin")
+    directory = tmp_path / "work tree.app"
+    directory.mkdir()
+
+    with (
+        patch("twicc.open_directory.shutil.which", return_value="/usr/bin/open") as which,
+        patch("twicc.open_directory.subprocess.Popen") as launch,
+    ):
+        launch.return_value.wait.return_value = exit_code
+        assert open_directory(str(directory)) is result
+
+    which.assert_called_once_with("/usr/bin/open")
+    launch.assert_called_once()
+    assert launch.call_args.args == (["/usr/bin/open", "-b", "com.apple.finder", str(directory)],)
+    assert launch.call_args.kwargs.get("shell", False) is False
+
+
+def test_macos_reports_a_missing_system_opener(tmp_path, monkeypatch):
+    monkeypatch.setattr(twicc.open_directory, "platform", "darwin")
+    with (
+        patch("twicc.open_directory.shutil.which", return_value=None) as which,
+        patch("twicc.open_directory.subprocess.Popen") as launch,
+    ):
+        assert open_directory(str(tmp_path)) is OpenDirectoryResult.NO_OPENER
+
+    which.assert_called_once_with("/usr/bin/open")
+    launch.assert_not_called()
 
 
 @pytest.mark.django_db(transaction=True)

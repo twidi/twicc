@@ -4939,7 +4939,7 @@
     "backend.directory.open_none": "Cette session n’a pas de répertoire à ouvrir",
     "backend.directory.open_not_local": "Le dossier ne peut être ouvert que depuis la machine qui exécute TwiCC",
     "backend.directory.open_missing": "Le répertoire n’existe pas (ou plus)",
-    "backend.directory.open_no_opener": "xdg-open n’est pas installé sur la machine qui exécute TwiCC",
+    "backend.directory.open_no_opener": "Aucun lanceur de gestionnaire de fichiers n’est disponible sur la machine qui exécute TwiCC",
     "backend.directory.open_failed": "Impossible d’ouvrir l’explorateur de fichiers",
     "backend.sessions.not_found": "Session introuvable",
     "android.instances.subtitle": "Connectez-vous à votre serveur TwiCC existant via un tunnel HTTPS.",

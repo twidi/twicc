@@ -1,7 +1,6 @@
 """Open a directory in the system file explorer of the machine that runs TwiCC.
 
-The directory is always resolved by the
-caller from stored data (session or project), never taken from a request.
+The caller resolves the directory from the stored session or project.
 """
 
 from __future__ import annotations
@@ -10,8 +9,9 @@ import os
 import shutil
 import subprocess
 from enum import StrEnum
+from sys import platform
 
-# How long to wait for xdg-open to report a failure. Some desktops keep it
+# How long to wait for the launcher to report a failure. Some desktops keep it
 # running while the file manager is open: past this it counts as launched.
 _LAUNCH_WAIT_SECONDS = 3
 
@@ -53,8 +53,8 @@ class OpenDirectoryResult(StrEnum):
     NOT_LOCAL = "not_local"            # the request does not come from this machine
     NO_DIRECTORY = "no_directory"      # nothing is known for this session / project
     MISSING = "missing"                # the directory is not on disk (any more)
-    NO_OPENER = "no_opener"            # xdg-open is not installed
-    FAILED = "failed"                  # xdg-open could not open it
+    NO_OPENER = "no_opener"            # the host has no executable opener
+    FAILED = "failed"                  # the launcher could not open it
 
 
 def session_directory(session, project) -> str | None:
@@ -80,17 +80,24 @@ def project_directory(project) -> str | None:
 
 
 def open_directory(directory: str | None) -> OpenDirectoryResult:
-    """Open ``directory`` with ``xdg-open`` (list argv, no shell). Blocking: call from a thread."""
+    """Open the directory in the host file explorer. Blocking: call from a thread."""
     if not directory or not os.path.isabs(directory):
         return OpenDirectoryResult.NO_DIRECTORY
     if not os.path.isdir(directory):
         return OpenDirectoryResult.MISSING
-    opener = shutil.which("xdg-open")
+    if platform == "darwin":
+        # An absolute executable path keeps macOS on its native launcher.
+        # Ask Finder to handle the directory even if it is an application bundle.
+        opener = shutil.which("/usr/bin/open")
+        arguments = ["-b", "com.apple.finder", directory]
+    else:
+        opener = shutil.which("xdg-open")
+        arguments = [directory]
     if opener is None:
         return OpenDirectoryResult.NO_OPENER
     try:
         process = subprocess.Popen(
-            [opener, directory],
+            [opener, *arguments],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

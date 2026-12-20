@@ -4939,7 +4939,7 @@
     "backend.directory.open_none": "Esta sessão não tem um diretório para abrir",
     "backend.directory.open_not_local": "A pasta só pode ser aberta a partir da máquina que executa o TwiCC",
     "backend.directory.open_missing": "O diretório não existe (ou não existe mais)",
-    "backend.directory.open_no_opener": "xdg-open não está instalado na máquina que executa o TwiCC",
+    "backend.directory.open_no_opener": "Nenhum iniciador do gerenciador de arquivos está disponível na máquina que executa o TwiCC",
     "backend.directory.open_failed": "Não foi possível abrir o explorador de arquivos",
     "backend.sessions.not_found": "Sessão não encontrada",
     "android.instances.subtitle": "Conecte-se ao seu servidor TwiCC existente por um túnel HTTPS.",

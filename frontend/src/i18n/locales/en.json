@@ -4939,7 +4939,7 @@
     "backend.directory.open_none": "This session has no directory to open",
     "backend.directory.open_not_local": "The folder can only be opened from the machine running TwiCC",
     "backend.directory.open_missing": "The directory does not exist (any more)",
-    "backend.directory.open_no_opener": "xdg-open is not installed on the machine running TwiCC",
+    "backend.directory.open_no_opener": "No file explorer launcher is available on the machine running TwiCC",
     "backend.directory.open_failed": "The file explorer could not be opened",
     "backend.sessions.not_found": "Session not found",
     "android.instances.subtitle": "Connect to your existing TwiCC server through an HTTPS tunnel.",
