@@ -141,7 +141,7 @@ const timeWidth = computed(() => `${Math.max(0, Math.min(props.quota.timePct ?? 
                 >
                     <ProviderIcon class="quota-tip-provider-icon" :provider="provider" />
                     <span class="quota-tip-provider-name">{{ providerLabel }}</span>
-                    <wa-icon v-if="canCycleProvider" class="quota-tip-switch" name="repeat"></wa-icon>
+                    <wa-icon v-if="canCycleProvider" class="quota-tip-switch" name="arrow-right-arrow-left"></wa-icon>
                 </button>
                 <span v-if="showProvider" class="quota-tip-period">·</span>
                 <button
@@ -152,7 +152,7 @@ const timeWidth = computed(() => `${Math.max(0, Math.min(props.quota.timePct ?? 
                     @click="emit('cycle-period')"
                 >
                     <span>{{ periodLabel }}</span>
-                    <wa-icon v-if="canCyclePeriod" class="quota-tip-switch" name="repeat"></wa-icon>
+                    <wa-icon v-if="canCyclePeriod" class="quota-tip-switch" name="arrow-right-arrow-left"></wa-icon>
                 </button>
             </div>
             <span v-if="hasReset" class="quota-tip-reset" :title="formatResetTimePrecise(quota.resetsAt)">{{ $t('usage.quota.resets', { time: compactMoment(quota.resetsAt) }) }}</span>
