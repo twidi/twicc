@@ -8,16 +8,17 @@ import { useTimelineFiltersStore } from '../../../stores/timelineFilters'
 import { createRailScopeNavigation } from '../../../utils/railScopeNavigation'
 import { toast } from '../../../composables/useToast'
 import { useSettingsStore } from '../../../stores/settings'
-import { formatDate } from '../../../utils/date'
 import { PROCESS_STATE, DISPLAY_MODE } from '../../../constants'
 import {
     backgroundShellCount,
-    processStateTooltip,
     userTurnBackgroundShellCount,
 } from '../../../utils/backgroundWork'
 import { getProviderHelpers, getProviderLabel, getProviderIcon } from '../../../providers'
 import ProviderIcon from '../../ui/ProviderIcon.vue'
 import { compactHeight, rootFontSizePx } from '../../../utils/compactHeight'
+import { apiFetch } from '../../../utils/api'
+import { localUiMessage } from '../../../i18n/uiMessages.js'
+import { remoteUiMessage } from '../../../i18n/remoteMessages.js'
 import { getAgentDisplay } from '../../../utils/agentLabel'
 import { stopSubagent, interruptSession } from '../../../composables/useWebSocket'
 import { stopSessionProcess, hardKillSessionProcess } from '../../../composables/useStopSessionProcess'
@@ -28,13 +29,12 @@ import { useProjectMark } from '../../../composables/useProjectMark'
 import OrchestrationAnnotations from '../../orchestration/OrchestrationAnnotations.vue'
 import ProcessIndicator from '../../ui/ProcessIndicator.vue'
 import CodeCommentsIndicator from '../../ui/CodeCommentsIndicator.vue'
-import ProcessDuration from '../../ui/ProcessDuration.vue'
 import CostDisplay from '../../ui/CostDisplay.vue'
 import AppTooltip from '../../ui/AppTooltip.vue'
 import AutoResumeNotice from './AutoResumeNotice.vue'
 import { useSharesStore } from '../../../stores/shares'
 import { toggleSessionMute } from '../../../composables/useSessionMute'
-import { useActionsRowLabels } from '../../../composables/useActionsRowLabels'
+import { useCollapseLevels, rowWrapsOnto } from '../../../composables/useCollapseLevels'
 import { useCodeCommentsStore } from '../../../stores/codeComments'
 import { getSessionUnavailableReason } from '../../../utils/sessionAvailability.js'
 import { sessionRouteLocation } from '../../../utils/sessionRoute.js'
@@ -44,7 +44,7 @@ import { isBlocking, treeParentId } from '../../../utils/sessionTree.js'
 import { SHORTCUT } from '../../../utils/shortcutRegistry.js'
 import { isShortcutEnabled } from '../../../utils/shortcutGate.js'
 
-const { t, n, locale } = useI18n()
+const { t, locale } = useI18n()
 
 const props = defineProps({
     sessionId: {
@@ -78,6 +78,11 @@ const activeShareCount = computed(() => sharesStore.activeCountForSession(props.
 // it too). Its existing links stay reachable, to revoke or delete them.
 const shareBlocked = computed(() =>
     !!getSessionUnavailableReason(id => store.getSession(id), props.sessionId) && activeShareCount.value === 0)
+const shareTooltip = computed(() => !sharingEnabled.value
+    ? t('session.sharing.missingHostTooltip')
+    : shareBlocked.value
+        ? t('session.sharing.unavailableHistory')
+        : (activeShareCount.value > 0 ? t('session.sharing.activeLinksTooltip', { count: activeShareCount.value }, activeShareCount.value) : t('session.sharing.tooltip')))
 function openShare() {
     if (!sharingEnabled.value || shareBlocked.value) return
     window.dispatchEvent(new CustomEvent('twicc:open-share-dialog', {
@@ -190,37 +195,12 @@ const costBreakdown = computed(() => {
     }
 })
 
-// Calculate context usage percentage based on session's effective context_max
-// (the store getter applies the auto-force-to-1M rule when usage exceeds 85%
-// of the 200K window with no active process).
-const contextMax = computed(() => store.getEffectiveContextMax(props.sessionId))
-
-const contextUsagePercentage = computed(() => {
-    const usage = session.value?.context_usage
-    if (usage == null) return null
-    return Math.round((usage / contextMax.value) * 100)
-})
-
-// Tooltip text for context usage ring. Resolve the choice label through
-// the session's own provider helpers so non-Claude providers (Codex,
-// future ones) can render their own ``context_max`` choice catalogue
-// (e.g. "272K" for gpt-5). Falls back to a rounded "XK" label when the
-// helper returns nothing — covers absent helpers and values not in the
-// provider's choice list.
-const contextUsageTooltip = computed(() => {
-    const helpers = getProviderHelpers(session.value?.provider)
-    const label = helpers?.getChoiceLabel('context_max', contextMax.value) || `${Math.round(contextMax.value / 1000)}K`
-    return t('session.stats.context.usageTooltip', { maximum: label })
-})
-
-// Get indicator color for context usage based on thresholds
-const contextUsageColor = computed(() => {
-    const pct = contextUsagePercentage.value
-    if (pct == null) return null
-    if (pct > 70) return 'var(--wa-color-danger)'
-    if (pct > 50) return 'var(--wa-color-warning)'
-    return 'var(--glow-context-ring)'
-})
+// The stats box shows the cost, and in debug view the line count and the cost split: without any of them
+// there is no box. Not for drafts.
+const showStats = computed(() =>
+    settingsStore.showChatTitleStats && !session.value?.draft &&
+    ((showCosts.value && totalCost.value != null) || isEffectiveDebug.value)
+)
 
 // Display directory: git_directory if available, otherwise cwd. For a draft
 // session — which has neither yet — fall back to the target project's path
@@ -267,13 +247,6 @@ const displayDirectoryTooltip = computed(() => {
     return null
 })
 
-// Format model name for display from pre-parsed family and version
-const formattedModel = computed(() => {
-    const model = session.value?.model
-    if (!model?.family || !model?.version) return null
-    return `${model.family} ${model.version}`
-})
-
 // Process state for current session
 const processState = computed(() => store.getProcessState(props.sessionId))
 const archiveProcessTooltip = computed(() => {
@@ -289,35 +262,6 @@ const hasActiveCrons = computed(() => processState.value?.active_crons?.length >
 /** Background shells still running behind a finished turn (terminal icon). */
 const userTurnBackgroundShells = computed(() => userTurnBackgroundShellCount(processState.value))
 
-/** Process-state tooltip: state, background shells, active crons. */
-const processTooltip = computed(() =>
-    processState.value ? processStateTooltip(providerLabel.value, processState.value) : ''
-)
-
-/**
- * Format memory in bytes to a human-readable string.
- * @param {number|null} bytes
- * @returns {string}
- */
-function formatMemory(bytes) {
-    if (bytes == null) return ''
-
-    const kb = bytes / 1024
-    const mb = kb / 1024
-    const gb = mb / 1024
-
-    if (gb >= 1) {
-        return `${n(gb, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} GB`
-    }
-    if (mb >= 10) {
-        return `${n(Math.round(mb))} MB`
-    }
-    if (mb >= 1) {
-        return `${n(mb, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} MB`
-    }
-    return `${n(Math.round(kb))} KB`
-}
-
 // Only assistant_turn should animate
 const animateStates = ['assistant_turn']
 
@@ -326,17 +270,6 @@ const canStopProcess = computed(() => {
     const ps = processState.value
     return ps && !ps.synthetic && ps.state && ps.state !== PROCESS_STATE.DEAD
 })
-
-// The archive button next to Interrupt / Stop: the last, most impactful step (it stops the process,
-// then archives). Main sessions only: a subagent has nothing to archive.
-const canArchive = computed(() =>
-    props.mode === 'session'
-    && !session.value?.archived
-    && !session.value?.draft
-)
-const canArchiveWithProcess = computed(() => canArchive.value && !!canStopProcess.value)
-// The compact pill shows the unarchive button in place of the archive one, for an archived session.
-const canUnarchive = computed(() => props.mode === 'session' && !!session.value?.archived)
 
 // Check if this is a background agent that can be stopped
 const canStopAgent = computed(() => {
@@ -440,18 +373,6 @@ function toggleCompact() {
 }
 
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Action buttons: layout follows the header width
-// ═══════════════════════════════════════════════════════════════════════════
-
-// The actions row spells out each button's name when it fits on one line (see useActionsRowLabels).
-// What the row holds, or the size of its text, changing forgets the recorded wrap width.
-const actionsRef = ref(null)
-const actionsLabels = useActionsRowLabels(headerRef, actionsRef, () => [
-    props.sessionId, session.value?.draft, session.value?.archived,
-    settingsStore.isDevMode, compactHeight.value, rootFontSizePx.value, locale.value,
-])
-
 // The compact panel is a popup: a click anywhere else closes it. The panel is
 // a child of the header, so one target covers it, and VueUse walks the
 // composed path — a click inside a Web Awesome popup (pin dropdown, tooltip)
@@ -462,9 +383,31 @@ onClickOutside(headerRef, () => {
 })
 
 // Unsent code comments of the session, whichever tab they were written in. The indicator is part of the
-// session's status, with the process state: next to the process icon when the header is compact and
-// closed, in the process chip of the panel and of the full header otherwise.
+// session's status: next to the process icon when the header is compact and closed, at the start of the
+// process row of the panel and of the full header otherwise.
 const codeCommentsCount = computed(() => codeCommentsStore.countBySession(session.value?.project_id, props.sessionId))
+
+// The identity row and the process row collapse before they wrap (see useCollapseLevels). The long texts
+// (title, directory, branch) shorten with an ellipsis in CSS, down to a minimum, before any of this.
+// Process row: level 1 drops the buttons' names (the tooltip and the screen-reader name stay).
+// Identity row: the directory (from its left) and the branch shorten with an ellipsis down to a
+// minimum before the branch is let to wrap onto a second line (level 1).
+const gitInfoRef = ref(null)
+const gitLevel = useCollapseLevels(headerRef, gitInfoRef, {
+    maxLevel: 1,
+    wraps: row => row.scrollWidth > row.clientWidth + 1,
+    resetKey: () => [props.sessionId, displayDirectory.value, session.value?.git_branch, rootFontSizePx.value, locale.value],
+})
+const processRef = ref(null)
+const processLevel = useCollapseLevels(headerRef, processRef, {
+    maxLevel: 1,
+    wraps: row => row.scrollWidth > row.clientWidth + 1
+        || rowWrapsOnto(row, ':scope > .process-status, :scope > .process-actions'),
+    resetKey: () => [
+        props.sessionId, codeCommentsCount.value, canInterruptTurn.value, canStopProcess.value, canStopAgent.value,
+        stoppingProcess.value, rootFontSizePx.value, locale.value,
+    ],
+})
 
 // A request waiting for the user. Its hand lives with the actions, which the
 // collapsed compact header hides, so the compact live group shows it too.
@@ -553,18 +496,58 @@ function handleMuteToggle() {
     toggleSessionMute(props.sessionId)
 }
 
-/**
- * Handle pin mode selection from the dropdown.
- * @param {CustomEvent} event - The wa-select event (event.detail.item.value)
- */
-function handlePinSelect(event) {
+function selectPinMode(value) {
     if (!session.value || session.value.draft) return
-    const value = event.detail.item.value
     const requested = value === 'none' ? null : value
     // Re-selecting the currently active mode toggles it off.
     const current = session.value.pinned || null
     const mode = requested !== null && requested === current ? null : requested
     store.setSessionPinMode(session.value.project_id, props.sessionId, mode)
+}
+
+// ⋮ overflow menu of the actions row: one wa-select handler for every entry. Each action keeps its own
+// handler; the pin entries are the old pin dropdown's choices, as a submenu.
+const PIN_VALUE_PREFIX = 'pin:'
+function handleMenuSelect(event) {
+    const value = event.detail?.item?.value
+    if (!value) return
+    if (value.startsWith(PIN_VALUE_PREFIX)) {
+        selectPinMode(value.slice(PIN_VALUE_PREFIX.length))
+        return
+    }
+    switch (value) {
+        case 'timeline': openSessionTimeline(); break
+        case 'mute': handleMuteToggle(); break
+        case 'archive': handleArchive(); break
+        case 'unarchive': handleUnarchive(); break
+        case 'rename': openRenameDialog(); break
+        case 'debug': toggleSessionDebug(); break
+        case 'share': openShare(); break
+    }
+}
+
+// The folder opens on the machine running TwiCC, so the icon only acts in a browser on that machine
+// (the backend refuses anything else too).
+const isLocalBrowser = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(window.location.hostname)
+
+// The folder icon opens the session's directory in the file explorer of the machine running TwiCC. The
+// backend derives the path from the stored session (a draft has no row: from its project); nothing but the
+// id travels.
+async function openDirectory() {
+    const url = session.value?.draft
+        ? `/api/projects/${session.value.project_id}/open-directory/`
+        : `/api/sessions/${props.sessionId}/open-directory/`
+    try {
+        const response = await apiFetch(url, {
+            method: 'POST',
+            headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        })
+        if (response.ok) return
+        const payload = await response.json().catch(() => ({}))
+        toast.error(remoteUiMessage(payload, localUiMessage('common.errors.unknown')))
+    } catch {
+        toast.error(localUiMessage('common.errors.unknown'))
+    }
 }
 
 // Expose methods and refs for parent components
@@ -577,8 +560,8 @@ defineExpose({
 </script>
 
 <template>
-    <header ref="headerRef" class="session-header" :class="{ 'compact-expanded': isCompactExpanded, 'compact-collapsed': !isCompactExpanded, 'effective-debug': isEffectiveDebug, 'actions-labels': actionsLabels }" :data-session-type="mode" v-if="session">
-        <!-- Row 1: state markers, provider, title, context ring (compact only). A click on the row
+    <header ref="headerRef" class="session-header" :class="{ 'compact-expanded': isCompactExpanded, 'compact-collapsed': !isCompactExpanded, 'effective-debug': isEffectiveDebug }" :data-session-type="mode" v-if="session">
+        <!-- Row 1: state markers, provider, title and compact status. A click on the row
              toggles the compact panel. -->
         <div v-if="mode === 'session'" class="session-title" @click="toggleCompact">
             <!-- Stale marker: the session's files are gone from disk. Same family as draft. -->
@@ -640,14 +623,12 @@ defineExpose({
             <AppTooltip :for="`session-header-${sessionId}-title`">{{ displayName }}</AppTooltip>
 
             <!-- Compact status (visible only at compact height, panel closed: the panel shows the same things).
-                 The two facts to know at a glance: how full the context is, and what the agent is doing. A
-                 pending request takes the place of the process indicator: its hand is with the actions, which
-                 the collapsed header hides. Unframed. Its cells are as wide as the segments of the controls
-                 under them, and sit right above: the process state over the stop button, the ring over the
-                 panel toggle, so the right edge of the two rows reads as one column. -->
-            <div v-if="contextUsagePercentage != null || hasPendingRequest || processState || codeCommentsCount > 0" class="compact-status">
+                 What the agent is doing. A pending request takes the place of the process indicator: its hand is
+                 with the actions, which the collapsed header hides. Unframed. Its cell is as wide as the segment
+                 of the stop button under it and sits right above it. (The context ring is in the composer.) -->
+            <div v-if="hasPendingRequest || processState || codeCommentsCount > 0" class="compact-status">
                 <!-- The status icons (code comments, then the process state) are one group, centred over the stop
-                     segment below; the context ring has the toggle's share. -->
+                     segment below. -->
                 <div v-if="codeCommentsCount > 0 || hasPendingRequest || processState" class="compact-status-cell compact-status-cell--state">
                     <CodeCommentsIndicator v-if="codeCommentsCount > 0" :count="codeCommentsCount" />
 
@@ -668,16 +649,6 @@ defineExpose({
                         size="small"
                         :animate-states="animateStates"
                     />
-                </div>
-                <div class="compact-status-cell compact-status-cell--ring">
-                    <wa-progress-ring
-                        v-if="contextUsagePercentage != null"
-                        class="context-usage-ring compact-context-ring"
-                        :value="Math.min(contextUsagePercentage, 100)"
-                        :style="{
-                            '--indicator-color': contextUsageColor
-                        }"
-                    ><span class="wa-font-weight-bold">{{ contextUsagePercentage }}</span></wa-progress-ring>
                 </div>
             </div>
         </div>
@@ -700,7 +671,7 @@ defineExpose({
             <AppTooltip v-if="session.project_id" :for="`session-header-${sessionId}-project-link`">{{ $t('session.project.openTooltip') }}</AppTooltip>
 
             <!-- Compact controls (compact height only), in one pill like the outlined buttons at the top of the
-                 sidebar: the interrupt, stop and archive/unarchive buttons (panel closed only: the panel has the same buttons) and
+                 sidebar: the interrupt and stop buttons (the expanded panel has the same buttons) and
                  the panel toggle. The tooltips share the v-if of their button, see the note in the process zone. -->
             <div class="compact-pill">
             <div class="compact-live">
@@ -733,31 +704,6 @@ defineExpose({
                 </wa-button>
                 <AppTooltip v-if="canStopProcess" :for="`session-header-${sessionId}-compact-stop-button`">{{ stoppingProcess ? $t('session.process.forceKill') : $t('session.process.stopProviderTooltip', { provider: providerLabel }) }}</AppTooltip>
 
-                <wa-button
-                    v-if="canArchive"
-                    :id="`session-header-${sessionId}-compact-archive-button`"
-                    variant="neutral"
-                    appearance="plain"
-                    size="small"
-                    class="compact-live-button reduced-height"
-                    @click.stop="handleArchive"
-                >
-                    <wa-icon name="box-archive" :label="$t('common.actions.archive')"></wa-icon>
-                </wa-button>
-                <AppTooltip v-if="canArchive" :for="`session-header-${sessionId}-compact-archive-button`">{{ canStopProcess ? archiveProcessTooltip : $t('session.actions.archiveTooltip') }}</AppTooltip>
-
-                <wa-button
-                    v-if="canUnarchive"
-                    :id="`session-header-${sessionId}-compact-unarchive-button`"
-                    variant="neutral"
-                    appearance="plain"
-                    size="small"
-                    class="compact-live-button compact-live-button--archived reduced-height"
-                    @click.stop="handleUnarchive"
-                >
-                    <wa-icon name="box-archive" :label="$t('common.actions.unarchive')"></wa-icon>
-                </wa-button>
-                <AppTooltip v-if="canUnarchive" :for="`session-header-${sessionId}-compact-unarchive-button`">{{ $t('session.actions.unarchiveTooltip') }}</AppTooltip>
             </div>
 
             <!-- Panel toggle (compact height only): the tools icon says there is more, the chevron says
@@ -782,18 +728,38 @@ defineExpose({
             <!-- Identity: directory (truncated from the left, so the last folder always stays visible) and
                  branch. For a draft, displayDirectory falls back to the project path and there is no
                  branch yet, so only the folder shows. A projectless session shows no directory. -->
-            <div v-if="displayDirectory || session.git_branch" class="session-git-info">
-                <span v-if="displayDirectory" :id="`session-header-${sessionId}-git-directory`" class="git-info-item git-directory" @click="copyToClipboard(displayDirectory, 'session.directory.copied')">
-                    <wa-icon auto-width name="folder-open" variant="regular"></wa-icon>
-                    <span class="git-directory-text"><span class="git-directory-inner">{{ displayDirectoryParts.head }}<strong>{{ displayDirectoryParts.last }}</strong></span></span>
+            <div v-if="displayDirectory || session.git_branch" ref="gitInfoRef" class="session-git-info" :data-collapse="gitLevel">
+                <span v-if="displayDirectory" class="git-info-item git-directory">
+                    <!-- The folder icon opens the directory in the file explorer of the machine running TwiCC;
+                         the path next to it still copies. -->
+                    <button
+                        v-if="isLocalBrowser"
+                        :id="`session-header-${sessionId}-git-directory-open`"
+                        type="button"
+                        class="git-directory-open"
+                        :aria-label="$t('session.directory.openTooltip')"
+                        @click.stop="openDirectory"
+                    >
+                        <wa-icon auto-width name="folder-open" variant="regular"></wa-icon>
+                    </button>
+                    <AppTooltip v-if="isLocalBrowser" :for="`session-header-${sessionId}-git-directory-open`">{{ $t('session.directory.openTooltip') }}</AppTooltip>
+                    <!-- From another device the folder would open on the PC, not under your eyes: the icon is only an icon. -->
+                    <span v-else class="git-directory-open git-directory-open--inert"><wa-icon auto-width name="folder-open" variant="regular"></wa-icon></span>
+                    <span :id="`session-header-${sessionId}-git-directory`" class="git-directory-label" @click="copyToClipboard(displayDirectory, 'session.directory.copied')">
+                        <span class="git-directory-text"><span class="git-directory-inner">{{ displayDirectoryParts.head }}<strong>{{ displayDirectoryParts.last }}</strong></span></span>
+                    </span>
+                    <AppTooltip :for="`session-header-${sessionId}-git-directory`">{{ displayDirectoryTooltip }}</AppTooltip>
                 </span>
-                <AppTooltip v-if="displayDirectory" :for="`session-header-${sessionId}-git-directory`">{{ displayDirectoryTooltip }}</AppTooltip>
 
                 <span v-if="session.git_branch" :id="`session-header-${sessionId}-git-branch`" class="git-info-item git-branch" @click="copyToClipboard(session.git_branch, 'session.git.branchCopied')">
                     <wa-icon auto-width name="code-branch"></wa-icon>
                     <span class="git-branch-name">{{ session.git_branch }}</span>
                 </span>
-                <AppTooltip v-if="session.git_branch" :for="`session-header-${sessionId}-git-branch`">{{ $t('session.git.copyBranchTooltip') }}</AppTooltip>
+                <AppTooltip v-if="session.git_branch" :for="`session-header-${sessionId}-git-branch`">
+                    {{ $t('session.git.copyBranchTooltip') }}
+                    <!-- The chip may show the name cut: the tooltip carries all of it. -->
+                    <div class="git-branch-full-name">{{ session.git_branch }}</div>
+                </AppTooltip>
             </div>
 
             <router-link
@@ -811,7 +777,7 @@ defineExpose({
 
             <!-- Action buttons (main session): part of the compact panel, and
                  always visible at full height. -->
-            <div v-if="mode === 'session'" ref="actionsRef" class="session-actions">
+            <div v-if="mode === 'session'" class="session-actions">
                 <!-- In-session search trigger: clickable equivalent of Ctrl+F (not for drafts) -->
                 <wa-button
                     v-if="!session.draft"
@@ -827,159 +793,80 @@ defineExpose({
                 </wa-button>
                 <AppTooltip v-if="!session.draft" :for="`session-header-${sessionId}-search-button`">{{ searchTooltip }}</AppTooltip>
 
-                <!-- Timeline of all projects, prefiltered on this session -->
-                <wa-button
-                    v-if="!session.draft"
-                    :id="`session-header-${sessionId}-timeline-button`"
-                    variant="neutral"
-                    appearance="plain"
-                    size="small"
-                    class="timeline-button reduced-height"
-                    @click="openSessionTimeline"
-                >
-                    <wa-icon auto-width name="clock-rotate-left" :label="$t('session.timeline.viewLabel')"></wa-icon>
-                    <span class="action-label">{{ $t('session.timeline.viewLabel') }}</span>
-                </wa-button>
-                <AppTooltip v-if="!session.draft" :for="`session-header-${sessionId}-timeline-button`">{{ $t('session.timeline.openTooltip') }}</AppTooltip>
-
-                <!-- Pin mode dropdown (not for drafts) -->
+                <!-- Overflow menu: the actions used less often. Each entry keeps its own handler, label and icon
+                     (see handleMenuSelect). Pin is a submenu holding the old pin dropdown's choices. -->
                 <wa-dropdown
-                    v-if="!session.draft"
-                    class="pin-dropdown"
+                    class="actions-menu"
                     placement="bottom-start"
-                    @wa-select="handlePinSelect"
+                    @wa-select="handleMenuSelect"
                 >
                     <wa-button
-                        :id="`session-header-${sessionId}-pin-button`"
+                        :id="`session-header-${sessionId}-actions-menu-button`"
                         slot="trigger"
-                        :variant="session.pinned ? 'brand' : 'neutral'"
+                        variant="neutral"
                         appearance="plain"
                         size="small"
-                        :class="['pin-button', 'reduced-height', { 'pin-button--active': session.pinned }]"
+                        class="actions-menu-button reduced-height"
+                        :aria-label="$t('session.header.moreActions')"
                     >
-                        <wa-icon auto-width name="thumbtack" :label="$t('session.pin.label')"></wa-icon>
-                        <span class="action-label">{{ $t('session.pin.label') }}</span>
+                        <wa-icon auto-width name="ellipsis-v"></wa-icon>
                     </wa-button>
-                    <wa-dropdown-item type="checkbox" :checked="!session.pinned" value="none">
-                        {{ $t('session.pin.none') }}
+
+                    <wa-dropdown-item v-if="!session.draft" value="timeline" :title="$t('session.timeline.openTooltip')">
+                        <wa-icon slot="icon" name="clock-rotate-left"></wa-icon>
+                        {{ $t('session.timeline.viewLabel') }}
                     </wa-dropdown-item>
-                    <wa-dropdown-item type="checkbox" :checked="session.pinned === 'project'" value="project">
-                        {{ $t('session.pin.project') }}
+
+                    <!-- Pin: the submenu holds the choices of the old pin dropdown -->
+                    <wa-dropdown-item v-if="!session.draft" :title="pinTooltip" :class="{ 'menu-item--active-pin': session.pinned }">
+                        <wa-icon slot="icon" name="thumbtack" class="menu-icon-pin"></wa-icon>
+                        {{ $t('session.pin.label') }}
+                        <wa-dropdown-item slot="submenu" type="checkbox" :checked="!session.pinned" value="pin:none">
+                            {{ $t('session.pin.none') }}
+                        </wa-dropdown-item>
+                        <wa-dropdown-item slot="submenu" type="checkbox" :checked="session.pinned === 'project'" value="pin:project">
+                            {{ $t('session.pin.project') }}
+                        </wa-dropdown-item>
+                        <wa-dropdown-item slot="submenu" type="checkbox" :checked="session.pinned === 'workspace'" value="pin:workspace">
+                            {{ $t('session.pin.workspace') }}
+                        </wa-dropdown-item>
+                        <wa-dropdown-item slot="submenu" type="checkbox" :checked="session.pinned === 'all'" value="pin:all">
+                            {{ $t('session.pin.everywhere') }}
+                        </wa-dropdown-item>
                     </wa-dropdown-item>
-                    <wa-dropdown-item type="checkbox" :checked="session.pinned === 'workspace'" value="workspace">
-                        {{ $t('session.pin.workspace') }}
+
+                    <wa-dropdown-item v-if="!session.draft" value="mute" :title="muteTooltip" :class="{ 'menu-item--active-mute': session.mute_on_user_turn }">
+                        <wa-icon slot="icon" :name="session.mute_on_user_turn ? 'bell-slash' : 'bell'"></wa-icon>
+                        {{ session.mute_on_user_turn ? $t('session.notifications.mutedLabel') : $t('session.notifications.mute') }}
                     </wa-dropdown-item>
-                    <wa-dropdown-item type="checkbox" :checked="session.pinned === 'all'" value="all">
-                        {{ $t('session.pin.everywhere') }}
+
+                    <!-- Archive (not for drafts or already archived) / Unarchive (archived sessions) -->
+                    <wa-dropdown-item v-if="!session.archived && !session.draft" value="archive" :title="canStopProcess ? archiveProcessTooltip : $t('session.actions.archiveTooltip')">
+                        <wa-icon slot="icon" name="box-archive"></wa-icon>
+                        {{ $t('common.actions.archive') }}
+                    </wa-dropdown-item>
+                    <wa-dropdown-item v-if="session.archived" value="unarchive" :title="$t('session.actions.unarchiveTooltip')" class="menu-item--unarchive">
+                        <wa-icon slot="icon" name="box-archive"></wa-icon>
+                        {{ $t('common.actions.unarchive') }}
+                    </wa-dropdown-item>
+
+                    <wa-dropdown-item value="rename" :disabled="!isProviderEnabled" :title="isProviderEnabled ? $t('session.actions.renameTooltip') : $t('session.actions.renameDisabledTooltip')">
+                        <wa-icon slot="icon" name="pencil"></wa-icon>
+                        {{ $t('common.actions.rename') }}
+                    </wa-dropdown-item>
+
+                    <!-- Debug view toggle (dev mode only): forces the debug display mode for this session without
+                         touching the global setting -->
+                    <wa-dropdown-item v-if="settingsStore.isDevMode" value="debug" :title="isSessionDebugForced ? $t('session.debug.restoreGlobalTooltip') : $t('session.debug.forceTooltip')" :class="{ 'menu-item--active-debug': isSessionDebugForced }">
+                        <wa-icon slot="icon" name="bug"></wa-icon>
+                        {{ $t('session.debug.label') }}
+                    </wa-dropdown-item>
+
+                    <wa-dropdown-item v-if="!session.draft" value="share" :disabled="!sharingEnabled || shareBlocked" :title="shareTooltip" :class="{ 'menu-item--active-share': activeShareCount > 0 }">
+                        <wa-icon slot="icon" name="share-nodes"></wa-icon>
+                        {{ $t('common.actions.share') }}
                     </wa-dropdown-item>
                 </wa-dropdown>
-                <AppTooltip v-if="!session.draft" :for="`session-header-${sessionId}-pin-button`">{{ pinTooltip }}</AppTooltip>
-
-                <wa-button
-                    v-if="!session.draft"
-                    :id="`session-header-${sessionId}-mute-button`"
-                    :variant="session.mute_on_user_turn ? 'warning' : 'neutral'"
-                    appearance="plain"
-                    size="small"
-                    :class="['mute-button', 'reduced-height', {
-                        'mute-button--active': session.mute_on_user_turn,
-                    }]"
-                    @click="handleMuteToggle"
-                >
-                    <wa-icon
-                        :name="session.mute_on_user_turn ? 'bell-slash' : 'bell'"
-                        :label="session.mute_on_user_turn ? $t('session.notifications.mutedLabel') : $t('session.notifications.enabledLabel')"
-                    ></wa-icon>
-                    <span class="action-label">{{ session.mute_on_user_turn ? $t('session.notifications.mutedLabel') : $t('session.notifications.mute') }}</span>
-                </wa-button>
-                <AppTooltip
-                    v-if="!session.draft"
-                    :for="`session-header-${sessionId}-mute-button`"
-                >{{ muteTooltip }}</AppTooltip>
-
-                <!-- Archive button (not for drafts or already archived) -->
-                <wa-button
-                    v-if="!session.archived && !session.draft"
-                    :id="`session-header-${sessionId}-archive-button`"
-                    variant="neutral"
-                    appearance="plain"
-                    size="small"
-                    class="archive-button reduced-height"
-                    @click="handleArchive"
-                >
-                    <wa-icon auto-width name="box-archive" :label="$t('common.actions.archive')"></wa-icon>
-                    <span class="action-label">{{ $t('common.actions.archive') }}</span>
-                </wa-button>
-                <AppTooltip v-if="!session.archived && !session.draft" :for="`session-header-${sessionId}-archive-button`">{{ canStopProcess ? archiveProcessTooltip : $t('session.actions.archiveTooltip') }}</AppTooltip>
-
-                <!-- Unarchive button (archived sessions only) -->
-                <wa-button
-                    v-if="session.archived"
-                    :id="`session-header-${sessionId}-unarchive-button`"
-                    variant="neutral"
-                    appearance="plain"
-                    size="small"
-                    class="archive-button archive-button--archived reduced-height"
-                    @click="handleUnarchive"
-                >
-                    <wa-icon auto-width name="box-archive" :label="$t('common.actions.unarchive')"></wa-icon>
-                    <span class="action-label">{{ $t('common.actions.unarchive') }}</span>
-                </wa-button>
-                <AppTooltip v-if="session.archived" :for="`session-header-${sessionId}-unarchive-button`">{{ $t('session.actions.unarchiveTooltip') }}</AppTooltip>
-
-                <!-- Rename button (only for main session) -->
-                <wa-button
-                    v-if="mode === 'session'"
-                    :id="`session-header-${sessionId}-rename-button`"
-                    variant="neutral"
-                    appearance="plain"
-                    size="small"
-                    class="rename-button reduced-height"
-                    :disabled="!isProviderEnabled"
-                    @click="openRenameDialog"
-                >
-                    <wa-icon auto-width name="pencil" :label="$t('common.actions.rename')"></wa-icon>
-                    <span class="action-label">{{ $t('common.actions.rename') }}</span>
-                </wa-button>
-                <AppTooltip :for="`session-header-${sessionId}-rename-button`">{{ isProviderEnabled ? $t('session.actions.renameTooltip') : $t('session.actions.renameDisabledTooltip') }}</AppTooltip>
-
-                <!-- Debug view toggle (dev mode only, main session): forces the debug
-                     display mode for this session without touching the global setting -->
-                <wa-button
-                    v-if="mode === 'session' && settingsStore.isDevMode"
-                    :id="`session-header-${sessionId}-debug-button`"
-                    :variant="isSessionDebugForced ? 'brand' : 'neutral'"
-                    appearance="plain"
-                    size="small"
-                    :class="['debug-button', 'reduced-height', { 'debug-button--active': isSessionDebugForced }]"
-                    @click="toggleSessionDebug"
-                >
-                    <wa-icon auto-width name="bug" :label="$t('session.debug.viewLabel')"></wa-icon>
-                    <span class="action-label">{{ $t('session.debug.label') }}</span>
-                </wa-button>
-                <AppTooltip v-if="mode === 'session' && settingsStore.isDevMode" :for="`session-header-${sessionId}-debug-button`">{{ isSessionDebugForced ? $t('session.debug.restoreGlobalTooltip') : $t('session.debug.forceTooltip') }}</AppTooltip>
-
-                <!-- Share button (main session only) -->
-                <wa-button
-                    v-if="mode === 'session' && !session.draft"
-                    :id="`session-header-${sessionId}-share-button`"
-                    :variant="activeShareCount > 0 ? 'brand' : 'neutral'"
-                    appearance="plain"
-                    size="small"
-                    :class="['share-button', 'reduced-height', { 'share-button--active': activeShareCount > 0 }]"
-                    :disabled="!sharingEnabled || shareBlocked"
-                    @click="openShare"
-                >
-                    <wa-icon auto-width name="share-nodes" :label="$t('common.actions.share')"></wa-icon>
-                    <span class="action-label">{{ $t('common.actions.share') }}</span>
-                </wa-button>
-                <AppTooltip :for="`session-header-${sessionId}-share-button`">
-                    {{ !sharingEnabled
-                        ? $t('session.sharing.missingHostTooltip')
-                        : shareBlocked
-                            ? $t('session.sharing.unavailableHistory')
-                            : (activeShareCount > 0 ? $t('session.sharing.activeLinksTooltip', { count: activeShareCount }, activeShareCount) : $t('session.sharing.tooltip')) }}
-                </AppTooltip>
 
                 <!-- Pending request indicator (shown when waiting for user response) -->
                 <wa-icon
@@ -991,18 +878,11 @@ defineExpose({
                 <AppTooltip v-if="store.getPendingRequests(sessionId).length > 0" :for="`session-header-${sessionId}-pending-request`">{{ $t('session.status.awaitingResponse') }}</AppTooltip>
             </div>
 
-            <!-- Stats container (not shown for draft sessions): labelled segments + the context ring -->
-            <div v-if="!session.draft" class="session-stats">
+            <!-- Stats container (not for draft sessions): the cost, and the debug figures in debug view. The
+                 message count, the last activity, the model and the context ring are not here any more
+                 (the ring is in the composer). Without any figure to show, no box. -->
+            <div v-if="showStats" class="session-stats">
                 <div class="stats-grid">
-
-                    <div :id="`session-header-${sessionId}-messages`" class="stat">
-                        <span class="stat-label">{{ $t('session.stats.messages.label') }}</span>
-                        <span class="stat-value">
-                            <wa-icon auto-width name="comment" variant="regular"></wa-icon>
-                            <span>{{ session.user_message_count ?? '??' }}</span>
-                        </span>
-                    </div>
-                    <AppTooltip :for="`session-header-${sessionId}-messages`">{{ $t('session.stats.messages.tooltip') }}</AppTooltip>
 
                     <!-- Debug only -->
                     <div :id="`session-header-${sessionId}-lines`" class="stat stat-debug">
@@ -1014,17 +894,8 @@ defineExpose({
                     </div>
                     <AppTooltip :for="`session-header-${sessionId}-lines`">{{ $t('session.stats.lines.tooltip') }}</AppTooltip>
 
-                    <div :id="`session-header-${sessionId}-mtime`" class="stat">
-                        <span class="stat-label">{{ $t('session.stats.activity.label') }}</span>
-                        <span class="stat-value">
-                            <wa-icon auto-width name="clock" variant="regular"></wa-icon>
-                            <span>{{ formatDate(session.mtime, { smart: true }) }}</span>
-                        </span>
-                    </div>
-                    <AppTooltip :for="`session-header-${sessionId}-mtime`">{{ $t('session.stats.activity.tooltip') }}</AppTooltip>
-
                     <template v-if="showCosts && totalCost != null">
-                        <div :id="`session-header-${sessionId}-cost`" class="stat">
+                        <div :id="`session-header-${sessionId}-cost`" class="stat stat-cost">
                             <span class="stat-label">{{ $t('session.stats.cost.label') }}</span>
                             <CostDisplay :cost="totalCost" class="stat-value" />
                         </div>
@@ -1044,34 +915,8 @@ defineExpose({
                         <AppTooltip :for="`session-header-${sessionId}-cost-breakdown`">{{ $t('session.stats.costSplit.tooltip') }}</AppTooltip>
                     </template>
 
-                    <template v-if="formattedModel">
-                        <div :id="`session-header-${sessionId}-model`" class="stat">
-                            <span class="stat-label">{{ $t('common.labels.model') }}</span>
-                            <span class="stat-value">
-                                <ProviderIcon v-if="providerIcon" :provider="session?.provider" />
-                                <wa-icon v-else auto-width name="robot" variant="classic"></wa-icon>
-                                <span>{{ formattedModel }}</span>
-                            </span>
-                        </div>
-                        <AppTooltip :for="`session-header-${sessionId}-model`">{{ $t('session.stats.model.tooltip') }}</AppTooltip>
-                    </template>
-
                 </div>
 
-                <template v-if="contextUsagePercentage != null">
-                    <div class="stat stat-context">
-                        <span class="stat-label">{{ $t('session.stats.context.label') }}</span>
-                        <wa-progress-ring
-                            :id="`session-header-${sessionId}-context`"
-                            class="context-usage-ring"
-                            :value="Math.min(contextUsagePercentage, 100)"
-                            :style="{
-                                '--indicator-color': contextUsageColor
-                            }"
-                        ><span class="wa-font-weight-bold">{{ contextUsagePercentage }}%</span></wa-progress-ring>
-                    </div>
-                    <AppTooltip :for="`session-header-${sessionId}-context`">{{ contextUsageTooltip }}</AppTooltip>
-                </template>
             </div>
 
             <!-- Annotations: the orchestration cards' tags (common prefix split out, overflow behind the chevron). -->
@@ -1088,39 +933,11 @@ defineExpose({
                 placement="header"
             />
 
-            <!-- Process: status chip (indicator first, then turn duration and memory) + control buttons -->
-            <div v-if="!session.draft && (processState || codeCommentsCount > 0)" class="meta-process">
-                <span class="process-chip">
-                    <!-- The code comments come first: they belong to the status, with the process state. -->
+            <!-- Process row: the unsent code comments, and the control buttons (Interrupt, Stop) on the right.
+                 The process state chip (state, turn duration, memory) is gone. -->
+            <div v-if="!session.draft && (canInterruptTurn || canStopProcess || canStopAgent || codeCommentsCount > 0)" ref="processRef" class="meta-process" :data-collapse="processLevel">
+                <span v-if="codeCommentsCount > 0" class="process-status">
                     <CodeCommentsIndicator :count="codeCommentsCount" />
-
-                    <ProcessIndicator
-                        v-if="processState"
-                        :id="`session-header-${sessionId}-process-indicator`"
-                        :state="processState.state"
-                        :has-active-crons="hasActiveCrons"
-                        :background-shells="userTurnBackgroundShells"
-                        size="small"
-                        :animate-states="animateStates"
-                    />
-                    <AppTooltip v-if="processState" :for="`session-header-${sessionId}-process-indicator`">{{ processTooltip }}</AppTooltip>
-
-                    <ProcessDuration
-                        v-if="processState?.state === PROCESS_STATE.ASSISTANT_TURN && processState.state_changed_at"
-                        :state-changed-at="processState.state_changed_at"
-                        :id="`session-header-${sessionId}-process-duration`"
-                        class="process-duration"
-                    />
-                    <AppTooltip v-if="processState?.state === PROCESS_STATE.ASSISTANT_TURN && processState.state_changed_at" :for="`session-header-${sessionId}-process-duration`">{{ $t('session.process.turnDurationTooltip') }}</AppTooltip>
-
-                    <span
-                        v-if="processState?.memory"
-                        :id="`session-header-${sessionId}-process-memory`"
-                        class="process-memory"
-                    >
-                        {{ formatMemory(processState.memory) }}
-                    </span>
-                    <AppTooltip v-if="processState?.memory" :for="`session-header-${sessionId}-process-memory`">{{ $t('session.process.memoryUsageTooltip', { provider: providerLabel }) }}</AppTooltip>
                 </span>
 
                 <wa-button-group v-if="canInterruptTurn || canStopProcess || canStopAgent" class="process-actions" :label="$t('session.process.controlsLabel')">
@@ -1136,7 +953,7 @@ defineExpose({
                         @click="handleInterrupt"
                     >
                         <wa-icon slot="start" auto-width name="circle-stop"></wa-icon>
-                        {{ $t('session.process.interrupt') }}
+                        <span class="process-label">{{ $t('session.process.interrupt') }}</span>
                     </wa-button>
 
                     <wa-button
@@ -1160,20 +977,7 @@ defineExpose({
                                 class="stop-overlay-spinner"
                             ></wa-spinner>
                         </span>
-                        {{ stoppingProcess ? $t('session.process.forceKill') : $t('session.process.stop') }}
-                    </wa-button>
-
-                    <wa-button
-                        v-if="canArchiveWithProcess"
-                        :id="`session-header-${sessionId}-process-archive-button`"
-                        variant="neutral"
-                        appearance="outlined"
-                        size="small"
-                        class="stop-button reduced-height"
-                        @click="handleArchive"
-                    >
-                        <wa-icon slot="start" auto-width name="box-archive"></wa-icon>
-                        {{ $t('common.actions.archive') }}
+                        <span class="process-label">{{ stoppingProcess ? $t('session.process.forceKill') : $t('session.process.stop') }}</span>
                     </wa-button>
 
                     <wa-button
@@ -1188,7 +992,7 @@ defineExpose({
                         @click="handleStopAgent"
                     >
                         <wa-icon slot="start" auto-width name="ban"></wa-icon>
-                        {{ $t('session.process.stopAgent') }}
+                        <span class="process-label">{{ $t('session.process.stopAgent') }}</span>
                     </wa-button>
                 </wa-button-group>
                 <!-- Same v-if as the buttons: wa-tooltip resolves its anchor once, when it connects, and
@@ -1197,7 +1001,6 @@ defineExpose({
                      outside the button group so they do not take part in its joined layout. -->
                 <AppTooltip v-if="canInterruptTurn" :for="`session-header-${sessionId}-interrupt-button`">{{ $t('session.process.interruptTooltip') }}</AppTooltip>
                 <AppTooltip v-if="canStopProcess" :for="`session-header-${sessionId}-stop-button`">{{ stoppingProcess ? $t('session.process.forceKill') : $t('session.process.stopProviderTooltip', { provider: providerLabel }) }}</AppTooltip>
-                <AppTooltip v-if="canArchiveWithProcess" :for="`session-header-${sessionId}-process-archive-button`">{{ archiveProcessTooltip }}</AppTooltip>
                 <AppTooltip v-if="canStopAgent" :for="`session-header-${sessionId}-stop-agent-button`">{{ $t('session.process.stopAgentTooltip') }}</AppTooltip>
             </div>
 
@@ -1296,21 +1099,11 @@ defineExpose({
 .session-actions > wa-button:first-child wa-icon {
     width: var(--header-icon-col);
 }
-/* A step above the 3xs the buttons had in the title row (the global .reduced-height): the names and the
-   icons read too small at the full-height header. */
-.session-actions wa-button {
-    font-size: var(--wa-font-size-2xs);
-}
-
-/* The button names show only when the row fits on one line (see actionsLabels in the script). */
+/* The name of the Search button, after its icon. (The other actions are in the ⋮ menu: the row is two
+   buttons and never needs to drop the name.) */
 .action-label {
-    display: none;
-    /* The same between the icon and the name of every button. */
     margin-inline-start: calc(0.75 * var(--wa-space-xs));
     white-space: nowrap;
-}
-.session-header.actions-labels .action-label {
-    display: inline;
 }
 
 .session-title-text {
@@ -1376,7 +1169,9 @@ defineExpose({
 /* Zone 1 — identity: directory (left-truncated, last folder emphasised) + branch pill. */
 .session-git-info {
     display: flex;
-    flex-wrap: wrap;
+    /* One line while the directory and the branch can still shorten; the row wraps only as a last resort
+       (data-collapse="1", set by useCollapseLevels when even the shortened row overflows). */
+    flex-wrap: nowrap;
     align-items: center;
     column-gap: var(--wa-space-m);
     row-gap: var(--wa-space-3xs);
@@ -1402,8 +1197,45 @@ defineExpose({
     white-space: nowrap;
 }
 
+.session-git-info[data-collapse="1"] {
+    flex-wrap: wrap;
+}
+
 .git-directory {
-    flex: 1 1 14rem;
+    /* The path and the branch share the spare width in equal parts (each starts from its natural width and
+       grows by the same amount), and neither grows past its text: an ellipsis shows only when the text does
+       not fit. They shrink the same way. */
+    flex: 1 1 auto;
+    max-width: max-content;
+    /* Room for the ellipsis and the last folder (shown in bold) before the row wraps. */
+    min-width: 7rem;
+}
+
+/* The folder icon is a button (opens the directory in the file explorer); the path copies. */
+.git-directory-open {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: var(--header-icon-col);
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+.git-directory-open--inert {
+    cursor: default;
+}
+button.git-directory-open:hover,
+button.git-directory-open:focus-visible {
+    color: var(--wa-color-brand-60);
+}
+.git-directory-label {
+    display: flex;
+    flex: 0 1 auto;
+    min-width: 0;
     cursor: pointer;
 }
 
@@ -1428,7 +1260,10 @@ defineExpose({
 }
 
 .git-branch {
-    flex: 0 1 auto;
+    flex: 1 1 auto;
+    max-width: max-content;
+    /* The branch icon, the start of the name and the ellipsis. */
+    min-width: 4.5rem;
     cursor: pointer;
     padding: 0.125rem var(--wa-space-s) 0.125rem var(--wa-space-xs);
     border-radius: 999px;
@@ -1446,10 +1281,16 @@ defineExpose({
     text-overflow: ellipsis;
 }
 
-/* Zone 2 — stats container: labelled segments, with the context ring as a closing column. */
+/* Tooltip line under the usual text: the whole branch name, never cut. */
+.git-branch-full-name {
+    font-family: var(--wa-font-family-code);
+    overflow-wrap: anywhere;
+}
+
+/* Zone 2 — stats container: labelled segments (the cost, and the debug figures). */
 .session-stats {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr);
     margin-inline: var(--wa-space-xs);
     border: var(--divider-size) solid var(--wa-color-surface-border);
     border-radius: var(--wa-border-radius-l);
@@ -1498,7 +1339,7 @@ defineExpose({
     border-inline-start: var(--divider-size) solid var(--wa-color-surface-border);
 }
 
-/* Trial: the labels (Messages, Activity, Cost, Model, Context) are not drawn. They stay in the DOM,
+/* Trial: the labels (Cost, Lines, ...) are not drawn. They stay in the DOM,
    visually hidden, for screen readers; each cell also has a tooltip. To bring them back, restore the
    rule that sized and spaced them (font-size 3xs, 0.07em letter spacing, uppercase, quiet colour). */
 .stat-label {
@@ -1522,23 +1363,12 @@ defineExpose({
     color: var(--wa-color-brand-60);
 }
 
-.stat-context {
-    align-items: center;
-    border-inline-start: var(--divider-size) solid var(--wa-color-surface-border);
-}
-
 .cost-breakdown-separator {
     color: var(--wa-color-text-quiet);
 }
 
 .session-header:not(.effective-debug) .stat-debug {
     display: none;
-}
-
-.context-usage-ring {
-    --size: 2rem;
-    --track-width: 3px;
-    font-size: var(--wa-font-size-2xs);
 }
 
 /* The leading icon of each row, centred on the header's icon axis. The title row's is the first marker, or
@@ -1551,9 +1381,6 @@ defineExpose({
 .session-project :deep(.project-badge > :first-child) {
     display: inline-flex;
     justify-content: center;
-    width: var(--header-icon-col);
-}
-.session-git-info .git-directory > wa-icon:first-child {
     width: var(--header-icon-col);
 }
 
@@ -1583,7 +1410,7 @@ wa-divider {
     --spacing: 0;
 }
 
-/* Zone 3 — process: status chip on the left, control buttons pushed to the right edge. A wrapped
+/* Zone 3 — process: the code comments on the left, control buttons pushed to the right edge. A wrapped
    button group stays right-aligned thanks to the auto start margin. */
 /* Auto-resume fallback row: aligned with the process row below it. */
 .session-auto-resume {
@@ -1599,20 +1426,25 @@ wa-divider {
     font-size: var(--wa-font-size-s);
 }
 
-.process-chip {
+.process-status {
     display: inline-flex;
     align-items: center;
-    gap: var(--wa-space-m);
-    padding: 0.125rem var(--wa-space-m) 0.125rem var(--wa-space-xs);
-    border-radius: 999px;
-    border: var(--divider-size) solid var(--wa-color-surface-border);
-    background: color-mix(in oklab, var(--wa-color-brand-60) 8%, transparent);
 }
 
 .process-actions {
     margin-inline-start: auto;
 }
 
+/* Collapse step of the process row (see useCollapseLevels in the script): the buttons' names go (they
+   stay for screen readers, and the tooltips are unchanged). */
+.meta-process[data-collapse="1"] .process-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
 .stop-button {
     opacity: 0.85;
     transition: opacity 0.15s;
@@ -1656,55 +1488,25 @@ wa-divider {
     --track-color: transparent;
 }
 
-.pin-button,
-.mute-button,
-.archive-button,
-.rename-button,
-.share-button,
 .search-button,
-.timeline-button,
-.debug-button {
+.actions-menu {
     flex-shrink: 0;
 }
 
-/* Unarchive button: same icon as archive, in yellow like the compact archived marker. */
-.archive-button.archive-button--archived {
-    & wa-icon {
-        color: var(--wa-color-yellow-80);
-    }
+/* The ⋮ menu: entries keep the state colours the buttons had. */
+.actions-menu wa-dropdown-item .menu-icon-pin {
+    transform: rotate(30deg);
 }
-
-/* The pin button lives inside a wa-dropdown; the dropdown itself is the flex child. */
-.pin-dropdown {
-    flex-shrink: 0;
+.actions-menu .menu-item--active-pin .menu-icon-pin,
+.actions-menu .menu-item--unarchive wa-icon {
+    color: var(--wa-color-yellow-80);
 }
-
-.pin-button {
-    /* The icon tilts, not the label part: the button can carry its name next to the icon. */
-    & wa-icon {
-        transform: rotate(30deg);
-    }
-    &.pin-button--active {
-        & wa-icon {
-            color: var(--wa-color-yellow-80);
-        }
-    }
+.actions-menu .menu-item--active-mute wa-icon {
+    color: var(--wa-color-warning-60);
 }
-
-.mute-button.mute-button--active {
-    & wa-icon {
-        color: var(--wa-color-warning-60);
-    }
-}
-
 /* Active share links give the icon the brand colour (no count badge). */
-.share-button--active {
-    & wa-icon {
-        color: var(--wa-color-brand-60);
-    }
-}
-
-.debug-button--active wa-icon {
+.actions-menu .menu-item--active-share wa-icon,
+.actions-menu .menu-item--active-debug wa-icon {
     color: var(--wa-color-brand-60);
 }
 
@@ -1825,11 +1627,6 @@ wa-divider {
 .compact-live-button.forcing {
     opacity: 1;
 }
-/* Unarchive: the archive icon in yellow, like the full-size unarchive button. */
-.compact-live-button--archived wa-icon {
-    color: var(--wa-color-yellow-80);
-}
-
 /* Panel toggle: tools icon + chevron, the faint treatment of the other header buttons; active while
    the panel is open, amber while a request waits for the user. */
 .compact-tool-button {
@@ -1867,9 +1664,6 @@ wa-divider {
     width: var(--compact-pill-button-width);
     /* The icons sit close together; the group is centred on the cell and may be wider than it. */
     gap: var(--wa-space-xs);
-}
-.compact-status-cell--ring {
-    width: calc(var(--compact-pill-button-width) + var(--compact-pill-chevron-width));
 }
 
 /* Collapsible rows wrapper: transparent on large viewports */
@@ -1911,17 +1705,8 @@ wa-divider {
     padding-bottom: calc(1.5 * var(--wa-space-2xs));
 }
 
-/* Show the status chip and the process controls when the panel is closed (the panel shows the same
+/* Show the status icons and the process controls when the panel is closed (the panel shows the same
    things, so they leave the rows while it is open and the title and project get the room) */
-.compact-context-ring {
-    /* Smaller than the stats ring, and without the % sign: it must not reach the controls below. */
-    --size: 1.5rem;
-    --track-width: 3px;
-    /* No height of its own in the title row: it is a little taller than the title's line. */
-    margin-block: calc(-0.5 * var(--size));
-    /* Nudged up: centred on the row it reads a little low next to the title's text. */
-    translate: 0 -2px;
-}
 :where(html.compact-height) .session-header.compact-collapsed .compact-live,
 :where(html.compact-height) .session-header.compact-collapsed .compact-status {
     display: inline-flex;
@@ -1968,5 +1753,31 @@ wa-divider {
 
 :where(html.compact-height) .session-header.compact-expanded .compact-toggle-button--non-main-session {
     bottom: -100%;
+}
+</style>
+<style>
+/* Let the full session header share one row when space permits. */
+:root:not(.compact-height) .session-header[data-session-type="session"] {
+    flex-flow: row wrap;
+    align-items: center;
+    column-gap: var(--wa-space-2xs);
+}
+:root:not(.compact-height) .session-header[data-session-type="session"] .session-collapsible-rows,
+:root:not(.compact-height) .session-header[data-session-type="session"] .session-git-info {
+    display: contents;
+}
+:root:not(.compact-height) .session-header[data-session-type="session"] :is(.session-title, .git-directory, .git-branch) {
+    flex: 1 1 0;
+    max-inline-size: max-content;
+}
+:root:not(.compact-height) .session-header[data-session-type="session"] .session-title {
+    min-inline-size: min(100%, 9rem);
+}
+:root:not(.compact-height) .session-header[data-session-type="session"] :is(.session-project-row, .session-actions) {
+    max-inline-size: 100%;
+    margin-block: 0;
+}
+:root:not(.compact-height) .session-header[data-session-type="session"] :is(.session-annotations, .session-auto-resume, wa-divider) {
+    flex-basis: 100%;
 }
 </style>

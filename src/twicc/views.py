@@ -53,6 +53,7 @@ from twicc.core.services import question_live_set, timeline_feed, timeline_final
 from twicc.core.services.sidebar_placement import SidebarPlacementError, apply_sidebar_parent_change
 from twicc.directory_archives import DirectoryZipReader, directory_archive_name
 from twicc.http_streams import AsyncFileResponse, prepare_download_response
+from twicc.open_directory import OpenDirectoryResult, open_directory, project_directory, request_is_from_this_machine, session_directory
 from twicc.paths import path_to_project_id
 from twicc.projectless import is_at_or_inside_root, is_projectless, projectless_root
 from twicc.projects import register_project
@@ -365,6 +366,60 @@ async def session_plan_content(request, session_id):
         raise Http404("Plan file not found")
 
     return JsonResponse({"content": content})
+
+
+# Folder-open error responses: HTTP status, English text, and i18n key.
+_OPEN_DIRECTORY_ERRORS = {
+    OpenDirectoryResult.NOT_LOCAL: (403, "The folder can only be opened from the machine running TwiCC", 'backend.directory.open_not_local'),
+    OpenDirectoryResult.NO_DIRECTORY: (404, "This session has no directory to open", 'backend.directory.open_none'),
+    OpenDirectoryResult.MISSING: (404, "The directory does not exist (any more)", 'backend.directory.open_missing'),
+    OpenDirectoryResult.NO_OPENER: (501, "No file explorer launcher is available on the machine running TwiCC", 'backend.directory.open_no_opener'),
+    OpenDirectoryResult.FAILED: (500, "The file explorer could not be opened", 'backend.directory.open_failed'),
+}
+
+
+def _open_directory_refusal(request):
+    """The 405 / 403 answer when the request may not open a folder, else ``None``. Checked before any lookup."""
+    if request.method != "POST":
+        return JsonResponse(ui_error("Method not allowed", 'backend.request.method_not_allowed'), status=405)
+    if not request_is_from_this_machine(request):
+        status, message, key = _OPEN_DIRECTORY_ERRORS[OpenDirectoryResult.NOT_LOCAL]
+        return JsonResponse(ui_error(message, key), status=status)
+    return None
+
+
+async def _open_directory_response(directory):
+    result = await asyncio.to_thread(open_directory, directory)
+    if result == OpenDirectoryResult.OPENED:
+        return JsonResponse({"opened": True})
+    status, message, key = _OPEN_DIRECTORY_ERRORS[result]
+    return JsonResponse(ui_error(message, key), status=status)
+
+
+async def session_open_directory(request, session_id):
+    """POST /api/sessions/<session_id>/open-directory/ - Open the session's directory in the system file explorer.
+
+    The explorer opens on the machine running TwiCC, so only a browser on that same machine may ask (403
+    otherwise, see ``request_is_from_this_machine``).
+    The path is derived here from the stored session (git working directory, else
+    cwd, else the project's), never read from the request.
+    """
+    if (refusal := _open_directory_refusal(request)) is not None:
+        return refusal
+    session = await Session.objects.select_related("project").filter(id=session_id).afirst()
+    if session is None:
+        return JsonResponse(ui_error("Session not found", 'backend.sessions.not_found'), status=404)
+    return await _open_directory_response(session_directory(session, session.project))
+
+
+async def project_open_directory(request, project_id):
+    """POST /api/projects/<project_id>/open-directory/ - Same for a draft session, which has no stored row yet."""
+    if (refusal := _open_directory_refusal(request)) is not None:
+        return refusal
+    project = await Project.objects.filter(id=project_id).afirst()
+    if project is None:
+        return JsonResponse(ui_error("Project not found", 'backend.projects.not_found'), status=404)
+    return await _open_directory_response(project_directory(project))
 
 
 async def project_list(request):

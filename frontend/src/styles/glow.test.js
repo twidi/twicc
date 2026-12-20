@@ -287,7 +287,7 @@ test('6. motion.css: filter joins the wa-button lists, internal parts keep six',
 })
 
 test('7. context ring: a real colour at every percentage, glow on the base part', () => {
-    for (const file of ['../components/session/detail/SessionHeader.vue', '../components/orchestration/AgentTreeNode.vue', '../components/orchestration/OrchestrationNode.vue']) {
+    for (const file of ['../components/message/ContextUsageRing.vue', '../components/orchestration/AgentTreeNode.vue', '../components/orchestration/OrchestrationNode.vue']) {
         const sfc = read(file)
         const start = sfc.indexOf('const contextUsageColor = ')
         assert.ok(start >= 0, `${file}: contextUsageColor`)
@@ -747,7 +747,7 @@ test('19. the gap above the pill: on the card, after a text block (§5.4)', () =
 
 test('20. the context ring does not pulse: the process icon says the state', () => {
     assert.ok(!glowCss.includes('glow-live-ring-pulse') && !glowCss.includes('is-live'), 'no ring pulse left in glow.css')
-    for (const file of ['session/detail/SessionHeader.vue', 'orchestration/OrchestrationNode.vue', 'orchestration/AgentTreeNode.vue']) {
+    for (const file of ['message/ContextUsageRing.vue', 'orchestration/OrchestrationNode.vue', 'orchestration/AgentTreeNode.vue']) {
         const tags = [...collapse(templateOf(read(`../components/${file}`))).matchAll(/<wa-progress-ring\b[^>]*>/g)].map((m) => m[0])
         assert.ok(tags.length > 0, file)
         for (const tag of tags) assert.ok(!tag.includes('is-live'), `${file}: ${tag}`)
