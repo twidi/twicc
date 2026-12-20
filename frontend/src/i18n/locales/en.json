@@ -3243,6 +3243,7 @@
     "settings.general.language.label": "Language",
     "settings.general.reduceEffects.hint": "Turns off animations, glass blur and other costly effects. Useful on a slower device. Only applies to this device.",
     "settings.general.reduceEffects.label": "Reduce effects",
+    "settings.general.showChatTitleStats.label": "Show chat title statistics",
     "settings.general.showCosts.label": "Show costs",
     "settings.general.sortProjectsAlphabetically.hint": "Alphabetical by name instead of most recent activity. Applies to the home page project list and the project selectors. The recent projects of the icon bar stay ordered by activity.",
     "settings.general.sortProjectsAlphabetically.label": "Project order",

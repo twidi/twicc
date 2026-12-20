@@ -197,7 +197,10 @@ const costBreakdown = computed(() => {
 
 // The stats box shows the cost, and in debug view the line count and the cost split: without any of them
 // there is no box. Not for drafts.
-const showStats = computed(() => !session.value?.draft && ((showCosts.value && totalCost.value != null) || isEffectiveDebug.value))
+const showStats = computed(() =>
+    settingsStore.showChatTitleStats && !session.value?.draft &&
+    ((showCosts.value && totalCost.value != null) || isEffectiveDebug.value)
+)
 
 // Display directory: git_directory if available, otherwise cwd. For a draft
 // session — which has neither yet — fall back to the target project's path
