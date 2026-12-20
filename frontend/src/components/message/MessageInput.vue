@@ -44,6 +44,7 @@ import MessageHistoryPickerPopup from './MessageHistoryPickerPopup.vue'
 import MessageSnippetsBar from './MessageSnippetsBar.vue'
 import MessageSnippetsDialog from './MessageSnippetsDialog.vue'
 import AgentSettingsSummary from './AgentSettingsSummary.vue'
+import ContextUsageRing from './ContextUsageRing.vue'
 import AgentSettingsPopover from './AgentSettingsPopover.vue'
 import CollapsedBar from './CollapsedBar.vue'
 import AsyncQuestions from './AsyncQuestions.vue'
@@ -2205,6 +2206,7 @@ defineExpose({ startSelectionCommentSend, selectionCommentSendPending, selection
                         <AgentSettingsSummary :session="session" :settings="settings" :available-width="settingsSummaryWidth" :mark-pending="!isDraft" />
                     </wa-button>
                 </div>
+                <ContextUsageRing :session-id="sessionId" />
                 <AgentSettingsPopover
                     :for="settingsButtonId"
                     :session="session"
