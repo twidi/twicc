@@ -27,6 +27,8 @@ import org.json.JSONObject
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.Button
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -68,6 +70,7 @@ class BrowserActivity : Activity() {
     private var browser: BrowserSession? = null
     private var requests: NativeRequests? = null
     private var canGoBack = false
+    private var fullScreen = false
     private var failed = false
     private var foreground = false
     private var documentLoaded = false
@@ -407,6 +410,7 @@ class BrowserActivity : Activity() {
             return decision
         }
         override fun onPageStarted(url: String) {
+            setFullScreen(false)
             documentLoaded = false
             displayedSessionId = null
             reportPushSession()
@@ -449,6 +453,33 @@ class BrowserActivity : Activity() {
             return response.get()
         }
         override fun onDownload(source: DownloadSource) { BrowserDownloads.save(this@BrowserActivity, source) }
+        override fun onFullScreen(fullScreen: Boolean) { setFullScreen(fullScreen) }
+    }
+
+    /** DOM full screen: immersive system bars and no native menu button over the page. */
+    private fun setFullScreen(value: Boolean) {
+        if (fullScreen == value) return
+        fullScreen = value
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.let { controller ->
+                if (value) {
+                    controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsets.Type.systemBars())
+                } else controller.show(WindowInsets.Type.systemBars())
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val immersive = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = if (value) window.decorView.systemUiVisibility or immersive
+                else window.decorView.systemUiVisibility and immersive.inv()
+        }
+        updateNativeMenu()
+    }
+
+    private fun leaveFullScreen() {
+        setFullScreen(false)
+        browser?.exitFullScreen()
     }
 
     /** Only an explicit, valid locale.get marks this document as language-aware. */
@@ -476,6 +507,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun showError(message: UiMessage, canRetry: Boolean = true) {
+        leaveFullScreen()
         failed = true
         reportPushSession()
         resetWebMenu()
@@ -603,7 +635,8 @@ class BrowserActivity : Activity() {
     }
 
     private fun updateNativeMenu() {
-        menuButton.visibility = if (!failed && documentLanguageHandshake && menuLease.isVisible(SystemClock.uptimeMillis())) View.GONE else View.VISIBLE
+        menuButton.visibility = if (fullScreen ||
+            !failed && documentLanguageHandshake && menuLease.isVisible(SystemClock.uptimeMillis())) View.GONE else View.VISIBLE
     }
 
     private fun resetWebMenu() {
@@ -708,6 +741,9 @@ class BrowserActivity : Activity() {
 
     @Deprecated("Legacy back handling is enabled in the manifest for this Activity.")
     override fun onBackPressed() {
+        // Back leaves DOM full screen first, like Android browsers. A history back keeps the
+        // document in full screen behind the next route, and nothing else can exit it.
+        if (fullScreen) { leaveFullScreen(); return }
         if (browser != null && !failed && canGoBack) browser?.goBack() else manageInstances()
     }
 
@@ -781,6 +817,7 @@ class BrowserActivity : Activity() {
         requests?.close()
         requests = null
         canGoBack = false
+        setFullScreen(false)
         // Delivered text files of ended shares: the closed page can no longer read their File.
         shares.onBrowserSessionClosed().forEach { SharedTextFiles.delete(this, it) }
     }

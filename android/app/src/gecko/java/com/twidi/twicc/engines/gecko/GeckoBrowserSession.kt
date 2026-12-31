@@ -84,6 +84,7 @@ internal class GeckoBrowserSession(
                     fun header(name: String) = response.headers.entries.firstOrNull { it.key.equals(name, true) }?.value
                     events.onDownload(DownloadSource.Stream(response.uri, header("content-type"), header("content-disposition"), response.body))
                 }
+                override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) { if (!closed) events.onFullScreen(fullScreen) }
                 override fun onCrash(session: GeckoSession) { if (!closed) events.onRendererStopped(crashed = true) }
                 override fun onKill(session: GeckoSession) { if (!closed) events.onRendererStopped(crashed = false) }
             }
@@ -166,6 +167,7 @@ internal class GeckoBrowserSession(
         TtsExports.export(id, urls, callback)
     }
     override fun goBack() { if (!closed) page.goBack() }
+    override fun exitFullScreen() { if (!closed) page.exitFullScreen() }
     override fun notifyAppStateChanged() {
         if (!closed) appPort?.postMessage(JSONObject().put("protocol", 1).put("event", "stateChanged"))
     }

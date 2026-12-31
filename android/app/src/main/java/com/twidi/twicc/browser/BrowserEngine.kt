@@ -21,6 +21,8 @@ interface BrowserSession {
     val view: View
     fun load(url: String, bypassCache: Boolean = false)
     fun goBack()
+    /** Leave DOM full screen. The engine then reports onFullScreen(false). */
+    fun exitFullScreen() {}
     fun setVisible(visible: Boolean)
     /** Wake the current page to read pending app state, without reloading its document. */
     fun notifyAppStateChanged()

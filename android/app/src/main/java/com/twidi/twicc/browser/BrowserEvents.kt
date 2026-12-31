@@ -17,4 +17,6 @@ interface BrowserEvents {
     fun onRendererStopped(crashed: Boolean)
     fun onAppMessage(message: String): String
     fun onDownload(source: DownloadSource)
+    /** The page entered or left DOM full screen. Engines without full screen never call it. */
+    fun onFullScreen(fullScreen: Boolean) {}
 }

@@ -7,6 +7,7 @@ import JsonTestView from './views/JsonTestView.vue'
 import GitLogTestView from './views/GitLogTestView.vue'
 import { useAuthStore } from './stores/auth'
 import { registerScopeMemory } from './utils/scopeMemory'
+import { registerFullscreenGuard } from './utils/fullscreenGuard.js'
 
 const routes = [
     {
@@ -135,6 +136,9 @@ router.beforeEach(async (to) => {
 
     return true
 })
+
+// Leave DOM full screen when navigation hides its element.
+registerFullscreenGuard(router)
 
 // Propagate workspace query param across navigations.
 // The workspace is preserved unless:
