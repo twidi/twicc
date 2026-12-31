@@ -10,6 +10,7 @@ import { isTextNavigationToolRow } from './chatBlocks.js'
  *
  * Visible items:
  *   - kept assistant_messages (last per non-user block)
+ *   - generated images (kind 'image')
  *   - non-streaming synthetic items (line_num < 0, syntheticKind != streaming-block):
  *     working-message, optimistic-user-message, starting-assistant-message
  *
@@ -29,6 +30,8 @@ function isVisibleInConversation(item, keptAssistantLineNums) {
     if (item.kind === 'assistant_message' && item.line_num >= 0 && keptAssistantLineNums.has(item.line_num)) {
         return true
     }
+    // A generated image is what the user asked for: it shows in every turn.
+    if (item.kind === 'image' && item.line_num >= 0) return true
     if (item.line_num >= 0) return false
     // synthetic item
     if (item.syntheticKind === SYNTHETIC_ITEM.STREAMING_BLOCK.kind) {
@@ -74,6 +77,8 @@ function isVisibleInConversation(item, keptAssistantLineNums) {
  *   - prefixExpanded?: true if prefix group is expanded (ALWAYS items)
  *   - suffixGroupHead?: this item's line_num when it starts a group via suffix (ALWAYS items)
  *   - suffixExpanded?: true if suffix group is expanded (ALWAYS items)
+ *   - collapsedTurn?: true when the item shows in a conversation turn that is not detailed
+ *     (conversation mode only). Item renderers can show a shorter form.
  *   - detailToggleFor?: user_message line_num identifying the block this item's toggle controls
  *     (conversation mode only). Always set on the first non-user-message visual item after
  *     the last user_message of a user block.
@@ -212,7 +217,7 @@ export function computeVisualItems(items, mode, expandedGroups = [], isAssistant
                 // items (working-message, optimistic, starting), and streaming text blocks
                 // that are currently the "result candidate". Streaming thinking and
                 // non-candidate streaming text are filtered out (only visible in detailed).
-                const visualItem = makeVisualItem(item, { groupHead: null, groupTail: null })
+                const visualItem = makeVisualItem(item, { groupHead: null, groupTail: null, collapsedTurn: true })
                 // First visible non-user item of this block gets the toggle
                 // (only if the block has 2+ visible items, otherwise toggle is useless)
                 if (!togglePlaced.has(blockId) && (blockVisibleCount.get(blockId) || 0) > 1) {

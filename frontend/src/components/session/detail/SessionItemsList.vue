@@ -2610,6 +2610,7 @@ defineExpose({
                             :prefix-expanded="item.prefixExpanded || false"
                             :suffix-expanded="item.suffixExpanded || false"
                             :detail-toggle-for="item.detailToggleFor ?? null"
+                            :collapsed-turn="item.collapsedTurn || false"
                             :block-comments-count="item.detailToggleFor != null ? blockCommentsCount(item.detailToggleFor) : 0"
                             :is-block-start="item.isBlockStart || false"
                             :is-block-end="item.isBlockEnd || false"

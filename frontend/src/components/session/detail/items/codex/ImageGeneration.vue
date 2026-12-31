@@ -16,6 +16,12 @@ const { t, n } = useI18n()
  * same ``revised_prompt`` and ``result`` (minus the saved_path); the
  * backend bucket it as SYSTEM / DEBUG_ONLY so it doesn't render twice.
  *
+ * The detail depends on the display mode:
+ *
+ *   - conversation (turn not detailed): the image only;
+ *   - simplified: the image and the revised prompt;
+ *   - normal, debug, or a detailed conversation turn: everything.
+ *
  * The inline ``<img>`` is clickable: it opens ``MediaPreviewDialog`` in
  * a full-size pan/zoom view (mirrors the pattern in JsonHumanView for
  * Claude content blocks). The revised prompt is hidden inside a
@@ -26,6 +32,7 @@ const { t, n } = useI18n()
 import { ref, computed, nextTick, onMounted } from 'vue'
 import { useDataStore } from '../../../../../stores/data'
 import { useDetailsClosing } from '../../../../../composables/useDetailsClosing'
+import { DISPLAY_MODE } from '../../../../../constants'
 import { imageGeneration } from '../../../../../providers/codex/canonical'
 import MarkdownContent from '../../../../ui/MarkdownContent.vue'
 import MediaPreviewDialog from '../../../../media/MediaPreviewDialog.vue'
@@ -44,11 +51,20 @@ const props = defineProps({
         type: Number,
         required: true,
     },
+    // Shown in a conversation turn that is not detailed: the image only.
+    collapsedTurn: {
+        type: Boolean,
+        default: false,
+    },
 })
 
 const dataStore = useDataStore()
 
 const payload = computed(() => imageGeneration(props.data))
+
+const showPrompt = computed(() => !props.collapsedTurn)
+const showMetadata = computed(() => !props.collapsedTurn
+    && dataStore.getEffectiveDisplayMode(props.sessionId) !== DISPLAY_MODE.SIMPLIFIED)
 const revisedPrompt = computed(() => {
     const raw = payload.value?.revisedPrompt
     return typeof raw === 'string' ? raw : ''
@@ -154,7 +170,7 @@ function onPromptAfterHide() {
             />
         </div>
         <wa-details
-            v-if="revisedPrompt"
+            v-if="showPrompt && revisedPrompt"
             :open="isPromptOpen"
             :style="instantOpen ? { '--show-duration': '0ms', '--hide-duration': '0ms' } : null"
             class="image-generation-prompt"
@@ -170,11 +186,11 @@ function onPromptAfterHide() {
                 <MarkdownContent :source="promptMarkdown" :show-toolbar="false" />
             </div>
         </wa-details>
-        <div v-if="savedPath" class="image-generation-path">
+        <div v-if="showMetadata && savedPath" class="image-generation-path">
             <wa-icon name="image" class="image-generation-path-icon"></wa-icon>
             <span class="image-generation-path-text">{{ savedPath }}</span>
         </div>
-        <div v-if="transparentBackground !== null" class="image-generation-metadata">
+        <div v-if="showMetadata && transparentBackground !== null" class="image-generation-metadata">
             {{ transparentBackground ? $t('session.tools.image.transparent') : $t('session.tools.image.opaque') }}
         </div>
         <wa-callout v-if="failureText" variant="danger">

@@ -296,6 +296,7 @@ const navigation = useChatNavigation({
                     :group-head="item.groupHead" :group-tail="item.groupTail"
                     :prefix-expanded="item.prefixExpanded || false" :suffix-expanded="item.suffixExpanded || false"
                     :detail-toggle-for="item.detailToggleFor ?? null"
+                    :collapsed-turn="item.collapsedTurn || false"
                     :is-block-start="item.isBlockStart || false" :is-block-end="item.isBlockEnd || false"
                     :is-live-timestamp-anchor="item.isLiveTimestampAnchor || false"
                     @toggle-suffix="toggleGroup(item.suffixGroupHead)" />

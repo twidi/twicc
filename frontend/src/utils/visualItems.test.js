@@ -187,3 +187,34 @@ test('idle bubble before the working row keeps today\'s result', () => {
     markLiveTimestampAnchor(items)
     assert.deepEqual(anchors(items), [])
 })
+
+function conversationTurn() {
+    const row = (line, kind, level) => ({ line_num: line, kind, display_level: level, content: '{}', group_head: null, group_tail: null })
+    return [
+        row(1, 'user_message', DISPLAY_LEVEL.ALWAYS),
+        row(2, 'tool_use', DISPLAY_LEVEL.COLLAPSIBLE),
+        row(3, 'image', DISPLAY_LEVEL.ALWAYS),
+        row(4, 'assistant_message', DISPLAY_LEVEL.ALWAYS),
+        row(5, 'assistant_message', DISPLAY_LEVEL.ALWAYS),
+    ]
+}
+
+test('conversation mode shows a generated image in a collapsed turn', () => {
+    const items = conversationTurn()
+    const rows = computeVisualItems(items, DISPLAY_MODE.CONVERSATION, [], false, new Set())
+    assert.deepEqual(rows.map(row => row.lineNum), [1, 3, 5])
+    assert.equal(rows[1].collapsedTurn, true)
+})
+
+test('conversation mode shows a generated image of the open turn', () => {
+    const items = conversationTurn()
+    const rows = computeVisualItems(items, DISPLAY_MODE.CONVERSATION, [], true, new Set())
+    assert.deepEqual(rows.map(row => row.lineNum), [1, 3])
+})
+
+test('a detailed conversation turn renders its image in full', () => {
+    const items = conversationTurn()
+    const rows = computeVisualItems(items, DISPLAY_MODE.CONVERSATION, [], false, new Set([1]))
+    assert.deepEqual(rows.map(row => row.lineNum), [1, 2, 3, 4, 5])
+    assert.equal(rows[2].collapsedTurn, undefined)
+})

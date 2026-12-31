@@ -92,6 +92,11 @@ const props = defineProps({
         type: Number,
         default: null
     },
+    // Shown in a conversation turn that is not detailed (see computeVisualItems).
+    collapsedTurn: {
+        type: Boolean,
+        default: false
+    },
     blockCommentsCount: {
         type: Number,
         default: 0
@@ -511,6 +516,7 @@ function toggleJsonView() {
                     :data="content"
                     :session-id="sessionId"
                     :line-num="lineNum"
+                    :collapsed-turn="collapsedTurn"
                 />
                 <ApiError
                     v-else-if="kind === 'api_error'"
