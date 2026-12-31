@@ -25,6 +25,8 @@ import {
     DEFAULT_APPROVAL_TIMEOUT_ACTION,
     DEFAULT_APPROVAL_TIMEOUT_SECONDS,
     approvalDelayLabel,
+    approvalTimeoutRow,
+    approvalTimeoutSecondsFromSelect,
 } from '../../utils/autoDeny'
 import { useOriginSettingsForm } from '../../composables/useOriginSettingsForm'
 import { usePeerSystemConfigured } from '../../composables/usePeerSystemConfigured'
@@ -473,6 +475,10 @@ const approvalTimeoutActionOptions = computed(() => [
 ])
 const approvalTimeoutSecondsOptions = computed(() =>
     APPROVAL_TIMEOUT_SECONDS.map(value => ({ value, label: approvalDelayLabel(value, t) }))
+)
+// Which parts of the row show for the current rule (`wait`, zero delay).
+const approvalTimeoutParts = computed(() =>
+    approvalTimeoutRow(approvalTimeoutAction.value, approvalTimeoutSeconds.value)
 )
 const allowAgentSessionShares = computed(() => store.isAllowAgentSessionShares)
 const allowAgentArtifactShares = computed(() => store.isAllowAgentArtifactShares)
@@ -1048,9 +1054,11 @@ function onApprovalTimeoutActionChange(event) {
     store.setApprovalTimeoutAction(event.target.value)
 }
 
-// A wa-select value is a string; the setting holds a number.
+// A wa-select value is a string; the setting holds a number. An empty value is
+// ignored: it must never become the zero delay.
 function onApprovalTimeoutSecondsChange(event) {
-    store.setApprovalTimeoutSeconds(Number(event.target.value))
+    const seconds = approvalTimeoutSecondsFromSelect(event.target.value)
+    if (seconds !== null) store.setApprovalTimeoutSeconds(seconds)
 }
 
 function onAllowAgentSessionSharesChange(event) {
@@ -1636,10 +1644,11 @@ function onChangelogClose() {
                                         <span class="option-description">{{ option.description }}</span>
                                     </wa-option>
                                 </wa-select>
-                                <!-- No delay with `wait`: hidden, its stored value kept for a return to deny/approve. -->
-                                <span v-if="approvalTimeoutAction !== 'wait'" class="approval-timeout-delay-label">{{ $t('settings.providers.approvalTimeout.delay.label') }}</span>
+                                <!-- No delay with `wait`: hidden, its stored value kept for a return to deny/approve.
+                                     The prefix is hidden with the zero delay too ("Immediately"). -->
+                                <span v-if="approvalTimeoutParts.after" class="approval-timeout-delay-label">{{ $t('settings.providers.approvalTimeout.delay.label') }}</span>
                                 <wa-select
-                                    v-if="approvalTimeoutAction !== 'wait'"
+                                    v-if="approvalTimeoutParts.delay"
                                     :value.prop="String(approvalTimeoutSeconds)"
                                     @change="onApprovalTimeoutSecondsChange"
                                     size="small"
@@ -1651,6 +1660,7 @@ function onChangelogClose() {
                                     >{{ option.label }}</wa-option>
                                 </wa-select>
                             </div>
+                            <span v-if="approvalTimeoutParts.immediateHint" class="setting-group-hint setting-after-label">{{ $t('settings.providers.approvalTimeout.immediateHelp') }}</span>
                             <span class="setting-group-hint setting-after-label">{{ $t('settings.providers.approvalTimeout.help') }}</span>
                         </div>
                     </section>

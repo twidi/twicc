@@ -170,8 +170,9 @@ _GENERIC_SYNCED_SETTINGS_DEFAULTS: dict = {
     # notice has been acknowledged (drives whether it is shown again).
     "telemetryEnabled": True,
     "telemetryNoticeSeen": False,
-    # What TwiCC does with an armed approval request nobody answers (Claude
-    # ``bypassPermissions``, Codex ``yolo``), and after how long. Human-only:
+    # What TwiCC does by itself with an armed approval request (Claude
+    # ``bypassPermissions``, Codex ``yolo``), and after how long without an
+    # answer (``0``: at once, the request is never shown). Human-only:
     # the settings CLI refuses both keys. Allowed values and tolerant reading:
     # ``twicc.approval_timeout``.
     APPROVAL_TIMEOUT_ACTION_KEY: DEFAULT_APPROVAL_TIMEOUT_ACTION,

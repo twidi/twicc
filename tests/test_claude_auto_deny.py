@@ -1,10 +1,10 @@
-"""Claude arming rule for the auto-deny and the setMode mirror.
+"""Claude arming rule for the automatic answer (after a delay or at once) and the setMode mirror.
 
 Design: ``docs/plans/2026-10-08-bypass-approval-auto-deny-spec.md`` (§2.4, §4.4, §4.5).
 """
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from claude_agent_sdk import (
     PermissionResultAllow,
@@ -16,7 +16,7 @@ import pytest
 
 from tests.virtual_clock import VirtualClock
 from twicc.agent import base_agent as base_agent_module
-from twicc.agent.auto_deny import AUTO_DENY_MESSAGE
+from twicc.agent.auto_deny import AUTO_DENY_MESSAGE, IMMEDIATE_DENY_MESSAGE
 from twicc.approval_timeout import ApprovalTimeout
 from twicc.providers.claude_code.agent import agent as claude_agent_module
 from twicc.providers.claude_code.agent.agent import ClaudeCodeAgent
@@ -149,6 +149,106 @@ def test_approve_after_an_interrupt_is_a_deny(monkeypatch, timeout, clock):
 
     result = clock.run(run())
     assert isinstance(result, PermissionResultDeny) and result.message == AUTO_DENY_MESSAGE
+
+
+def test_no_delay_denies_at_once_with_its_own_message(monkeypatch, timeout, clock):
+    timeout("deny", 0)
+    agent = _make_agent(monkeypatch)
+    agent._notify_state_change = AsyncMock()
+
+    result = clock.run(asyncio.wait_for(
+        agent._handle_pending_request("Bash", DANGEROUS, ToolPermissionContext()), 2,
+    ))
+
+    assert isinstance(result, PermissionResultDeny)
+    assert result.message == IMMEDIATE_DENY_MESSAGE and result.interrupt is False
+    agent._notify_state_change.assert_not_awaited()
+
+
+def test_no_delay_logs_the_tool_use_of_the_conversation(monkeypatch, timeout, clock, caplog):
+    monkeypatch.setattr(base_agent_module.logger, "disabled", False)
+    timeout("approve", 0)
+    agent = _make_agent(monkeypatch)
+
+    with caplog.at_level("INFO", logger=base_agent_module.logger.name):
+        clock.run(asyncio.wait_for(
+            agent._handle_pending_request("Bash", DANGEROUS, ToolPermissionContext(tool_use_id="toolu_42")), 2,
+        ))
+
+    assert any("(toolu_42) at once" in record.getMessage() for record in caplog.records)
+
+
+def test_no_delay_approves_at_once(monkeypatch, timeout, clock):
+    timeout("approve", 0)
+    agent = _make_agent(monkeypatch)
+    agent._notify_state_change = AsyncMock()
+
+    result = clock.run(asyncio.wait_for(
+        agent._handle_pending_request("Write", {"file_path": "/etc/auto-deny-test", "content": "x"},
+                                      ToolPermissionContext()), 2,
+    ))
+
+    assert isinstance(result, PermissionResultAllow)
+    agent._notify_state_change.assert_not_awaited()
+
+
+def test_no_delay_builds_no_suggestions_for_a_form_nobody_sees(monkeypatch, timeout, clock):
+    timeout("approve", 0)
+    agent = _make_agent(monkeypatch)
+    suggestions = Mock(return_value=None)
+    monkeypatch.setattr(agent, "get_permission_suggestions", suggestions)
+
+    clock.run(asyncio.wait_for(agent._handle_pending_request("Bash", DANGEROUS, ToolPermissionContext()), 2))
+
+    suggestions.assert_not_called()
+
+
+@pytest.mark.parametrize("action,mode", [("deny", "bypassPermissions"), ("wait", "bypassPermissions"), ("deny", "default")])
+def test_a_shown_request_carries_its_suggestions(monkeypatch, timeout, action, mode):
+    timeout(action, 100)
+    agent = _make_agent(monkeypatch, mode)
+    shown = [{"type": "addRules"}]
+    monkeypatch.setattr(agent, "get_permission_suggestions", Mock(return_value=shown))
+
+    async def run():
+        task, pending = await _ask(agent, "Bash", DANGEROUS)
+        assert pending.permission_suggestions is shown
+        agent.get_permission_suggestions.assert_called_once()
+        agent.resolve_pending_request(pending.request_id, PermissionResultDeny(message="no"))
+        await task
+
+    asyncio.run(run())
+
+
+def test_no_delay_approve_after_an_interrupt_is_a_deny(monkeypatch, timeout, clock):
+    timeout("approve", 0)
+    agent = _make_agent(monkeypatch)
+
+    async def run():
+        await agent.note_interrupt_requested(stop=False)
+        return await asyncio.wait_for(agent._handle_pending_request("Bash", DANGEROUS, ToolPermissionContext()), 2)
+
+    result = clock.run(run())
+    assert isinstance(result, PermissionResultDeny) and result.message == IMMEDIATE_DENY_MESSAGE
+
+
+@pytest.mark.parametrize("mode,tool_name,tool_input,untrusted", [
+    ("bypassPermissions", "AskUserQuestion", {"questions": []}, False),
+    ("bypassPermissions", "ExitPlanMode", {"plan": "the plan"}, False),
+    ("bypassPermissions", "Bash", DANGEROUS, True),
+    ("default", "Bash", DANGEROUS, False),
+])
+def test_no_delay_leaves_everything_else_waiting(monkeypatch, timeout, mode, tool_name, tool_input, untrusted):
+    timeout("approve", 0)
+    agent = _make_agent(monkeypatch, mode, untrusted=untrusted)
+
+    async def run():
+        task, pending = await _ask(agent, tool_name, tool_input)
+        assert pending.auto_deny_at is None
+        agent.resolve_pending_request(pending.request_id, PermissionResultDeny(message="no"))
+        await task
+
+    asyncio.run(run())
 
 
 def test_wait_leaves_an_action_tool_unarmed(monkeypatch, timeout):

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 import {
@@ -9,6 +10,8 @@ import {
     formatAutoDenyRemaining,
     isApprovalTimeoutAction,
     isApprovalTimeoutSeconds,
+    approvalTimeoutRow,
+    approvalTimeoutSecondsFromSelect,
     isAutoDenyLocked,
     withAutoDenyDeadlines,
     withoutAutoDenyKeys,
@@ -91,16 +94,50 @@ test('withoutAutoDenyKeys drops auto_action but keeps the delay', () => {
 // Stand-in for vue-i18n's `t`: returns the last key segment and the plural count.
 const t = (key, params, count) => `${key.split('.').pop()}:${count}`
 
-test('approval timeout lists mirror the spec', () => {
+test('approval timeout lists mirror the backend', () => {
     assert.deepEqual(APPROVAL_TIMEOUT_ACTIONS, ['deny', 'approve', 'wait'])
-    assert.deepEqual(APPROVAL_TIMEOUT_SECONDS, [30, 60, 120, 180, 300, 600, 900, 1800, 3600])
+    assert.deepEqual(APPROVAL_TIMEOUT_SECONDS, [0, 30, 60, 120, 180, 300, 600, 900, 1800, 3600])
 })
 
-test('approval timeout values accept only the spec lists', () => {
+test('approval timeout values accept only the listed values', () => {
     for (const v of ['deny', 'approve', 'wait']) assert.equal(isApprovalTimeoutAction(v), true)
     for (const v of ['approuve', '', null, true]) assert.equal(isApprovalTimeoutAction(v), false)
-    for (const v of [30, 120, 3600]) assert.equal(isApprovalTimeoutSeconds(v), true)
-    for (const v of [45, '120', null, true, 0]) assert.equal(isApprovalTimeoutSeconds(v), false)
+    for (const v of [0, 30, 120, 3600]) assert.equal(isApprovalTimeoutSeconds(v), true)
+    for (const v of [45, '120', null, true, false, '0', '']) assert.equal(isApprovalTimeoutSeconds(v), false)
+})
+
+test('the settings row shows the delay select for an action that has a delay', () => {
+    assert.deepEqual(approvalTimeoutRow('deny', 120), { delay: true, after: true, immediateHint: false })
+    assert.deepEqual(approvalTimeoutRow('approve', 30), { delay: true, after: true, immediateHint: false })
+})
+
+test('the settings row drops the delay prefix and explains the zero delay', () => {
+    assert.deepEqual(approvalTimeoutRow('deny', 0), { delay: true, after: false, immediateHint: true })
+    assert.deepEqual(approvalTimeoutRow('approve', 0), { delay: true, after: false, immediateHint: true })
+})
+
+test('the settings row hides the delay with wait, whatever the stored delay', () => {
+    assert.deepEqual(approvalTimeoutRow('wait', 120), { delay: false, after: false, immediateHint: false })
+    assert.deepEqual(approvalTimeoutRow('wait', 0), { delay: false, after: false, immediateHint: false })
+})
+
+test('a select value reads as its delay', () => {
+    assert.equal(approvalTimeoutSecondsFromSelect('0'), 0)
+    assert.equal(approvalTimeoutSecondsFromSelect('120'), 120)
+})
+
+test('an empty or unknown select value never reads as the zero delay', () => {
+    // `Number('')`, `Number(null)` and `Number([])` are all 0.
+    for (const v of ['', ' ', null, undefined, [], false, 0, '45', '0.0', '-0', '1e2', '00', '030']) {
+        assert.equal(approvalTimeoutSecondsFromSelect(v), null)
+    }
+})
+
+test('approvalDelayLabel names the zero delay without a count', () => {
+    const calls = []
+    const label = approvalDelayLabel(0, (...args) => { calls.push(args); return 'now' })
+    assert.equal(label, 'now')
+    assert.deepEqual(calls, [['settings.providers.approvalTimeout.delayImmediately']])
 })
 
 test('approvalDelayLabel picks seconds, minutes or hours', () => {
@@ -114,4 +151,15 @@ test('approvalDelayLabel passes the count as a named parameter too', () => {
     const calls = []
     approvalDelayLabel(600, (key, params, count) => { calls.push([key, params, count]); return '' })
     assert.deepEqual(calls, [['settings.providers.approvalTimeout.delayMinutes', { count: 10 }, 10]])
+})
+
+// SettingsPopover.vue is an SFC, so Node tests check its wiring in the source.
+test('the delay select of the settings panel reads its value through the strict helper', () => {
+    const source = readFileSync(new URL('../components/app/SettingsPopover.vue', import.meta.url), 'utf8')
+    const handler = source.match(/function onApprovalTimeoutSecondsChange\(event\) \{[^}]*\}/)?.[0] ?? ''
+    assert.match(handler, /approvalTimeoutSecondsFromSelect\(event\.target\.value\)/)
+    assert.doesNotMatch(handler, /Number\(/)
+    assert.match(source, /v-if="approvalTimeoutParts\.after"/)
+    assert.match(source, /v-if="approvalTimeoutParts\.delay"/)
+    assert.match(source, /v-if="approvalTimeoutParts\.immediateHint"/)
 })

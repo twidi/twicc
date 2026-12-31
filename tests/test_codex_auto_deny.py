@@ -1,4 +1,4 @@
-"""Codex ``yolo``: auto-deny of dangerous approvals, then the reason to the model.
+"""Codex ``yolo``: automatic answer to dangerous approvals (after a delay or at once), then the reason to the model after a deny.
 
 Design: ``docs/plans/2026-11-23-codex-yolo-approval-auto-deny-spec.md``.
 """
@@ -14,7 +14,7 @@ from openai_codex.errors import InvalidRequestError
 
 from twicc.agent import AgentState
 from twicc.agent import base_agent as base_agent_module
-from twicc.agent.auto_deny import AUTO_DENY_MESSAGE
+from twicc.agent.auto_deny import AUTO_DENY_MESSAGE, IMMEDIATE_DENY_MESSAGE
 from twicc.approval_timeout import ApprovalTimeout
 from twicc.providers.codex.agent.agent import CodexAgent
 from twicc.providers.helpers import AgentSettings
@@ -386,7 +386,7 @@ def test_failed_soft_interrupt_restores_the_previous_stamp(monkeypatch):
 def test_dead_agent_sends_no_reason(monkeypatch):
     agent = _agent(monkeypatch)
     agent.state = AgentState.DEAD
-    asyncio.run(agent._send_auto_deny_reason(MAIN))
+    asyncio.run(agent._send_auto_deny_reason(MAIN, AUTO_DENY_MESSAGE))
     agent._thread.inject_message.assert_not_awaited()
 
 
@@ -529,3 +529,85 @@ def test_an_interrupt_that_never_reached_codex_does_not_count_as_one(monkeypatch
     asyncio.run(run())
     agent._thread.inject_message.assert_awaited_once()
     assert _label_key(agent) == "backend.codex.actionAutoDenied"
+
+
+# --- No delay: the answer leaves at once, and nothing shows the request ---------
+
+
+def _answered_at_once(agent, method=COMMAND, params=None):
+    """Run one request that the delay ``0`` answers at once: it never registers."""
+    async def run():
+        result = await asyncio.wait_for(agent._async_approval_handler(method, params or _params(method)), 1)
+        await asyncio.gather(*agent._auto_deny_inject_tasks)
+        return result
+
+    result = asyncio.run(run())
+    assert agent.pending_requests == ()
+    # A registration broadcasts the process state: none happened.
+    agent._notify_state_change.assert_not_awaited()
+    return result
+
+
+@pytest.mark.parametrize("method", [COMMAND, FILE])
+def test_no_delay_approve_accepts_at_once_without_label_or_inject(monkeypatch, method):
+    agent = _agent(monkeypatch, action="approve", delay=0)
+    assert _answered_at_once(agent, method) == {"decision": "accept"}
+    agent._thread.inject_message.assert_not_awaited()
+    assert "exec-1" not in agent._user_terminated_tool_ids
+
+
+def test_no_delay_deny_declines_at_once_with_its_own_label_and_reason(monkeypatch):
+    agent = _agent(monkeypatch, delay=0)
+    assert _answered_at_once(agent, params=_params(thread_id="child-thread")) == {"decision": "decline"}
+    agent._thread.inject_message.assert_awaited_once_with(
+        IMMEDIATE_DENY_MESSAGE, role="developer", thread_id="child-thread")
+    assert _label_key(agent) == "backend.codex.actionDeniedWithoutAsking"
+    assert agent.auto_denied_request_ids == set()
+
+
+def test_no_delay_sub_agent_approve_after_an_interrupt_is_denied_with_the_reason(monkeypatch):
+    agent = _agent(monkeypatch, action="approve", delay=0)
+    asyncio.run(agent.note_interrupt_requested(stop=False))
+    agent._notify_state_change.reset_mock()
+    params = _params(thread_id="child-thread", started_at_ms=int(time.time() * 1000) + 1_000)
+    assert _answered_at_once(agent, params=params) == {"decision": "decline"}
+    agent._thread.inject_message.assert_awaited_once_with(
+        IMMEDIATE_DENY_MESSAGE, role="developer", thread_id="child-thread")
+
+
+def test_no_delay_main_thread_request_before_a_soft_interrupt_gets_the_interrupt_label(monkeypatch):
+    agent = _agent(monkeypatch, action="approve", delay=0)
+    agent._soft_interrupt_requested_at_ms = 2_000
+    assert _answered_at_once(agent, params=_params(started_at_ms=1_000)) == {"decision": "decline"}
+    agent._thread.inject_message.assert_not_awaited()
+    assert _label_key(agent) == "backend.codex.turnInterrupted"
+
+
+@pytest.mark.parametrize("action", ["deny", "approve"])
+def test_no_delay_request_during_a_stop_is_released_like_an_interrupt(monkeypatch, action):
+    agent = _agent(monkeypatch, action=action, delay=0)
+    asyncio.run(agent.note_interrupt_requested(stop=True))
+    agent._notify_state_change.reset_mock()
+    # A sub-agent thread: rule 2 does not apply, only the stop rule can release it.
+    params = _params(thread_id="child-thread", started_at_ms=int(time.time() * 1000) + 1_000)
+    assert _answered_at_once(agent, params=params) == {"decision": "decline"}
+    agent._thread.inject_message.assert_not_awaited()
+    assert _label_key(agent) == "backend.codex.turnInterrupted"
+
+
+@pytest.mark.parametrize("mode,method,untrusted", [
+    ("auto", COMMAND, False),
+    ("yolo", "item/permissions/requestApproval", False),
+    ("yolo", "item/tool/requestUserInput", False),
+    ("yolo", COMMAND, True),
+])
+def test_no_delay_leaves_everything_else_waiting(monkeypatch, mode, method, untrusted):
+    agent = _agent(monkeypatch, mode, untrusted=untrusted, action="approve", delay=0)
+
+    async def run():
+        task, pending = await _ask(agent, method, _params(method))
+        assert pending.auto_deny_at is None
+        agent.resolve_pending_request(pending.request_id, {"decision": "accept"})
+        await task
+
+    asyncio.run(run())

@@ -1,4 +1,4 @@
-"""Auto-deny of unanswered approval requests.
+"""Automatic answer to armed approval requests: deny or approve, after a delay or at once.
 
 Design: ``docs/plans/2026-10-08-bypass-approval-auto-deny-spec.md`` (Claude) and
 ``docs/plans/2026-11-23-codex-yolo-approval-auto-deny-spec.md`` (Codex). In
@@ -8,7 +8,9 @@ prompt after a delay without an answer, so the agent continues, like the
 Claude Code CLI does. ``docs/plans/2026-11-23-approval-timeout-setting-spec.md``
 makes the action and the delay configurable (``twicc.approval_timeout``). The
 timer lives in ``BaseAgent._await_armable_request``; the provider decides what
-is armed, with which deny value and which approve value.
+is armed, with which deny value and which approve value. With the delay ``0``
+that method answers at once, before the request is registered: nothing shows it
+(no pending request, no notification, no timeline event).
 """
 
 from __future__ import annotations
@@ -32,6 +34,9 @@ class AutoResolution(StrEnum):
     TIMER_APPROVE = "timer_approve"
     # TwiCC resolved it before its deadline (interrupt or stop rules): not an auto-deny.
     RELEASED = "released"
+    # The delay is ``0``: TwiCC answered at once, and the request was never registered.
+    IMMEDIATE_DENY = "immediate_deny"
+    IMMEDIATE_APPROVE = "immediate_approve"
 
 
 class ArmableValues(NamedTuple):
@@ -44,6 +49,13 @@ class ArmableValues(NamedTuple):
     # Epoch seconds when the provider created the request (Codex ``startedAtMs / 1000``,
     # Claude arrival): compared with the instant of an interrupt or a stop.
     origin_at: float
+    # The provider's deny value when TwiCC denies at once (delay ``0``): nobody
+    # was asked, so it must not say that nobody answered.
+    immediate_deny: Any
+    # The provider's id of the action in the conversation (Claude tool use id),
+    # for the log of an answer at once: nothing else links that answer to its
+    # action. ``None`` when the request id already is that id (Codex).
+    action_ref: str | None
 
 
 class ArmedOutcome(NamedTuple):
@@ -65,6 +77,15 @@ AUTO_DENY_CHECK_INTERVAL_SECONDS = 5.0
 AUTO_DENY_MESSAGE = (
     "The user did not answer this permission request in time, "
     "so TwiCC denied it automatically. The action looked potentially dangerous "
+    "(for example an `rm` with `-f` or `-r`, a path built from a variable, or another reason). "
+    "Do not retry it as is: find another way to reach your goal, or explain to the user what you need."
+)
+
+# For a deny at once (delay ``0``). It names neither a delay nor the setting: it
+# also serves when the setting says "approve" and an interrupt forbids it.
+IMMEDIATE_DENY_MESSAGE = (
+    "TwiCC denied this permission request automatically, without asking the user. "
+    "The action looked potentially dangerous "
     "(for example an `rm` with `-f` or `-r`, a path built from a variable, or another reason). "
     "Do not retry it as is: find another way to reach your goal, or explain to the user what you need."
 )

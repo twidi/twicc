@@ -1641,7 +1641,13 @@ class BaseAgent(StopOriginMixin):
             # This path does not report how the wait ended: drop the record, if any.
             self._pending_resolutions.pop(request.request_id, None)
 
-    async def _await_armable_request(self, request: PendingRequest, values: ArmableValues) -> ArmedOutcome:
+    async def _await_armable_request(
+        self,
+        request: PendingRequest,
+        values: ArmableValues,
+        *,
+        for_display: Callable[[PendingRequest], PendingRequest] | None = None,
+    ) -> ArmedOutcome:
         """Wait for an armable request with the action and the delay of the user's setting.
 
         Design: ``docs/plans/2026-11-23-approval-timeout-setting-spec.md`` (§4, §4.1, §5.1).
@@ -1649,9 +1655,16 @@ class BaseAgent(StopOriginMixin):
 
         - A stop runs (rule 3): resolve at once with ``values.deny``, nothing registered.
         - ``wait``: register unarmed, no deadline.
-        - ``deny`` / ``approve``: arm with ``created_at + seconds``. The action is
-          ``deny`` when an interrupt covers the request (rule 1) or the approve block
-          holds (rule 1b), whatever the setting.
+        - ``deny`` / ``approve``: the action is ``deny`` when an interrupt covers the
+          request (rule 1) or the approve block holds (rule 1b), whatever the setting.
+          - Delay ``0`` (added after that spec, described here): resolve at once with
+            that action, nothing registered. So no pending request, no state
+            broadcast, no notification and no timeline event ever shows the request.
+          - Else: arm with ``created_at + seconds``.
+
+        ``for_display`` completes the request with what only a shown request needs
+        (Claude's permission suggestions). It runs only before a registration, so an
+        answer at once pays nothing for it. It must not await.
 
         Everything up to the registration runs without an ``await``, so a caller that
         checks a condition right before this call cannot race an interrupt.
@@ -1670,6 +1683,26 @@ class BaseAgent(StopOriginMixin):
         if timeout.action != "wait":
             covered = self._interrupt_requested_at is not None and values.origin_at <= self._interrupt_requested_at
             action = "deny" if covered or self._approve_blocked or timeout.action == "deny" else "approve"
+            if timeout.immediate:
+                # The only trace of this decision outside the conversation: it names
+                # the interrupt rule that turned the setting's approve into a deny.
+                if action == "approve":
+                    decision = "Approving"
+                elif timeout.action == "deny":
+                    decision = "Denying"
+                elif covered:
+                    decision = "Denying (an interrupt came after the creation of the request)"
+                else:
+                    decision = "Denying (an interrupt forbids the approval until the next message)"
+                with provider_log_context(self.provider):
+                    logger.info(
+                        "[session %s] %s %s request %s%s at once: the approval delay is 0",
+                        self.session_id, decision, request.tool_name, request.request_id,
+                        f" ({values.action_ref})" if values.action_ref else "",
+                    )
+                if action == "approve":
+                    return ArmedOutcome(values.approve, AutoResolution.IMMEDIATE_APPROVE)
+                return ArmedOutcome(values.immediate_deny, AutoResolution.IMMEDIATE_DENY)
             request = replace(
                 request,
                 auto_deny_at=request.created_at + timeout.seconds,
@@ -1677,6 +1710,8 @@ class BaseAgent(StopOriginMixin):
                 auto_deny_delay=timeout.seconds,
             )
             armed_values = values
+        if for_display is not None:
+            request = for_display(request)
         try:
             response = await self._wait_for_pending_request(request, armed_values)
             # Read after the Future resolved: the timer or a release recorded it first.

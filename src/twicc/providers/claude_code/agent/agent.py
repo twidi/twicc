@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Collection, Coroutine
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from claude_agent_sdk import (
@@ -39,7 +39,7 @@ import orjson
 from twicc import backend_stop
 from twicc.agent import AgentInfo, AgentState, BaseAgent, PendingRequest, StateChangeCallback
 from twicc.agent.completion_types import NativeMessageRef
-from twicc.agent.auto_deny import AUTO_DENY_MESSAGE, AUTO_DENY_TOOLS, ArmableValues
+from twicc.agent.auto_deny import AUTO_DENY_MESSAGE, AUTO_DENY_TOOLS, IMMEDIATE_DENY_MESSAGE, ArmableValues
 from twicc.agent.plugin import get_plugin_dir
 from twicc.agent.shell_notice import (
     ClaudeLiveOwners,
@@ -969,25 +969,30 @@ class ClaudeCodeAgent(BaseAgent):
                 )
                 return PermissionResultAllow()
 
-        permission_suggestions = self.get_permission_suggestions(
-            tool_name, input_data, context, untrusted=untrusted
-        )
-
         request = PendingRequest(
             request_id=request_id,
             request_type=request_type,
             tool_name=tool_name,
             tool_input=input_data,
             created_at=time.time(),
-            permission_suggestions=permission_suggestions,
         )
+
+        def with_suggestions(pending: PendingRequest) -> PendingRequest:
+            """Add the suggestions of the form: built only for a request that is shown."""
+            return replace(
+                pending,
+                permission_suggestions=self.get_permission_suggestions(
+                    tool_name, input_data, context, untrusted=untrusted
+                ),
+            )
 
         # Arming (designs docs/plans/2026-10-08-bypass-approval-auto-deny-spec.md
         # and docs/plans/2026-11-23-approval-timeout-setting-spec.md): in
         # bypassPermissions the CLI still prompts for some dangerous actions and
         # nobody is expected to watch, so an unanswered prompt is denied or
         # approved after the delay of the user's approval timeout setting
-        # (``wait`` leaves it unarmed). Only the action tools are armed:
+        # (``wait`` leaves it unarmed; with the delay ``0`` the answer leaves at
+        # once and the prompt is never shown). Only the action tools are armed:
         # questions, plan reviews and any other tool keep waiting. The mode is
         # the one TwiCC last applied, kept exact by ``_mirror_session_set_mode``;
         # an untrusted project never arms.
@@ -1004,10 +1009,13 @@ class ClaudeCodeAgent(BaseAgent):
                     PermissionResultDeny(message=AUTO_DENY_MESSAGE, interrupt=False),
                     PermissionResultAllow(),
                     request.created_at,
+                    PermissionResultDeny(message=IMMEDIATE_DENY_MESSAGE, interrupt=False),
+                    context.tool_use_id,
                 )
-                response = (await self._await_armable_request(request, values)).response
+                outcome = await self._await_armable_request(request, values, for_display=with_suggestions)
+                response = outcome.response
             else:
-                response = await self._await_pending_request(request)
+                response = await self._await_pending_request(with_suggestions(request))
         except asyncio.CancelledError:
             logger.warning(
                 "[session %s] [permission %s] Future cancelled while awaiting (tool=%r)",

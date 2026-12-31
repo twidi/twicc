@@ -714,7 +714,7 @@ export const useSettingsStore = defineStore('settings', {
         },
 
         /**
-         * Set what TwiCC does with an unanswered approval request.
+         * Set what TwiCC does by itself with an armed approval request.
          * @param {'deny'|'approve'|'wait'} value - Invalid values are ignored
          */
         setApprovalTimeoutAction(value) {

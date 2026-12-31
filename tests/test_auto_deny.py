@@ -1,4 +1,4 @@
-"""Auto-deny of unanswered approval requests: the base timer and the wire field.
+"""Automatic answer to armed approval requests: the base timer, the answer at once and the wire field.
 
 Design: ``docs/plans/2026-10-08-bypass-approval-auto-deny-spec.md`` (§4) and
 ``docs/plans/2026-11-23-approval-timeout-setting-spec.md`` (§4, §5.1).
@@ -16,6 +16,7 @@ from twicc.agent.auto_deny import (
     AUTO_DENY_DELAY_SECONDS,
     AUTO_DENY_MESSAGE,
     AUTO_DENY_TOOLS,
+    IMMEDIATE_DENY_MESSAGE,
     ArmableValues,
     AutoResolution,
     auto_deny_remaining,
@@ -29,6 +30,7 @@ from twicc.providers.helpers import AgentSettings
 # Stand for the provider's deny and approve values: the base class never looks inside them.
 DENY = object()
 APPROVE = object()
+IMMEDIATE_DENY = object()
 
 
 class _Agent(BaseAgent):
@@ -83,6 +85,12 @@ def test_the_message_names_no_delay():
     assert "in time" in AUTO_DENY_MESSAGE
     assert "minute" not in AUTO_DENY_MESSAGE and "second" not in AUTO_DENY_MESSAGE
     assert "find another way" in AUTO_DENY_MESSAGE
+
+
+def test_the_immediate_message_does_not_say_that_nobody_answered():
+    assert "in time" not in IMMEDIATE_DENY_MESSAGE and "did not answer" not in IMMEDIATE_DENY_MESSAGE
+    assert "without asking the user" in IMMEDIATE_DENY_MESSAGE
+    assert "find another way" in IMMEDIATE_DENY_MESSAGE
 
 
 def test_the_allow_list_holds_only_action_tools():
@@ -311,7 +319,7 @@ def test_a_passed_deadline_is_sent_as_zero():
 
 
 def _values(origin_at=None):
-    return ArmableValues(DENY, APPROVE, _now() if origin_at is None else origin_at)
+    return ArmableValues(DENY, APPROVE, _now() if origin_at is None else origin_at, IMMEDIATE_DENY, None)
 
 
 @pytest.fixture
@@ -531,3 +539,161 @@ def test_payload_carries_action_and_delay_when_armed():
 
     assert entries["armed"]["auto_action"] == "approve" and entries["armed"]["auto_deny_delay_seconds"] == 30
     assert "auto_action" not in entries["plain"] and "auto_deny_delay_seconds" not in entries["plain"]
+
+
+# ---------------------------------------------------------------------------
+# No delay: the answer leaves before the request is shown anywhere
+# ---------------------------------------------------------------------------
+
+
+def _silent_agent():
+    """An agent that records every signal a registered request would send."""
+    agent = _make_agent()
+    signals = []
+
+    async def notify():
+        signals.append("state")
+
+    agent._notify_state_change = notify
+    agent._completion_awaiting_changed = lambda awaiting: signals.append(("awaiting", awaiting))
+    return agent, signals
+
+
+@pytest.mark.parametrize("action,response,resolution", [
+    ("deny", IMMEDIATE_DENY, AutoResolution.IMMEDIATE_DENY),
+    ("approve", APPROVE, AutoResolution.IMMEDIATE_APPROVE),
+])
+def test_no_delay_answers_at_once_and_shows_nothing(timeout, clock, action, response, resolution):
+    timeout(action, seconds=0)
+    agent, signals = _silent_agent()
+    resolved_at = agent.last_pending_resolved_at
+
+    outcome = clock.run(asyncio.wait_for(agent._await_armable_request(_request(), _values()), 1))
+
+    assert outcome == (response, resolution)
+    assert signals == [] and agent.pending_requests == ()
+    # No wait was open: nothing to close in the timeline, no user-wait to exclude.
+    assert agent.auto_denied_request_ids == set() and agent.last_auto_deny_delay is None
+    assert agent.last_pending_resolved_at == resolved_at
+    assert agent._pending_resolutions == {} and agent._auto_deny_timers == {} and agent._pending_futures == {}
+
+
+def test_wait_ignores_a_stored_zero_delay(timeout, clock):
+    timeout("wait", seconds=0)
+    agent = _make_agent()
+
+    async def run():
+        task = asyncio.create_task(agent._await_armable_request(_request(), _values()))
+        pending = await _registered(agent, task)
+        assert pending.auto_deny_at is None
+        agent.resolve_pending_request(pending.request_id, "user")
+        return await task
+
+    assert clock.run(run()) == ("user", AutoResolution.ANSWERED)
+
+
+def test_immediate_approve_is_a_deny_after_an_interrupt_until_the_next_message(timeout, clock):
+    timeout("approve", seconds=0)
+    agent, signals = _silent_agent()
+    clock.run(agent.note_interrupt_requested(stop=False))
+    del signals[:]
+
+    blocked = clock.run(agent._await_armable_request(_request("r-1"), _values(origin_at=_now() + 1)))
+    assert blocked == (IMMEDIATE_DENY, AutoResolution.IMMEDIATE_DENY)
+    agent._note_external_send()
+    allowed = clock.run(agent._await_armable_request(_request("r-2"), _values(origin_at=_now() + 1)))
+    assert allowed == (APPROVE, AutoResolution.IMMEDIATE_APPROVE)
+    assert signals == []
+
+
+def test_immediate_approve_is_a_deny_for_a_request_created_before_an_interrupt(timeout, clock):
+    timeout("approve", seconds=0)
+    agent = _make_agent()
+    clock.run(agent.note_interrupt_requested(stop=False))
+    # Lift the approve block (rule 1b): only the "covered" rule (rule 1) can deny now.
+    agent._note_external_send()
+
+    outcome = clock.run(agent._await_armable_request(_request(), _values(origin_at=_now() - 60)))
+
+    assert outcome == (IMMEDIATE_DENY, AutoResolution.IMMEDIATE_DENY)
+
+
+@pytest.mark.parametrize("action", ["deny", "approve"])
+def test_a_stop_wins_over_no_delay(timeout, clock, action):
+    timeout(action, seconds=0)
+    agent = _make_agent()
+    clock.run(agent.note_interrupt_requested(stop=True))
+
+    outcome = clock.run(agent._await_armable_request(_request(), _values()))
+
+    assert outcome == (DENY, AutoResolution.RELEASED)
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_an_answer_at_once_never_completes_the_request_for_display(timeout, clock, stop):
+    timeout("deny", seconds=0 if not stop else 100)
+    agent = _make_agent()
+    if stop:
+        clock.run(agent.note_interrupt_requested(stop=True))
+    completed = []
+
+    clock.run(agent._await_armable_request(_request(), _values(), for_display=completed.append))
+
+    assert completed == []
+
+
+@pytest.mark.parametrize("action", ["deny", "wait"])
+def test_a_registered_request_is_completed_for_display(timeout, clock, action):
+    timeout(action, seconds=100)
+    agent = _make_agent()
+
+    async def run():
+        task = asyncio.create_task(agent._await_armable_request(
+            _request(), _values(), for_display=lambda pending: replace(pending, permission_suggestions=["shown"])))
+        pending = await _registered(agent, task)
+        assert pending.permission_suggestions == ["shown"]
+        assert (pending.auto_deny_at is not None) is (action == "deny")
+        agent.resolve_pending_request(pending.request_id, "user")
+        return await task
+
+    assert clock.run(run()) == ("user", AutoResolution.ANSWERED)
+
+
+@pytest.mark.parametrize("action,interrupt,expected", [
+    ("approve", None, "Approving Bash request r-1 at once"),
+    ("deny", None, "Denying Bash request r-1 at once"),
+    ("approve", "blocked", "Denying (an interrupt forbids the approval until the next message) Bash request r-1 at once"),
+    ("approve", "covered", "Denying (an interrupt came after the creation of the request) Bash request r-1 at once"),
+])
+def test_the_log_of_an_answer_at_once_names_its_cause(timeout, clock, monkeypatch, caplog, action, interrupt, expected):
+    # A logging reconfiguration in an earlier test can leave the logger disabled.
+    monkeypatch.setattr(base_agent_module.logger, "disabled", False)
+    timeout(action, seconds=0)
+    agent = _make_agent()
+    origin_at = _now() + 1
+    if interrupt:
+        clock.run(agent.note_interrupt_requested(stop=False))
+    if interrupt == "covered":
+        # The next message lifted the block (rule 1b); the request is older than the interrupt (rule 1).
+        agent._note_external_send()
+        origin_at = _now() - 60
+
+    with caplog.at_level("INFO", logger=base_agent_module.logger.name):
+        clock.run(agent._await_armable_request(_request(), _values(origin_at=origin_at)))
+
+    assert [r.getMessage() for r in caplog.records if "at once" in r.getMessage()] == [
+        f"[session s-1] {expected}: the approval delay is 0",
+    ]
+
+
+def test_the_log_of_an_answer_at_once_names_the_action_of_the_conversation(timeout, clock, monkeypatch, caplog):
+    monkeypatch.setattr(base_agent_module.logger, "disabled", False)
+    timeout("approve", seconds=0)
+    values = _values()._replace(action_ref="toolu_42")
+
+    with caplog.at_level("INFO", logger=base_agent_module.logger.name):
+        clock.run(_make_agent()._await_armable_request(_request(), values))
+
+    assert [r.getMessage() for r in caplog.records if "at once" in r.getMessage()] == [
+        "[session s-1] Approving Bash request r-1 (toolu_42) at once: the approval delay is 0",
+    ]

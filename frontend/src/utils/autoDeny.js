@@ -19,10 +19,12 @@ export const AUTO_DENY_LOCK_MARGIN_MS = 1000
 export const AUTO_DENY_KEEP_TOLERANCE_MS = 500
 
 // The approval timeout setting (spec docs/plans/2026-11-23-approval-timeout-setting-spec.md
-// §3.1). Mirror of src/twicc/approval_timeout.py (the source of truth).
+// §3.1; the zero delay came after that spec). Mirror of src/twicc/approval_timeout.py
+// (the source of truth).
 export const APPROVAL_TIMEOUT_ACTIONS = ['deny', 'approve', 'wait']
 export const DEFAULT_APPROVAL_TIMEOUT_ACTION = 'deny'
-export const APPROVAL_TIMEOUT_SECONDS = [30, 60, 120, 180, 300, 600, 900, 1800, 3600]
+// `0`: no delay. The backend answers at once and never shows the request.
+export const APPROVAL_TIMEOUT_SECONDS = [0, 30, 60, 120, 180, 300, 600, 900, 1800, 3600]
 export const DEFAULT_APPROVAL_TIMEOUT_SECONDS = 120
 
 /**
@@ -42,13 +44,43 @@ export function isApprovalTimeoutSeconds(value) {
 }
 
 /**
- * Localized label of an approval delay: seconds under a minute, hours for a
- * whole number of hours, else minutes.
+ * The delay that a select value stands for, or null. A select value is a
+ * string, and an empty select gives `''` or `null`: `Number()` turns both
+ * into 0, the zero delay. So only the exact text of a delay of the list counts.
+ * @param {*} value - The `value` of the delay select
+ * @returns {number|null}
+ */
+export function approvalTimeoutSecondsFromSelect(value) {
+    return APPROVAL_TIMEOUT_SECONDS.find(seconds => String(seconds) === value) ?? null
+}
+
+/**
+ * What the settings row shows for a rule. With the zero delay the backend
+ * answers at once and never shows the request (`ApprovalTimeout.immediate`,
+ * src/twicc/approval_timeout.py): the prefix of the delay ("If no answer
+ * after") would read wrong before "Immediately", and a hint explains it. `wait`
+ * has no delay at all; its stored delay is kept for a return to deny or approve.
+ * @param {string} action - One of APPROVAL_TIMEOUT_ACTIONS
+ * @param {number} seconds - One of APPROVAL_TIMEOUT_SECONDS
+ * @returns {{delay: boolean, after: boolean, immediateHint: boolean}}
+ */
+export function approvalTimeoutRow(action, seconds) {
+    const delay = action !== 'wait'
+    const immediate = delay && seconds === 0
+    return { delay, after: delay && !immediate, immediateHint: immediate }
+}
+
+/**
+ * Localized label of an approval delay: "immediately" for zero, seconds under
+ * a minute, hours for a whole number of hours, else minutes.
  * @param {number} seconds - One of APPROVAL_TIMEOUT_SECONDS
  * @param {Function} t - vue-i18n `t`
  * @returns {string}
  */
 export function approvalDelayLabel(seconds, t) {
+    if (seconds === 0) {
+        return t('settings.providers.approvalTimeout.delayImmediately')
+    }
     if (seconds < 60) {
         return t('settings.providers.approvalTimeout.delaySeconds', { count: seconds }, seconds)
     }

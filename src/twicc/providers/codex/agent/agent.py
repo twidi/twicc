@@ -12,8 +12,9 @@ elicitations, requestUserInput) through the shared
 reach that bridge depends on the resolved ``permission_mode`` for the session:
 the default ``auto`` mode routes them to the user, ``auto_review`` routes them
 to Codex's reviewer agent. Since Codex ``0.168.0``, ``yolo`` asks before
-dangerous commands (``rm -f`` …); TwiCC denies such a request automatically
-when nobody answers in time, and tells the model why
+dangerous commands (``rm -f`` …); TwiCC answers such a request by itself, per
+the user's approval timeout setting (deny or approve, after a delay without an
+answer or at once), and tells the model why after a deny
 (``docs/plans/2026-11-23-codex-yolo-approval-auto-deny-spec.md``).
 """
 
@@ -58,7 +59,7 @@ from asgiref.sync import sync_to_async
 
 from twicc import backend_stop
 from twicc.agent import AgentInfo, AgentState, BaseAgent, PendingRequest, SendDeliveryError, StateChangeCallback
-from twicc.agent.auto_deny import AUTO_DENY_MESSAGE, ArmableValues, AutoResolution
+from twicc.agent.auto_deny import AUTO_DENY_MESSAGE, IMMEDIATE_DENY_MESSAGE, ArmableValues, AutoResolution
 from twicc.agent.completion_types import NativeMessageRef
 from twicc.agent.semantic_types import ShellExitEvidence
 from twicc.agent.shell_notice import (
@@ -4340,7 +4341,9 @@ class CodexAgent(BaseAgent):
             return {"decision": "decline"}
         outcome = await self._await_armable_request(request, values)
         if outcome.resolution is AutoResolution.TIMER_DENY:
-            self._handle_auto_deny(params, request)
+            self._handle_auto_deny(params, request, immediate=False)
+        elif outcome.resolution is AutoResolution.IMMEDIATE_DENY:
+            self._handle_auto_deny(params, request, immediate=True)
         elif outcome.resolution is AutoResolution.RELEASED:
             # Rule 2 or rule 3: like an interrupt or a kill, no reason is sent.
             self._label_interrupted(params)
@@ -4349,8 +4352,11 @@ class CodexAgent(BaseAgent):
             self._record_decision_outcome(method, params, outcome.response)
         return outcome.response
 
-    def _handle_auto_deny(self, params: dict | None, request: PendingRequest) -> None:
+    def _handle_auto_deny(self, params: dict | None, request: PendingRequest, *, immediate: bool) -> None:
         """Label the auto-denied item and start telling the model why (never awaits).
+
+        ``immediate``: TwiCC denied at once (delay ``0``) instead of after an
+        unanswered delay. Nobody was asked, so the label and the reason say so.
 
         Runs while the SDK reader thread still waits for this handler, so the
         reason is sent from a separate task: an RPC awaited here could never
@@ -4374,13 +4380,21 @@ class CodexAgent(BaseAgent):
             )
             return
         if isinstance(item_id, str) and item_id:
-            self._user_terminated_tool_ids[item_id] = ui_message_text(
-                "TwiCC denied this action automatically: nobody answered in time",
-                "backend.codex.actionAutoDenied",
+            self._user_terminated_tool_ids[item_id] = (
+                ui_message_text(
+                    "TwiCC denied this action automatically, without asking",
+                    "backend.codex.actionDeniedWithoutAsking",
+                )
+                if immediate
+                else ui_message_text(
+                    "TwiCC denied this action automatically: nobody answered in time",
+                    "backend.codex.actionAutoDenied",
+                )
             )
         if not isinstance(thread_id, str) or not thread_id or self._thread is None:
             return
-        task = self._spawn(self._send_auto_deny_reason(thread_id))
+        reason = IMMEDIATE_DENY_MESSAGE if immediate else AUTO_DENY_MESSAGE
+        task = self._spawn(self._send_auto_deny_reason(thread_id, reason))
         self._auto_deny_inject_tasks.add(task)
         task.add_done_callback(self._auto_deny_inject_tasks.discard)
 
@@ -4431,7 +4445,7 @@ class CodexAgent(BaseAgent):
                 item_id, ui_message_text("User interrupted the turn", "backend.codex.turnInterrupted"),
             )
 
-    async def _send_auto_deny_reason(self, thread_id: str) -> None:
+    async def _send_auto_deny_reason(self, thread_id: str, reason: str) -> None:
         """Tell the model on ``thread_id`` why its action was denied (spec §4.2).
 
         The ``decline`` alone already keeps the agent working, so a failure is
@@ -4444,7 +4458,7 @@ class CodexAgent(BaseAgent):
         if self.state == AgentState.DEAD:
             return
         try:
-            await self._thread.inject_message(AUTO_DENY_MESSAGE, role="developer", thread_id=thread_id)
+            await self._thread.inject_message(reason, role="developer", thread_id=thread_id)
         except Exception as exc:
             if isinstance(exc, JsonRpcError) and _V2_SUBAGENT_DIRECT_INPUT_ERROR in (exc.message or ""):
                 logger.debug(
@@ -4548,7 +4562,9 @@ class CodexAgent(BaseAgent):
             return None
         started_at = (params or {}).get("startedAtMs")
         origin_at = started_at / 1000 if isinstance(started_at, int) else request.created_at
-        return ArmableValues({"decision": "decline"}, {"decision": "accept"}, origin_at)
+        # The same ``decline`` at once or after the delay: the reason travels apart (``_handle_auto_deny``).
+        # No action ref: the request id already is Codex's approval or item id.
+        return ArmableValues({"decision": "decline"}, {"decision": "accept"}, origin_at, {"decision": "decline"}, None)
 
     # Item types from ``_items_by_id`` that produce a ``function_call_output``
     # in the JSONL (and therefore can be matched by ``_user_terminated_tool_ids``).
