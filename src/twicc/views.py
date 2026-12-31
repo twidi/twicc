@@ -2602,6 +2602,30 @@ async def standalone_file_content(request):
     return JsonResponse(_with_ui_message(result))
 
 
+async def rst_preview(request):
+    """POST {"source": str} -> {"html": str}: the reStructuredText preview.
+
+    The source comes from the caller, not from a path: a diff view previews a
+    text that is on no disk. The HTML is not sanitized, the frontend does it.
+    """
+    from twicc.rst_content import get_rst_preview
+
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    try:
+        data = orjson.loads(request.body)
+    except orjson.JSONDecodeError:
+        return JsonResponse(ui_error("Invalid JSON", 'backend.request.invalid_json'), status=400)
+    source = data.get("source") if isinstance(data, dict) else None
+    if not isinstance(source, str):
+        return JsonResponse(ui_error("Missing 'source' field", 'backend.request.field_required', {'field': 'source'}), status=400)
+
+    result = await asyncio.to_thread(get_rst_preview, source)
+    if result.get("error"):
+        return JsonResponse(_with_ui_message(result), status=400)
+    return JsonResponse(result)
+
+
 # --- Raw file serving for HTML preview ----------------------------------
 #
 # The Files and Artifacts tabs can render an HTML file inside a sandboxed

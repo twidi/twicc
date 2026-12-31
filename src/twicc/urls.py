@@ -71,6 +71,7 @@ urlpatterns = [
     path("api/directory-download/", views.standalone_directory_download),
     path("api/file-search/", views.standalone_file_search),
     path("api/file-content/", views.standalone_file_content),
+    path("api/rst-preview/", views.rst_preview),
     path("api/file-raw/<str:root_b64>/<path:filepath>", views.standalone_file_raw),
     path("api/file-rename/", views.standalone_file_rename),
     path("api/file-delete/", views.standalone_file_delete),

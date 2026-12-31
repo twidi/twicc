@@ -852,6 +852,7 @@
     "files.preview.scrollTop": "맨 위로 스크롤",
     "files.preview.toggleHtml": "HTML 미리보기 전환",
     "files.preview.toggleMarkdown": "Markdown 미리보기 전환",
+    "files.preview.toggleRst": "reStructuredText 미리보기 전환",
     "files.preview.toggleMermaid": "Mermaid 미리보기 전환",
     "files.preview.toggleTable": "표 미리보기 전환",
     "files.projectIcon.failed": "프로젝트 아이콘을 설정하지 못했습니다.",

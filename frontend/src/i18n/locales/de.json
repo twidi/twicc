@@ -852,6 +852,7 @@
     "files.preview.scrollTop": "Nach oben scrollen",
     "files.preview.toggleHtml": "HTML-Vorschau umschalten",
     "files.preview.toggleMarkdown": "Markdown-Vorschau umschalten",
+    "files.preview.toggleRst": "reStructuredText-Vorschau umschalten",
     "files.preview.toggleMermaid": "Mermaid-Vorschau umschalten",
     "files.preview.toggleTable": "Tabellenvorschau umschalten",
     "files.projectIcon.failed": "Das Projekticon konnte nicht festgelegt werden.",

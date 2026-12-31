@@ -852,6 +852,7 @@
     "files.preview.scrollTop": "Scroll to top",
     "files.preview.toggleHtml": "Toggle HTML preview",
     "files.preview.toggleMarkdown": "Toggle markdown preview",
+    "files.preview.toggleRst": "Toggle reStructuredText preview",
     "files.preview.toggleMermaid": "Toggle Mermaid preview",
     "files.preview.toggleTable": "Toggle table preview",
     "files.projectIcon.failed": "Could not set the project icon.",

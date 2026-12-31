@@ -852,6 +852,7 @@
     "files.preview.scrollTop": "Remonter en haut",
     "files.preview.toggleHtml": "Afficher ou masquer l'aperçu HTML",
     "files.preview.toggleMarkdown": "Afficher ou masquer l'aperçu Markdown",
+    "files.preview.toggleRst": "Afficher ou masquer l'aperçu reStructuredText",
     "files.preview.toggleMermaid": "Afficher ou masquer l'aperçu Mermaid",
     "files.preview.toggleTable": "Afficher ou masquer l'aperçu tableau",
     "files.projectIcon.failed": "Impossible de définir l'icône du projet.",

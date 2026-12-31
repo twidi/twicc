@@ -852,6 +852,7 @@
     "files.preview.scrollTop": "Ir al inicio",
     "files.preview.toggleHtml": "Alternar vista previa de HTML",
     "files.preview.toggleMarkdown": "Alternar vista previa de markdown",
+    "files.preview.toggleRst": "Alternar vista previa de reStructuredText",
     "files.preview.toggleMermaid": "Alternar vista previa de Mermaid",
     "files.preview.toggleTable": "Alternar vista previa de tabla",
     "files.projectIcon.failed": "No se pudo establecer el icono del proyecto.",

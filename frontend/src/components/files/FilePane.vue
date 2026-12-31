@@ -20,6 +20,7 @@ import { dataFormatOf } from '../../utils/dataTree'
 import TablePreview from '../table/TablePreview.vue'
 import ArchivePreview from './ArchivePreview.vue'
 import DocumentPreview from './DocumentPreview.vue'
+import RstPreview from './RstPreview.vue'
 import { isArchivePath } from '../../utils/archiveListing'
 import { formatSize } from '../../utils/formatSize'
 import { artifactDataDirLabel } from '../../homes/homeConfig.js'
@@ -215,7 +216,11 @@ const isMarkdownFile = computed(() => {
     if (!props.filePath) return false
     return /\.(?:md|markdown|mdown|mkd|mkdn)$/i.test(props.filePath)
 })
-const showMarkdownPreview = ref(false)
+// reStructuredText is prose too: it shares the toggle and the container of the
+// Markdown preview.
+const isRstFile = computed(() => /\.rst$/i.test(props.filePath || ''))
+const isProseFile = computed(() => isMarkdownFile.value || isRstFile.value)
+const showProsePreview = ref(false)
 
 // --- SVG preview state ---
 const isSvgFile = computed(() => {
@@ -325,7 +330,7 @@ const isTablePreviewShown = computed(() =>
 // Edit toggle, Save/Revert) are irrelevant and hidden while it's on; only the
 // preview "eye" stays reachable to toggle back to the source.
 const isPreviewing = computed(() =>
-    showMarkdownPreview.value || showSvgPreview.value || showHtmlPreview.value || showMermaidPreview.value
+    showProsePreview.value || showSvgPreview.value || showHtmlPreview.value || showMermaidPreview.value
     || showTreePreview.value || showTablePreview.value
 )
 
@@ -964,7 +969,7 @@ const expandPreviewHost = inject('expandPreviewHost', null)
 // of them is actually rendered. Gates both the wrapper and its toggle, so the
 // expand affordance never shows over the bare code editor.
 const hasActivePreview = computed(() =>
-    (showMarkdownPreview.value && isMarkdownFile.value)
+    (showProsePreview.value && isProseFile.value)
     || showImagePreview.value
     || (showHtmlPreview.value && isHtmlFile.value && !!htmlPreviewSrc.value && !props.diffMode)
     || (showMermaidPreview.value && isMermaidFile.value && !props.diffMode)
@@ -1165,7 +1170,7 @@ watch(() => props.filePath, async (newPath) => {
     // still lets the user switch to raw.
     isEditing.value = false
     const previewOn = props.previewByDefault || props.renderOnly
-    showMarkdownPreview.value = previewOn && isMarkdownFile.value
+    showProsePreview.value = previewOn && isProseFile.value
     showSvgPreview.value = previewOn && isSvgFile.value
     showHtmlPreview.value = previewOn && isHtmlFile.value
     showMermaidPreview.value = previewOn && isMermaidFile.value
@@ -1209,7 +1214,7 @@ watch(() => props.diffReadOnly, (readOnly) => {
 function setEditing(enabled) {
     if (enabled) {
         isEditing.value = true
-        showMarkdownPreview.value = false  // exit preview when entering edit mode
+        showProsePreview.value = false  // exit preview when entering edit mode
         showSvgPreview.value = false       // exit SVG preview when entering edit mode
         showHtmlPreview.value = false      // exit HTML preview when entering edit mode
         showMermaidPreview.value = false   // exit Mermaid preview when entering edit mode
@@ -1332,9 +1337,9 @@ watch(
 // exclusive). The preview "eye" is disabled while there are unsaved changes,
 // so the buffer is always clean here — no revert needed; the saved content
 // simply sits behind the (read-only) preview overlay.
-function toggleMarkdownPreview() {
-    showMarkdownPreview.value = !showMarkdownPreview.value
-    if (showMarkdownPreview.value) isEditing.value = false
+function toggleProsePreview() {
+    showProsePreview.value = !showProsePreview.value
+    if (showProsePreview.value) isEditing.value = false
 }
 
 function toggleSvgPreview() {
@@ -1667,28 +1672,28 @@ function goToNextDiff() {
                     @change="onWordWrapToggle"
                 >{{ $t('files.editor.wrap') }}</wa-switch>
                 <wa-switch
-                    v-if="diffMode && !showMarkdownPreview && !isTreePreviewShown && canSideBySide"
+                    v-if="diffMode && !showProsePreview && !isTreePreviewShown && canSideBySide"
                     :checked="sideBySide"
                     size="small"
                     class="diff-layout-toggle"
                     @change="onSideBySideToggle"
                 >{{ $t('files.editor.sideBySide') }}</wa-switch>
-                <!-- Markdown preview toggle: shown for .md files, including while
+                <!-- Markdown / RST preview toggle: shown for these files, including while
                      editing — but disabled until unsaved changes are saved, since
                      entering the preview leaves edit mode. -->
                 <wa-button
-                    v-if="isMarkdownFile && !renderOnly"
+                    v-if="isProseFile && !renderOnly"
                     size="small"
                     variant="neutral"
-                    :appearance="showMarkdownPreview ? 'filled' : 'outlined'"
+                    :appearance="showProsePreview ? 'filled' : 'outlined'"
                     :disabled="isEditing && isDirty"
                     :id="markdownPreviewButtonId"
                     class="reduced-height"
-                    @click="toggleMarkdownPreview"
+                    @click="toggleProsePreview"
                 >
                     <wa-icon name="eye"></wa-icon>
                 </wa-button>
-                <AppTooltip :for="markdownPreviewButtonId">{{ $t('files.preview.toggleMarkdown') }}</AppTooltip>
+                <AppTooltip :for="markdownPreviewButtonId">{{ $t(isRstFile ? 'files.preview.toggleRst' : 'files.preview.toggleMarkdown') }}</AppTooltip>
                 <!-- SVG preview toggle: shown for .svg files, including while
                      editing — disabled until unsaved changes are saved. -->
                 <wa-button
@@ -1803,9 +1808,18 @@ function goToNextDiff() {
                 class="file-pane-preview"
                 :class="{ 'file-pane-preview--fullscreen': isPreviewFullscreen }"
             >
-                <!-- Markdown preview (when toggled on for .md files) -->
-                <div v-if="showMarkdownPreview && isMarkdownFile" ref="markdownScrollRef" class="markdown-preview-container">
+                <!-- Markdown / RST preview (when toggled on for these files) -->
+                <div v-if="showProsePreview && isProseFile" ref="markdownScrollRef" class="markdown-preview-container">
+                    <!-- A buffer is only converted once it holds this file. -->
+                    <template v-if="isRstFile">
+                        <RstPreview
+                            v-if="diffMode || (loadedFilePath === filePath && !error && !isBinary)"
+                            :key="filePath"
+                            :source="diffMode ? (modifiedContent ?? '') : currentContent"
+                        />
+                    </template>
                     <MarkdownContent
+                        v-else
                         :source="diffMode ? (modifiedContent ?? '') : currentContent"
                         :show-toolbar="false"
                         :show-toc="true"
@@ -1961,7 +1975,7 @@ function goToNextDiff() {
                      natively-scrollable text preview, so it's gated to it. -->
                 <Transition name="scroll-top-fade">
                     <wa-button
-                        v-if="showMarkdownPreview && isMarkdownFile && showScrollTop"
+                        v-if="showProsePreview && isProseFile && showScrollTop"
                         :id="scrollTopButtonId"
                         class="preview-action-btn preview-scroll-top-btn floating-over-text"
                         size="small"
@@ -1973,7 +1987,7 @@ function goToNextDiff() {
                     </wa-button>
                 </Transition>
                 <AppTooltip
-                    v-if="showMarkdownPreview && isMarkdownFile && showScrollTop"
+                    v-if="showProsePreview && isProseFile && showScrollTop"
                     :for="scrollTopButtonId"
                     placement="left"
                 >{{ $t('files.preview.scrollTop') }}</AppTooltip>
@@ -2000,7 +2014,7 @@ function goToNextDiff() {
             <!-- CodeMirror editor — mounted once, never destroyed on file switch -->
             <CodeEditor
                 v-if="!diffMode"
-                v-show="showEditor && !showMarkdownPreview && !showSvgPreview && !showHtmlPreview && !showMermaidPreview && !showTreePreview && !showTablePreview && !hasNoSource"
+                v-show="showEditor && !showProsePreview && !showSvgPreview && !showHtmlPreview && !showMermaidPreview && !showTreePreview && !showTablePreview && !hasNoSource"
                 ref="codeEditorRef"
                 v-model="currentContent"
                 :file-path="filePath"
