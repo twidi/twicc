@@ -280,16 +280,16 @@ const data = JSON.parse(readFileSync(new URL('../data/modelBenchmarks.json', imp
 // Appendix B of the design doc (tolerance 4, square penalty, 2^-d score); the
 // values below follow the tuned model (tolerance 2, 4th-power penalty,
 // 100 / (1 + log2(1 + d)) score) and were computed by an independent script
-// on the 2026-12-12 snapshot (Intelligence Index v5.0.2).
+// on the 2026-12-22 snapshot (Intelligence Index v5.1).
 const REFERENCE_CASES = [
-    ['general', 'cost', 0, 9.67, ['codex gpt-6-luna low', 100], ['codex gpt-6-luna medium', 31]],
-    ['general', 'cost', 50, 47.30, ['codex gpt-6.2-sol medium', 100], ['codex gpt-6.1-sol medium', 93]],
-    ['general', 'cost', 100, 64.77, ['codex gpt-6.3-astra max', 100], ['codex gpt-6.3-astra xhigh', 38]],
-    ['general', 'speed', 50, 47.30, ['codex gpt-6.3-astra medium', 100], ['codex gpt-6.2-astra low', 63]],
-    ['coding', 'cost', 50, 39.69, ['codex gpt-6.1-terra high', 100], ['codex gpt-6.1-sol medium', 68]],
-    ['office', 'cost', 100, 47.05, ['codex gpt-6.3-astra xhigh', 100], ['codex gpt-6.3-astra max', 49]],
-    ['knowledge', 'speed', 0, 40.95, ['codex gpt-6.2-sol low', 100], ['codex gpt-6.3-astra low', 60]],
-    ['science', 'cost', 50, 54.55, ['codex gpt-6.2-sol medium', 100], ['codex gpt-6.2-sol high', 61]],
+    ['general', 'cost', 0, 8.93, ['codex gpt-6-luna low', 100], ['codex gpt-6-luna medium', 31]],
+    ['general', 'cost', 50, 47.10, ['codex gpt-6.2-sol medium', 100], ['codex gpt-6.2-sol high', 80]],
+    ['general', 'cost', 100, 64.82, ['claude_code claude-opus-5-6 max', 100], ['claude_code claude-opus-5-6 xhigh', 36]],
+    ['general', 'speed', 50, 47.10, ['codex gpt-6.3-astra medium', 100], ['claude_code claude-sonnet-5-6 low', 98]],
+    ['coding', 'cost', 50, 42.73, ['codex gpt-6.2-sol medium', 100], ['claude_code claude-sonnet-5-6 low', 90]],
+    ['office', 'cost', 100, 55.05, ['codex gpt-6.3-astra max', 100], ['claude_code claude-sonnet-5-5 max', 62]],
+    ['knowledge', 'speed', 0, 40.95, ['codex gpt-6.2-sol low', 100], ['codex gpt-6.3-astra low', 55]],
+    ['science', 'cost', 50, 44.89, ['codex gpt-6.2-sol high', 100], ['codex gpt-6.2-sol xhigh', 94]],
 ]
 
 test('reproduces the reference cases on the real snapshot', () => {

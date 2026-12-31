@@ -24,8 +24,8 @@ Scores are built from the evaluations published by
 benchmarking site. It measures each model, at each reasoning effort, on
 many evaluations, with the **cost** and **time** of each task.
 
-TwiCC ships a snapshot of these results taken on **2026-12-12**, on
-version 5.0.2 of the Intelligence Index. It is not refreshed automatically.
+TwiCC ships a snapshot of these results taken on **2026-12-22**, on
+version 5.1 of the Intelligence Index. It is not refreshed automatically.
 
 ## The controls
 
@@ -63,8 +63,8 @@ points; a pair far below it loses so many that a low price cannot save it.
   An older model you already selected stays visible and is scored against
   the latest models (at most 100), but never gets the ring nor
   **Auto-select best**.
-- Version 5.0.2 of the Intelligence Index measures only a few older
-  models, often at their highest effort only. Their other cells show **?**.
+- Version 5.1 of the Intelligence Index measures only a few older models.
+  The cells of the others show **?**.
 
 ## Task types
 
@@ -74,7 +74,7 @@ points; a pair far below it loses so many that a low price cannot save it.
 | Coding & terminal | Terminal-Bench 4.1 (agentic coding in a terminal), FrontierCode 2.0 (coding) |
 | Office & knowledge work | AA-Briefcase (knowledge-work deliverables), GDP.pdf (document reasoning) |
 | Automation & tools | AutomationBench-AA (SaaS workflows with tools) |
-| Science & reasoning | HLE Diamond (hard reasoning), CritPt v2 Hard (physics), Terminal-Bench-Science (scientific work in a terminal) |
+| Science & reasoning | HLE Diamond (hard reasoning), FrontierPhysics (physics), Terminal-Bench-Science (scientific work in a terminal) |
 | Factual knowledge | AA-Omniscience (knowledge and hallucination) |
 
 For a type built on several evaluations, the ability is their average

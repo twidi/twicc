@@ -19,8 +19,8 @@ Die Scores basieren auf den Auswertungen von
 Benchmarking-Site. Sie misst jedes Modell, bei jedem Reasoning-Aufwand, in
 vielen Auswertungen, mit den **Kosten** und der **Zeit** jeder Aufgabe.
 
-TwiCC liefert einen Snapshot dieser Ergebnisse mit, erstellt am **2026-12-12**, auf Basis von
-Version 5.0.2 des Intelligence Index. Er wird nicht automatisch aktualisiert.
+TwiCC liefert einen Snapshot dieser Ergebnisse mit, erstellt am **2026-12-22**, auf Basis von
+Version 5.1 des Intelligence Index. Er wird nicht automatisch aktualisiert.
 
 ## Die Regler
 
@@ -57,8 +57,8 @@ Punkte. Ein Paar weit darunter verliert so viele, dass ein niedriger Preis es ni
   auf einer sichtbaren Zelle. Ein bereits ausgewähltes älteres Modell bleibt
   sichtbar und wird gegen die neuesten Modelle bewertet (höchstens 100),
   bekommt aber nie den Ring und nie **Beste automatisch wählen**.
-- Version 5.0.2 des Intelligence Index misst nur wenige ältere Modelle, oft
-  nur mit ihrem höchsten Aufwand. Ihre anderen Zellen zeigen **?**.
+- Version 5.1 des Intelligence Index misst nur wenige ältere Modelle. Die
+  Zellen der übrigen zeigen **?**.
 
 ## Aufgabentypen
 
@@ -68,7 +68,7 @@ Punkte. Ein Paar weit darunter verliert so viele, dass ein niedriger Preis es ni
 | Coding & Terminal | Terminal-Bench 4.1 (agentisches Coding in einem Terminal), FrontierCode 2.0 (Coding) |
 | Büro & Wissensarbeit | AA-Briefcase (Ergebnisse von Wissensarbeit), GDP.pdf (Dokument-Reasoning) |
 | Automatisierung & Tools | AutomationBench-AA (SaaS-Workflows mit Tools) |
-| Wissenschaft & Schlussfolgern | HLE Diamond (schwieriges Reasoning), CritPt v2 Hard (Physik), Terminal-Bench-Science (wissenschaftliche Arbeit in einem Terminal) |
+| Wissenschaft & Schlussfolgern | HLE Diamond (schwieriges Reasoning), FrontierPhysics (Physik), Terminal-Bench-Science (wissenschaftliche Arbeit in einem Terminal) |
 | Faktenwissen | AA-Omniscience (Wissen und Halluzination) |
 
 Bei einem Typ, der auf mehreren Auswertungen beruht, ist die Fähigkeit deren Durchschnitt

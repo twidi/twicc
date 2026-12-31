@@ -9,7 +9,8 @@ import { i18n } from '../i18n/index.js'
  * scoring reference while shown (was: always); no "Based on" detail row;
  * Intelligence Index v5.0 evaluations (was v4.3), 6 task types ("Long
  * documents" dropped: AA-LCR left the index with its cost and time);
- * Terminal-Bench 4.1 (was 4.0) since Intelligence Index v5.0.2.
+ * Terminal-Bench 4.1 (was 4.0) since Intelligence Index v5.0.2;
+ * FrontierPhysics (was CritPt v2 Hard) since Intelligence Index v5.1.
  * Rows come from the frozen Artificial Analysis snapshot
  * (``data/modelBenchmarks.json``). The user picks a task type, a difficulty and
  * whether to favor cost or speed. The difficulty sets a target on the task
@@ -40,7 +41,7 @@ export const PENALTY_EXPONENT = 4
 
 // The Artificial Analysis evaluation keys of a snapshot row, with their display
 // names (the keys drive TASK_TYPES and the data tests; the help page lists the names).
-// The nine evaluations of the Intelligence Index v5.0.
+// The nine evaluations of the Intelligence Index v5.1.
 export const EVAL_LABELS = {
     terminalbench_4_1: 'Terminal-Bench 4.1',
     frontiercode_2_0: 'FrontierCode 2.0',
@@ -48,7 +49,7 @@ export const EVAL_LABELS = {
     gdp_pdf: 'GDP.pdf',
     automationbench_aa: 'AutomationBench-AA',
     hle_diamond: 'HLE Diamond',
-    critpt_v2_hard: 'CritPt v2 Hard',
+    frontierphysics: 'FrontierPhysics',
     terminal_bench_science: 'Terminal-Bench-Science',
     aa_omniscience: 'AA-Omniscience',
 }
@@ -60,7 +61,7 @@ export const TASK_TYPES = [
     { id: 'coding', get label() { return i18n.global.t('session.benchmarks.taskTypes.coding') }, evals: ['terminalbench_4_1', 'frontiercode_2_0'] },
     { id: 'office', get label() { return i18n.global.t('session.benchmarks.taskTypes.office') }, evals: ['aa_briefcase', 'gdp_pdf'] },
     { id: 'automation', get label() { return i18n.global.t('session.benchmarks.taskTypes.automation') }, evals: ['automationbench_aa'] },
-    { id: 'science', get label() { return i18n.global.t('session.benchmarks.taskTypes.science') }, evals: ['hle_diamond', 'critpt_v2_hard', 'terminal_bench_science'] },
+    { id: 'science', get label() { return i18n.global.t('session.benchmarks.taskTypes.science') }, evals: ['hle_diamond', 'frontierphysics', 'terminal_bench_science'] },
     { id: 'knowledge', get label() { return i18n.global.t('session.benchmarks.taskTypes.knowledge') }, evals: ['aa_omniscience'] },
 ]
 
