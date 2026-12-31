@@ -40,8 +40,10 @@ It verifies all six SDK checks from section 12 of
 6. The CLI accepts voluntary reuse of an earlier title.
 
 The diagnostic creates the UUID before the first prompt with `extra_args['session-id']`.
-It also reproduces the unsafe active-session file append in its own disposable transcript.
-The CLI must restore its in-memory title on the next metadata flush.
+It also appends a title behind the active CLI in its own disposable transcript.
+Since Claude Code 2.1.348, the CLI adopts that title and re-appends it on the next metadata flush.
+Earlier versions restored their in-memory title instead.
+A change in this behaviour fails the check: review the title protection before you ship.
 This deliberate diagnostic mutation is not a production publication route.
 Unit fixtures do not replace live CLI evidence.
 Do not weaken attribution to make the diagnostic pass.

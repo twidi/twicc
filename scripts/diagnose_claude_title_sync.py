@@ -134,13 +134,15 @@ async def sdk_probe(root, env, report):
         await rename_running_session(client, session_id, 'TITLE-A')
         await wait_title(path, session_id, 'TITLE-A', boundary)
         passed('initial_creation_idle_control', 'Session identity set before first prompt; ACK plus new title record.')
-        # Reproduce the unsafe external append, then force the active CLI to flush metadata.
+        # Append a title behind the active CLI, then force it to flush metadata. Since CLI 2.1.348 the
+        # CLI adopts that title and re-appends it; earlier CLIs restored their in-memory title.
         with path.open('ab') as stream:
             stream.write(orjson.dumps({'type': 'custom-title', 'sessionId': session_id,
                                       'customTitle': 'EXTERNAL-FILE'}) + b'\n')
+        boundary = len(title_rows(path, session_id))
         await turn(client, 'Reply OK.' + ' ' * 70000)
-        assert title_rows(path, session_id)[-1]['customTitle'] == 'TITLE-A'
-        passed('file_append_reproduction', 'Active CLI metadata restores its title after external append.')
+        await wait_title(path, session_id, 'EXTERNAL-FILE', boundary)
+        passed('file_append_adopted', 'Active CLI adopts and re-appends a title appended behind it.')
         await turn(client, 'Write the integers from 1 to 150, separated by spaces.', 'TITLE-B')
         passed('streaming_control', 'Control during text delta; matching record and completed response.')
         boundary = len(title_rows(path, session_id))
@@ -184,7 +186,7 @@ async def live_report(report):
                 await asyncio.wait_for(sdk_probe(root, env, report), timeout=180)
             except Exception as error:
                 report['checks'].append({'name': 'sdk_probe', 'status': 'FAIL', 'detail': str(error) if isinstance(error, AssertionError) else type(error).__name__})
-                expected = ('initial_creation_idle_control', 'file_append_reproduction', 'streaming_control',
+                expected = ('initial_creation_idle_control', 'file_append_adopted', 'streaming_control',
                             'metadata_reappend', 'wrong_session_rejected', 'old_title_reuse', 'resume')
                 completed = {check['name'] for check in report['checks']}
                 report['checks'].extend({'name': name, 'status': 'INCONCLUSIVE',
