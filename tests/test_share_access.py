@@ -6,6 +6,7 @@ from datetime import timedelta
 
 import orjson
 import pytest
+from asgiref.sync import sync_to_async
 from django.conf import settings as django_settings
 from django.test import AsyncClient
 from django.utils import timezone
@@ -69,7 +70,11 @@ def _share(session, **fields):
 
 
 async def _body(response):
-    return b"".join([chunk async for chunk in response]) if response.streaming else response.content
+    if not response.streaming:
+        return response.content
+    if response.is_async:
+        return b"".join([chunk async for chunk in response])
+    return await sync_to_async(b"".join)(response)
 
 
 def _get(client, share, path):
@@ -80,21 +85,29 @@ def _get(client, share, path):
     return _run(fetch())
 
 
-def _statuses(client, share):
-    """The status of every share route, for each method."""
-    async def fetch():
-        result = {}
-        for route in ROUTES:
-            url = "/" + re.sub(r"<\w+:(\w+)>", lambda match: share.token if match[1] == "token" else ARGUMENTS[match[1]], route)
-            for method in (client.get, client.post):
-                query = "?range=1:1&line=1" if method == client.get else ""
-                result[route, method.__name__] = (
-                    await method(url + query, **({} if method == client.get else
-                                                {"data": b"{}", "content_type": "application/json"}))
-                ).status_code
-        return result
+def _assert_closed(client, share, expected):
+    """Check both methods on every route. Content GETs also require the exact status and password error."""
+    async def check():
+        prefix = f"/share/{share.token}"
+        checked = set()
+        for path in CONTENT:
+            response = await client.get(prefix + path)
+            body = await _body(response)
+            assert response.status_code == expected, path
+            if expected == 401:
+                assert orjson.loads(body) == {"error": "share_password_required"}, path
+            checked.add(prefix + path.partition("?")[0])
 
-    return _run(fetch())
+        arguments = {**ARGUMENTS, "token": share.token}
+        for route in ROUTES:
+            url = "/" + re.sub(r"<\w+:(\w+)>", lambda match: arguments[match[1]], route)
+            if url not in checked:
+                response = await client.get(url + "?range=1:1&line=1")
+                assert response.status_code in (expected, 405), ("GET", route)
+            response = await client.post(url, data=b"{}", content_type="application/json")
+            assert response.status_code in (expected, 405), ("POST", route)
+
+    _run(check())
 
 
 def _login(client, share, password):
@@ -122,34 +135,25 @@ def test_a_closed_link_gives_nothing(client, sessions, state):
         Share.objects.filter(pk=share.pk).delete()
     else:
         Session.objects.filter(pk=share.session_id).update(stale=True)
-    assert {key: status for key, status in _statuses(client, share).items() if status not in (404, 405)} == {}
-    for path in CONTENT:
-        assert _get(client, share, path)[0] == 404, path
+    _assert_closed(client, share, 404)
 
 
 def test_a_password_protects_every_route(client, sessions):
     share = _share(sessions[1], password_hash=hash_password("right"))
     other = _share(sessions[0], password_hash=hash_password("other"))
 
-    def assert_closed():
-        # No route answers, and none tells more than "a password is required".
-        assert {key: s for key, s in _statuses(client, share).items() if s not in (401, 405)} == {}
-        for path in CONTENT:
-            status, body = _get(client, share, path)
-            assert (status, orjson.loads(body)) == (401, {"error": "share_password_required"}), path
-
-    assert_closed()
+    _assert_closed(client, share, 401)
     assert not _login(client, share, "wrong")
-    assert_closed()
+    _assert_closed(client, share, 401)
     # The password of another link opens that link only.
     assert _login(client, other, "other")
     assert _get(client, other, MEDIA)[0] == 200
-    assert_closed()
+    _assert_closed(client, share, 401)
     assert _login(client, share, "right")
     assert b"SECRET" in _get(client, share, MEDIA)[1]
     # A new password closes the link for those who had the old one.
     Share.objects.filter(pk=share.pk).update(password_hash=hash_password("new"))
-    assert_closed()
+    _assert_closed(client, share, 401)
 
 
 def test_a_password_added_then_removed_closes_then_opens_every_file(client, sessions):

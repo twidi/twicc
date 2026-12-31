@@ -211,7 +211,7 @@ def test_an_agent_created_codex_session_keeps_its_origin_after_the_rekey(project
     manager.notify_session_bound = AsyncMock()
     manager._register_and_start = AsyncMock()
     asyncio.run(manager._start_agent(
-        "draft-id", project.id, "/tmp/x", "Work", False, settings=AgentSettings(),
+        "draft-id", project.id, project.directory, "Work", False, settings=AgentSettings(),
     ))
     now = timezone.now()
     ProcessRun.objects.create(provider="codex", session_id="canonical-id", started_at=now, last_state_change_at=now)

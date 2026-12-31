@@ -547,6 +547,7 @@ def test_restricted_transcript_and_direct_access(client, session, mode, monkeypa
         share.options.update(mode="snapshot", frozen_at_line=3)
         share.save(update_fields=["options"])
         assert [row["line_num"] for row in get("items/metadata/").json()] == [1]
+        assert _run(client.get(base + "media/public.png?line=5")).status_code == 404
     else:
         assert [row["line_num"] for row in metadata] == [1, 2, 3, 5]
         assert metadata[2] == {"line_num": 3, "kind": "tool_count"}
