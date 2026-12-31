@@ -100,6 +100,16 @@ artifacts = [
 exclude = [
     "/frontend/public/screenshots",
     "/docs/media",
+    # Hatch reads the root ignore rules. Keep Android's local build and
+    # signing files out of the source archive after a native build.
+    "/android/.signing",
+    "/android/.gradle",
+    "/android/.kotlin",
+    "/android/local.properties",
+    "/android/captures",
+    "/android/dist",
+    "/android/**/*.jks",
+    "/android/**/*.keystore",
 ]
 
 # Build hook (hatch_build.py) runs npm ci + npm run build before packaging so
