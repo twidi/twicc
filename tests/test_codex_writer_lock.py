@@ -13,7 +13,7 @@ import pytest
 from twicc.agent.exceptions import AgentStartError
 from twicc.agent.start_failure import classify_start_failure
 from twicc.core.enums import Provider
-from twicc.core.ui_messages import exception_message, ui_message
+from twicc.core.ui_messages import ui_message
 from twicc.providers.codex.agent.manager import CodexAgentManager
 from twicc.providers.helpers import AgentSettings
 
@@ -26,7 +26,7 @@ def test_writer_conflict_is_a_retryable_start_failure(tmp_path):
     failure = classify_start_failure(error, directory=str(tmp_path), provider=Provider.CODEX)
     assert failure.code == "agent_start_failed"
     assert failure.reason == "session_locked"
-    assert exception_message(failure).ui_message == ui_message("backend.codex.sessionLocked.unknown")
+    assert failure.ui_message == ui_message("backend.codex.sessionLocked.unknown")
     assert THREAD not in str(failure)
 
 
