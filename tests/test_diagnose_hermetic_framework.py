@@ -628,7 +628,8 @@ def _unrestricted_base(cwd):
 
 def test_unrestricted_with_recording_callback(tmp_path):
     from claude_agent_sdk import PermissionResultDeny
-    from claude_agent_sdk.types import CanUseToolShadowedWarning, _configure_can_use_tool
+    from claude_agent_sdk._internal.permissions import configure_can_use_tool
+    from claude_agent_sdk.types import CanUseToolShadowedWarning
 
     original = _unrestricted_base(tmp_path)
     recorded = []
@@ -642,7 +643,7 @@ def test_unrestricted_with_recording_callback(tmp_path):
     assert control.can_use_tool is not None and control.can_use_tool is not original.can_use_tool
     # The callback switches the stdio permission prompt on, as in production.
     with pytest.warns(CanUseToolShadowedWarning):   # the SDK's advisory; measured wrong for the question tool
-        assert _configure_can_use_tool(control).permission_prompt_tool_name == "stdio"
+        assert configure_can_use_tool(control).permission_prompt_tool_name == "stdio"
     decision = asyncio.run(control.can_use_tool("AskUserQuestion", {}, None))
     assert isinstance(decision, PermissionResultDeny) and decision.interrupt and recorded == ["AskUserQuestion"]
 
