@@ -4,7 +4,7 @@
 
 The Codex provider relies on OpenAI's Codex Python SDK (`openai_codex`) plus the Codex CLI binary it drives over JSON-RPC.
 
-- The **SDK** is vendored from the `openai/codex` repository at tag [`rust-v0.177.3`](https://github.com/openai/codex/releases/tag/rust-v0.177.3). A PyPI release (`openai-codex`) exists but currently pins an older runtime version, so we stay on the vendored source to ride a known-good combination with the matching upstream tag.
+- The **SDK** is vendored from the `openai/codex` repository at tag [`rust-v0.180.0`](https://github.com/openai/codex/releases/tag/rust-v0.180.0). A PyPI release (`openai-codex`) exists but currently pins an older runtime version, so we stay on the vendored source to ride a known-good combination with the matching upstream tag.
 - The **CLI binary** is downloaded at first launch from the matching GitHub Release (`openai-codex-cli-bin` wheel), extracted into a shared cache, and pointed at via `CodexConfig(codex_bin=…)`. It is no longer a PyPI dependency: OpenAI stopped publishing stable `openai-codex-cli-bin` wheels on PyPI after `0.136.0` (the wheel is ~122 MB, above practical PyPI quotas), but every tagged stable still ships the same manylinux / macOS wheels as GitHub Release assets. Provisioning lives in `src/twicc/providers/codex/runtime.py`; the download is triggered unconditionally in the background at startup (`OrchestratorRegistry.start_all`) and on demand by `make_codex_config`.
 
 The cache is shared by every checkout on the machine, so bumping `CODEX_VERSION` in a worktree would prune the version the main instance is running on. `TWICC_NO_CODEX_RUNTIME_CLEANUP=1` (set by devctl in worktree mode) downloads without ever pruning, and provisioning re-checks the store on every call so a runtime deleted under a live process is downloaded again.
@@ -98,7 +98,7 @@ Deliberate divergences from the pristine upstream tree. Re-apply them after ever
 
 Assumes the new version is published as a `rust-vX.Y.Z` GitHub tag/Release with the `openai-codex-cli-bin` wheels attached (they still are, even though PyPI stopped receiving stable ones).
 
-1. Pick the release tag matching the upstream version you want, e.g. `rust-v0.177.3`. Verify that `sdk/python/src/openai_codex/` exists at that tag and the GitHub Release carries the 4 platform wheels.
+1. Pick the release tag matching the upstream version you want, e.g. `rust-v0.180.0`. Verify that `sdk/python/src/openai_codex/` exists at that tag and the GitHub Release carries the 4 platform wheels.
 2. Re-vendor the SDK source (extract the `openai_codex` package from the tarball):
    ```bash
    rm -rf src/openai_codex
@@ -145,6 +145,12 @@ Assumes the new version is published as a `rust-vX.Y.Z` GitHub tag/Release with 
    - the warning of `log_retry` in `codex-rs/core/src/responses_retry.rs`: its module path is the log target `codex_core::responses_retry`, its message is `retrying response stream`, and its fields `retries`, `max_retries`, `delay` (a `Duration` in debug form) and `http_status_code` keep their names (the message comes first, then the fields as `name=value`);
    - the `Reconnecting... N/M` message of the `error` notification sent with `willRetry`.
 6. Re-verify the TwiCC MCP server's per-thread config keys (`src/twicc/providers/codex/agent/manager.py`, `_twicc_mcp_server_config`): `url`, `http_headers`, `default_tools_approval_mode`, `tool_timeout_sec`, `startup_timeout_sec` against `codex-rs/config/src/mcp_types.rs`; that the streamable-HTTP MCP client stays un-gated (`codex-rs/codex-mcp/src/connection_manager.rs`); and the `tool_search_always_defer_mcp_tools` feature key (`codex-rs/features/src/lib.rs`) — `Stage::Removed` with `default_enabled: true` since at least 0.144.6, so Codex silently ignores the key and always defers. `_apply_codex_mcp_context_mode` is therefore a harmless no-op: flip `TWICC_MCP_CODEX_DEFER=False` in `src/twicc/mcp/__init__.py` (eager fallback) only if deferral itself regresses, not because the flag disappeared.
+
+   Also check the process-level `--config` keys. Since 0.178, `codex --config … app-server` refuses any key outside Codex's legacy list ("unknown configuration field … for -c/--config") and the app-server does not start. TwiCC passes `model_catalog_json` (`bin.py`), `features.plugins` (`agent/manager.py`), the hermetic keys of `process_overrides` (`hermetic.py`) and the diagnostic's own keys (`scripts/diagnose_hermetic_llm.py`). Run the new binary once with all of them, for example `codex --config KEY=VALUE … app-server --listen stdio:// </dev/null` in a throwaway `CODEX_HOME`, and check that it exits without that error.
+
+   Also check two feature defaults with `codex features list` in a throwaway `CODEX_HOME`:
+   - `rollout_image_blobs` must stay off. When it is on, Codex stores images outside the rollout, and the JSONL keeps an "Image unavailable" picture with a reference. TwiCC does not resolve these references.
+   - `statsig_gates` is on by default since 0.180: OpenAI can switch some options remotely. Hermetic calls turn it off (`FEATURES_OFF` in `hermetic.py`). List the gates the new tag reads (`codex_statsig::Gate::new` in `codex-rs/`). None may change the rollout format.
 7. Run `uv lock`, then `./scripts/build-release.sh` and check the resulting single `py3-none-any` wheel installs and runs locally (first launch downloads the runtime).
 8. Run the hermetic diagnostic: `uv run python scripts/diagnose_hermetic_llm.py --provider all --live --yes`. Do not ship on a `FAIL` or `INCONCLUSIVE`.
 9. After verification, update the local upstream source checkout at

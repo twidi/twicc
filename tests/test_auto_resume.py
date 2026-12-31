@@ -57,7 +57,8 @@ def _series(phase=SCHEDULED, attempt=1, due=NOW + 300, anchor=5, category=UNAVAI
 
 
 @pytest.mark.parametrize("value", ["sessionBudgetExceeded", "apiKeySpendLimitExceeded",
-                                   "projectSpendLimitExceeded", "organizationSpendLimitExceeded"])
+                                   "projectSpendLimitExceeded", "organizationSpendLimitExceeded",
+                                   "gatewaySpendLimitExceeded"])
 def test_codex_spend_limits_block_the_resume(value):
     assert codex_resume_blocked(value)
     assert codex_resume_blocked(CodexErrorInfo.model_validate(value))

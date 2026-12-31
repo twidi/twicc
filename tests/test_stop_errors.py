@@ -32,6 +32,7 @@ def test_a_known_claude_value_wins_over_the_status():
     ("unauthorized", "auth"), ("usageLimitExceeded", "limit"), ("rateLimitExceeded", "limit"),
     ("sessionBudgetExceeded", "limit"), ("apiKeySpendLimitExceeded", "limit"),
     ("projectSpendLimitExceeded", "limit"), ("organizationSpendLimitExceeded", "limit"),
+    ("gatewaySpendLimitExceeded", "limit"),
     ("serverOverloaded", "unavailable"), ("internalServerError", "unavailable"),
     ("flexUnavailable", "unavailable"), ("policyCapacityUnavailable", "unavailable"),
     ("contextWindowExceeded", "context"), ("badRequest", "refused"), ("modelNotFound", "refused"),
@@ -50,7 +51,7 @@ def test_every_codex_enum_member_is_in_the_table():
     known = {member.value for member in CodexErrorInfoValue}
     assert known == {"contextWindowExceeded", "sessionBudgetExceeded", "usageLimitExceeded", "rateLimitExceeded",
                      "apiKeySpendLimitExceeded", "projectSpendLimitExceeded", "organizationSpendLimitExceeded",
-                     "bioPolicy", "flexUnavailable", "serverOverloaded", "modelNotFound", "policyCapacityUnavailable",
+                     "gatewaySpendLimitExceeded", "bioPolicy", "flexUnavailable", "serverOverloaded", "modelNotFound", "policyCapacityUnavailable",
                      "cyberPolicy", "misalignmentPolicyViolation", "tooManyDenials", "internalServerError",
                      "unauthorized", "badRequest", "threadRollbackFailed", "sandboxError", "other"}
 

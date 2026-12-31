@@ -41,7 +41,7 @@ logger = logging.getLogger(__name__)
 FEATURES_OFF: tuple[str, ...] = (
     "hooks", "plugins", "apps", "browser_use", "browser_use_external", "computer_use", "in_app_browser",
     "image_generation", "goals", "memories", "shell_tool", "unified_exec", "multi_agent", "view_image",
-    "skill_search", "tool_suggest", "sleep_tool",
+    "skill_search", "tool_suggest", "sleep_tool", "statsig_gates",
 )
 
 ALLOWED_ITEM_TYPES = frozenset({"userMessage", "agentMessage", "reasoning"})

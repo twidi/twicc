@@ -108,6 +108,7 @@ _CODEX_LIMIT = frozenset({
     "apiKeySpendLimitExceeded",
     "projectSpendLimitExceeded",
     "organizationSpendLimitExceeded",
+    "gatewaySpendLimitExceeded",
 })
 _CODEX_UNAVAILABLE = frozenset({
     "serverOverloaded",
@@ -202,6 +203,7 @@ _CODEX_RESUME_BLOCKED = frozenset({
     "apiKeySpendLimitExceeded",
     "projectSpendLimitExceeded",
     "organizationSpendLimitExceeded",
+    "gatewaySpendLimitExceeded",
 })
 
 

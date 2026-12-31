@@ -18,9 +18,9 @@ def test_process_overrides_contain_every_item_of_the_spec():
         assert item in o
     for name in ("hooks", "plugins", "apps", "browser_use", "browser_use_external", "computer_use",
                  "in_app_browser", "image_generation", "goals", "memories", "shell_tool", "unified_exec",
-                 "multi_agent", "view_image", "skill_search", "tool_suggest", "sleep_tool"):
+                 "multi_agent", "view_image", "skill_search", "tool_suggest", "sleep_tool", "statsig_gates"):
         assert f"features.{name}=false" in o
-    assert len(mod.FEATURES_OFF) == 17
+    assert len(mod.FEATURES_OFF) == 18
     assert not any(x.startswith("mcp_servers") for x in o)
 
 
