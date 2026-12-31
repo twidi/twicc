@@ -72,7 +72,7 @@ async def share_artifact_page(request, ctx):
         ctype = _guess_raw_content_type(abs_root)
         if ctype == "text/html" or _doc_kind(ext, ctype):
             return abs_root, ctype, None
-        return abs_root, ctype, _serve_artifact_file(abs_root, as_document=False)
+        return abs_root, ctype, _serve_artifact_file(request, abs_root, as_document=False)
 
     abs_root, ctype, response = await asyncio.to_thread(resolve)
     if abs_root is None:
@@ -140,7 +140,7 @@ async def share_artifact_doc(request, token):
 async def share_artifact_asset(request, token, asset):
     """A sibling asset (or the raw doc for markdown), confined to the snapshot dir."""
     from twicc.core.services.share_mutation import confined_snapshot_path
-    from twicc.views import _raw_file_response
+    from twicc.views import _inline_range_header, _raw_file_response
 
     if request.method not in ("GET", "HEAD"):
         return HttpResponseNotAllowed(["GET", "HEAD"])
@@ -154,7 +154,9 @@ async def share_artifact_asset(request, token, asset):
         abs_path = confined_snapshot_path(ctx.share.id, asset)
         if abs_path is None:
             return None
-        return _raw_file_response(abs_path)
+        return _raw_file_response(
+            abs_path, head=request.method == "HEAD", range_header=_inline_range_header(request),
+        )
 
     response = await asyncio.to_thread(resolve_and_open)
     if response is None:

@@ -2783,13 +2783,20 @@ def _serve_artifact_file(request, normalized_path: str, *, as_document: bool):
         from twicc.artifacts.broker_html import artifact_html_response
 
         return artifact_html_response(html)
-    # There is no validator for the file served by this route.
-    range_header = (
-        request.headers.get("Range")
-        if request.method == "GET" and "If-Range" not in request.headers
-        else None
+    return _raw_file_response(
+        normalized_path, head=request.method == "HEAD", range_header=_inline_range_header(request),
     )
-    return _raw_file_response(normalized_path, head=request.method == "HEAD", range_header=range_header)
+
+
+def _inline_range_header(request) -> str | None:
+    """Return the ``Range`` header that an inline file response may honour.
+
+    Raw responses carry no validator, so a conditional ``If-Range`` request
+    receives the complete file.
+    """
+    if request.method != "GET" or "If-Range" in request.headers:
+        return None
+    return request.headers.get("Range")
 
 
 async def _raw_serve_response(request, normalized_path: str):

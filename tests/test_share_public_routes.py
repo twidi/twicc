@@ -472,3 +472,22 @@ def test_share_artifact_routes_resolve_paths_off_the_loop(artifact_share, monkey
     calls = watch_path_work(monkeypatch)
     assert _run(client.get(url)).status_code == status
     assert calls == {"hops": 1, "misplaced": []}
+
+
+@pytest.mark.parametrize("path", ["", "clip.mp4"])  # the page, then the asset route
+def test_share_artifact_video_serves_a_byte_range(artifact_share, path):
+    from twicc.paths import get_share_snapshot_dir
+
+    bookmark = artifact_share.artifact_bookmark
+    bookmark.relative_path = "demo/clip.mp4"
+    bookmark.save(update_fields=["relative_path"])
+    (get_share_snapshot_dir(str(artifact_share.id)) / "clip.mp4").write_bytes(b"0123456789")
+
+    async def fetch():
+        resp = await AsyncClient().get(f"/share/{artifact_share.token}/{path}", headers={"Range": "bytes=2-4"})
+        return resp, b"".join([chunk async for chunk in resp.streaming_content])
+
+    resp, body = _run(fetch())
+    assert resp.status_code == 206
+    assert resp["Content-Range"] == "bytes 2-4/10"
+    assert body == b"234"
