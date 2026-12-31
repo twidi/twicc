@@ -10,6 +10,7 @@ import { useCommandRegistry } from '../composables/useCommandRegistry'
 import { useStartupPolling } from '../composables/useStartupPolling'
 import { useComposerDrop } from '../composables/useComposerDrop.js'
 import { HOME_COMPOSER_DROP_TARGET } from '../utils/homeComposer.js'
+import { lastSessionsLocation, lastArtifactsLocation } from '../utils/sidebarViewMemory'
 import ComposerDropOverlay from '../components/message/ComposerDropOverlay.vue'
 import { provideHomeCardCascade } from '../composables/useHomeCardCascade'
 import { useHomesStore } from '../stores/homes'
@@ -44,8 +45,11 @@ const peersStore = usePeersStore()
 const peerSystemConfigured = usePeerSystemConfigured()
 const { openPalette } = useCommandRegistry()
 
+// Same restore-the-last-URL behaviour as ProjectView's rail: return to the
+// exact session / bookmark left behind, else the mode's global root.
 function handleRailSelectMode(mode) {
-    router.push({ name: mode === 'artifacts' ? 'projects-artifacts' : 'projects-all' })
+    const last = mode === 'artifacts' ? lastArtifactsLocation.value : lastSessionsLocation.value
+    router.push(last || { name: mode === 'artifacts' ? 'projects-artifacts' : 'projects-all' })
 }
 
 function openPeerInbox() {

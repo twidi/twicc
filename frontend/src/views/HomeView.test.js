@@ -18,7 +18,7 @@ const [root] = elements(descriptor.template.ast)
 const rail = elements(root).find(node => node.tag === 'SidebarRail')
 
 // Compile the actual setup. Replace browser/store dependencies at their boundaries.
-function setup(storeState = {}, homesState = {}) {
+function setup(storeState = {}, homesState = {}, memory = {}) {
     const routes = []
     const events = []
     const shownHomes = []
@@ -51,6 +51,8 @@ function setup(storeState = {}, homesState = {}) {
             if (options?.immediate) callback(read())
         },
         setShownHome: id => shownHomes.push(id),
+        lastSessionsLocation: ref(memory.sessions ?? null),
+        lastArtifactsLocation: ref(memory.artifacts ?? null),
         shallowRef: ref, provide() {}, HOME_COMPOSER_DROP_TARGET: Symbol('drop'),
         useComposerDrop: () => ({ dragOverType: ref(null), onDragEnter() {}, onDragLeave() {}, onDragOver() {}, onDrop() {} }),
         useI18n: () => ({ t: key => key }),
@@ -100,7 +102,17 @@ test('Home always mounts the existing rail in Home mode without a sidebar', () =
     assert.equal(props['@toggle-sidebar'], undefined)
 })
 
-test('Home rail modes navigate to fresh global session and artifact scopes', () => {
+test('Home rail modes restore the last remembered location of each mode', () => {
+    const sessions = { name: 'session', params: { projectId: 'p', sessionId: 's' }, query: {} }
+    const artifacts = { name: 'project-artifacts', params: { projectId: 'p', bookmarkId: '5' }, query: {} }
+    const { state, routes } = setup({}, {}, { sessions, artifacts })
+    const selectMode = state[attrs(rail)['@select-mode']]
+    selectMode('sessions')
+    selectMode('artifacts')
+    assert.deepEqual(routes, [sessions, artifacts])
+})
+
+test('Home rail modes fall back to global roots without a remembered location', () => {
     assert.ok(rail)
     const { state, routes } = setup()
     const selectMode = state[attrs(rail)['@select-mode']]
