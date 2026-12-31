@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { readFile, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { defineConfig } from 'vite'
@@ -34,6 +35,11 @@ function backendProxy() {
 
 // Optional: allow a custom host for dev tunnels (e.g. ngrok, Cloudflare Tunnel)
 const devAllowedHost = process.env.DEV_HOSTNAME
+
+// The web interface and APK use the version from the same source checkout.
+const androidBuild = readFileSync(new URL('../android/app/build.gradle.kts', import.meta.url), 'utf8')
+const androidVersion = androidBuild.match(/^\s*versionName = "([^"\r\n]+)"\s*$/m)?.[1]
+if (!androidVersion) throw new Error('Missing versionName in android/app/build.gradle.kts')
 
 // Dev-only: embed the browser-companion script in TwiCC's own pages, so a dev
 // instance loaded inside another instance's Browser tab (TwiCC-in-TwiCC)
@@ -90,6 +96,7 @@ export default defineConfig(({ command }) => ({
     // utils/publicAsset.js). Build-only: the dev server does not cache them.
     define: {
         __PUBLIC_ASSETS_VERSION__: JSON.stringify(command === 'build' ? String(Date.now()) : ''),
+        __TWICC_ANDROID_VERSION__: JSON.stringify(androidVersion),
     },
     build: {
         outDir: '../src/twicc/static/frontend',

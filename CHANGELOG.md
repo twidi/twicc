@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Claude Opus 5.6 and Sonnet 5.6** — Anthropic's new Opus and Sonnet models are available for your Claude Code sessions. The model and effort scores now use Intelligence Index v5.1. For fast mode, select Opus 5.5.
 - **Immediate approvals** — In Claude bypass and Codex YOLO modes, TwiCC can now approve or deny dangerous actions at once, without asking you. Pick "Immediately" in Settings → Providers. Thanks to @tchirou for the request.
+- **Android app update reminder** — TwiCC now tells you when to rebuild your Android app and links to the instructions.
 - **reStructuredText preview** — You can now preview `.rst` files as formatted documents with a table of contents.
 
 ### Changed

@@ -12,7 +12,7 @@ const state = { version: '0.4.0', engine: 'GeckoView 159', activeInstanceId: 'a'
     { id: 'a', name: 'Phone', address: 'https://phone.example' },
     { id: 'b', name: 'Computer', address: 'https://computer.example' },
 ] }
-async function load(nativeState = state, forceFixed = false, backendVersion = '1.96.2') {
+async function load(nativeState = state, forceFixed = false, backendVersion = '1.96.2', expectedVersion = state.version) {
     const source = readFileSync(new URL('./AndroidAppMenu.vue', import.meta.url), 'utf8')
     const { descriptor } = parse(source)
     const hooks = {}, calls = [], emitted = []
@@ -26,6 +26,7 @@ async function load(nativeState = state, forceFixed = false, backendVersion = '1
             return native.state
         }
         if (command === 'menuVisibility') return native.visibility
+        if (command === 'closeApp' && native.closeError) throw native.closeError
     } }
     const script = compileScript(descriptor, { id: 'menu' }).content
         .replace(/^import .*$/gm, '').replace('export default', 'const component =')
@@ -37,6 +38,7 @@ async function load(nativeState = state, forceFixed = false, backendVersion = '1
             return { refresh() {}, stop() {} }
         },
         onMounted: fn => { hooks.mount = fn }, onBeforeUnmount: fn => { hooks.unmount = fn },
+        __TWICC_ANDROID_VERSION__: expectedVersion,
         window: { addEventListener() {}, removeEventListener() {}, getComputedStyle: button => ({ visibility: button.visibility }) },
         document,
         setInterval: fn => { hooks.heartbeat = fn; return 1 }, clearInterval() {}, IntersectionObserver: undefined,
@@ -65,6 +67,43 @@ test('ordinary browser renders no Android control and starts no heartbeat', asyn
     assert.doesNotMatch(await html(), /Android app menu|wa-dropdown|wa-dialog/)
     assert.deepEqual(calls.map(([command]) => command), ['getState'])
     assert.equal(hooks.stateChanged, undefined)
+    hooks.unmount()
+})
+test('the exact Android version needs no compatibility warning', async () => {
+    const { ctx, html, hooks } = await load(state)
+    assert.equal(ctx.compatibilityOpen.value, false)
+    assert.doesNotMatch(await html(), /Rebuild the Android app/)
+    hooks.unmount()
+})
+test('an older APK shows the rebuild instructions and explains how to close manually', async () => {
+    const { ctx, html, hooks } = await load(state, false, '1.96.2', '0.5.50')
+    assert.equal(ctx.compatibilityOpen.value, true)
+    const output = await html()
+    assert.match(output, /Installed version: 0\.4\.0\. Expected version: 0\.5\.50\./)
+    assert.match(output, /blob\/v1\.99\.2\/android\/README\.md#build-and-install/)
+    assert.match(output, /recent apps screen/)
+    assert.match(output, /Stay in the app/)
+    assert.doesNotMatch(output, /Close the app/)
+    let prevented = false
+    ctx.preventCompatibilityDismissal({ preventDefault() { prevented = true } })
+    assert.equal(prevented, true)
+    ctx.compatibilityAccepted.value = true
+    await ctx.refreshState()
+    assert.equal(ctx.compatibilityOpen.value, false)
+    hooks.unmount()
+})
+test('a newer APK also warns and can close through the native bridge', async () => {
+    const { ctx, calls, html, hooks, native } = await load({ ...state, version: '0.5.51', capabilities: { closeApp: 1 } }, false, '1.96.2', '0.5.50')
+    assert.equal(ctx.compatibilityOpen.value, true)
+    assert.match(await html(), /Close the app/)
+    assert.doesNotMatch(await html(), /recent apps screen/)
+    native.closeError = new Error('Unavailable')
+    await ctx.closeAndroidApp()
+    assert.match(await html(), /recent apps screen/)
+    assert.equal(ctx.compatibilityOpen.value, true)
+    native.closeError = null
+    await ctx.closeAndroidApp()
+    assert.equal(calls.at(-1)[0], 'closeApp')
     hooks.unmount()
 })
 test('clipboard diagnostics are available only on a supporting Android app', async () => {

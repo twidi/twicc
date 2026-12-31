@@ -22,6 +22,12 @@ const emit = defineEmits(['share'])
 const target = ref(null)
 const railTarget = computed(() => props.forceFixed ? null : target.value)
 const state = ref(null)
+const expectedVersion = __TWICC_ANDROID_VERSION__
+const versionMismatch = computed(() => Boolean(state.value && state.value.version !== expectedVersion))
+const compatibilityAccepted = ref(false)
+const compatibilityOpen = computed(() => versionMismatch.value && !compatibilityAccepted.value)
+const closingApp = ref(false)
+const closeFailed = ref(false)
 const error = ref('')
 const trigger = ref(null)
 const dropdown = ref(null)
@@ -152,6 +158,22 @@ async function send(command, args) {
     }
 }
 
+function preventCompatibilityDismissal(event) {
+    if (compatibilityOpen.value) event.preventDefault()
+}
+
+async function closeAndroidApp() {
+    if (closingApp.value) return
+    closingApp.value = true
+    closeFailed.value = false
+    try {
+        await client.request('closeApp')
+    } catch {
+        closeFailed.value = true
+        closingApp.value = false
+    }
+}
+
 async function refreshState() {
     try { await readState() }
     catch (failure) { if (!disposed) error.value = failure.uiMessage || failure.message }
@@ -217,10 +239,42 @@ async function confirmForceRefresh() {
             <wa-button slot="footer" appearance="plain" @click="confirmDialog.open = false">{{ $t('common.actions.cancel') }}</wa-button>
             <wa-button slot="footer" variant="brand" @click="confirmForceRefresh">{{ $t('navigation.android.refresh') }}</wa-button>
         </wa-dialog>
+        <wa-dialog v-if="versionMismatch" :open="compatibilityOpen" without-header
+            :label="$t('android.compatibility.title')" class="android-compatibility-dialog"
+            @wa-hide.self="preventCompatibilityDismissal">
+            <h2>{{ $t('android.compatibility.title') }}</h2>
+            <p>{{ $t('android.compatibility.description') }}</p>
+            <p>{{ $t('android.compatibility.versions', { installed: state.version, expected: expectedVersion }) }}</p>
+            <i18n-t tag="p" keypath="android.compatibility.rebuild" scope="global">
+                <template #instructions>
+                    <a href="https://github.com/twidi/twicc/blob/v1.99.2/android/README.md#build-and-install" target="_blank" rel="noopener noreferrer">
+                        {{ $t('android.compatibility.instructions') }}
+                    </a>
+                </template>
+            </i18n-t>
+            <wa-callout variant="warning">{{ $t('android.compatibility.warning') }}</wa-callout>
+            <p v-if="state.capabilities?.closeApp !== 1 || closeFailed" class="android-compatibility-manual-close">
+                {{ $t('android.compatibility.manualClose') }}
+            </p>
+            <wa-button v-if="state.capabilities?.closeApp === 1" slot="footer" :loading="closingApp"
+                @click="closeAndroidApp">{{ $t('android.compatibility.closeApp') }}</wa-button>
+            <wa-button slot="footer" variant="brand"
+                @click="compatibilityAccepted = true">{{ $t('android.compatibility.stay') }}</wa-button>
+        </wa-dialog>
     </template>
 </template>
 
 <style scoped>
+.android-compatibility-dialog {
+    --width: min(30rem, calc(100vw - 2rem));
+}
+.android-compatibility-dialog h2 {
+    margin-block-start: 0;
+}
+.android-compatibility-manual-close {
+    margin-block-start: var(--wa-space-m);
+}
+
 .android-app-menu-host {
     display: contents;
 }

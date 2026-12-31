@@ -4,7 +4,7 @@ enum class AppCommand(val wireName: String) {
     GET_STATE("getState"), MENU_VISIBILITY("menuVisibility"), SWITCH_INSTANCE("switchInstance"),
     MANAGE_INSTANCES("manageInstances"), RELOAD("reload"), FORCE_REFRESH("forceRefresh"),
     SERVER_HOME("serverHome"), OPEN_IN_BROWSER("openInBrowser"), COPY_URL("copyUrl"),
-    COPY_TERMINAL_CLIPBOARD_DIAGNOSTICS("copyTerminalClipboardDiagnostics");
+    COPY_TERMINAL_CLIPBOARD_DIAGNOSTICS("copyTerminalClipboardDiagnostics"), CLOSE_APP("closeApp");
     companion object { fun fromWire(value: String): AppCommand? = entries.find { it.wireName == value } }
 }
 

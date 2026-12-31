@@ -617,6 +617,7 @@ class BrowserActivity : Activity() {
             put("androidPush", 1)
             put("share", 1)
             put("copyUrl", 1)
+            put("closeApp", 1)
             if (TerminalClipboardDiagnostics.process.enabled) put("terminalClipboardDiagnostics", 1)
             if (browser?.nativeTtsSupported == true) { put("nativeTts", 1); put("nativeTtsPreferences", 1) }
         })
@@ -671,6 +672,7 @@ class BrowserActivity : Activity() {
                 AppCommand.OPEN_IN_BROWSER -> openExternal(safeUrl)
                 AppCommand.COPY_URL -> copyCurrentUrl()
                 AppCommand.COPY_TERMINAL_CLIPBOARD_DIAGNOSTICS -> copyTerminalClipboardDiagnostics()
+                AppCommand.CLOSE_APP -> finishAffinity()
                 else -> Unit
             }
         }
