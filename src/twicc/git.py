@@ -5,6 +5,7 @@ and file diff retrieval for the Monaco diff editor.
 """
 
 import base64
+import functools
 import os
 import re
 import signal
@@ -243,8 +244,50 @@ def get_current_branch(git_directory: str) -> str | None:
             # Detached HEAD — return abbreviated hash
             return _get_head_hash(git_directory)
     except (subprocess.TimeoutExpired, FileNotFoundError):
-        pass
-    return None
+        return None
+    # HEAD does not resolve: a branch with no commit yet still has a name.
+    return get_unborn_branch(git_directory)
+
+
+def get_unborn_branch(git_directory: str) -> str | None:
+    """Return the current branch when it has no commit yet, else None.
+
+    Right after ``git init`` (or ``git checkout --orphan``), ``HEAD`` names a
+    branch that does not exist yet: ``HEAD`` does not resolve, but
+    ``symbolic-ref`` still gives the branch name.
+    """
+    try:
+        if _run_read_only_git(git_directory, ["rev-parse", "-q", "--verify", "HEAD"]).returncode == 0:
+            return None
+        result = _run_read_only_git(git_directory, ["symbolic-ref", "-q", "--short", "HEAD"])
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+@functools.lru_cache(maxsize=64)
+def _empty_tree_id(git_directory: str) -> str | None:
+    """Id of the empty tree in the repository's object format (SHA-1 or SHA-256).
+
+    The diff base when ``HEAD`` has no commit yet. Cached: the object format
+    of a repository never changes.
+    """
+    try:
+        result = _run_read_only_git(git_directory, ["hash-object", "-t", "tree", os.devnull])
+    except (subprocess.TimeoutExpired, FileNotFoundError):
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+def _unborn_diff_base(git_directory: str) -> str | None:
+    """The empty tree id when the current branch has no commit yet, else None."""
+    if get_unborn_branch(git_directory) is None:
+        return None
+    return _empty_tree_id(git_directory)
 
 
 def get_branches(git_directory: str) -> list[str]:
@@ -774,16 +817,22 @@ def _get_diff_vs_head(git_directory: str) -> _HeadDiff:
     A single ``git diff HEAD --raw --numstat --no-abbrev -z`` — combines staged
     + unstaged changes (the file's total diff against the last commit). The
     ``--raw`` records cost git nothing more (it reads the ``HEAD`` tree anyway)
-    and give each file's ``HEAD`` blob id. Returns empty maps on failure (e.g.
-    a repo with no commits yet).
+    and give each file's ``HEAD`` blob id. When the current branch has no
+    commit yet, the diff is against the empty tree: every tracked file is new.
+    Returns empty maps on failure.
     """
     head_blobs: dict[str, str] = {}
+    args = ["--raw", "--numstat", "--no-abbrev", "-z"]
     try:
-        result = _run_read_only_git(
-            git_directory, ["diff", "HEAD", "--raw", "--numstat", "--no-abbrev", "-z"],
-        )
+        result = _run_read_only_git(git_directory, ["diff", "HEAD", *args])
         if result.returncode != 0:
-            return _HeadDiff({}, {})
+            # Only on failure: a repository with commits pays nothing more.
+            base = _unborn_diff_base(git_directory)
+            if base is None:
+                return _HeadDiff({}, {})
+            result = _run_read_only_git(git_directory, ["diff", base, *args])
+            if result.returncode != 0:
+                return _HeadDiff({}, {})
     except (subprocess.TimeoutExpired, FileNotFoundError):
         return _HeadDiff({}, {})
     numstat = _parse_numstat_z(result.stdout, head_blobs)
@@ -1113,12 +1162,17 @@ def get_git_log(git_directory: str, branch: str | None = None) -> dict:
         raise GitError(ui_message_text("Git is not installed or not in PATH", 'backend.git.not_installed'))
 
     if result.returncode != 0:
+        # ``git log <branch>`` fails on a branch with no commit yet: it has no
+        # history, but its uncommitted changes are still there.
+        if branch and branch == get_unborn_branch(git_directory):
+            return _get_git_log_without_commits(git_directory, branch)
         stderr = result.stderr.strip()
         raise GitError(_git_failed_message("Git log failed", 'backend.git.git_log_failed', stderr))
 
     stdout = result.stdout
     if not stdout.strip():
-        return {"entries": [], "has_more": False}
+        # No commit at all, ``--all`` included: the repository was just created.
+        return _get_git_log_without_commits(git_directory, get_unborn_branch(git_directory))
 
     lines = stdout.strip().split("\n")
 
@@ -1138,6 +1192,25 @@ def get_git_log(git_directory: str, branch: str | None = None) -> dict:
         "head_commit_hash": _get_head_hash(git_directory),
         "index_files": get_index_files(git_directory),
         "branches": get_branches(git_directory),
+    }
+
+
+def _get_git_log_without_commits(git_directory: str, unborn_branch: str | None) -> dict:
+    """The :func:`get_git_log` payload for a history with no commit.
+
+    Same shape as with commits, so the panel still shows the uncommitted
+    changes. The branch with no commit yet has no ref: it is added to the
+    branch list, first, as the current branch.
+    """
+    branches = get_branches(git_directory)
+    if unborn_branch and unborn_branch not in branches:
+        branches.insert(0, unborn_branch)
+    return {
+        "entries": [],
+        "has_more": False,
+        "head_commit_hash": None,
+        "index_files": get_index_files(git_directory),
+        "branches": branches,
     }
 
 
@@ -1361,6 +1434,19 @@ def git_unstage(git_directory: str, file_path: str) -> None:
     except FileNotFoundError:
         raise GitError(ui_message_text("Git is not installed or not in PATH", 'backend.git.not_installed'))
 
+    if result.returncode != 0 and get_unborn_branch(git_directory) is not None:
+        # ``git restore --staged`` reads HEAD, which a branch with no commit
+        # yet does not have. ``git reset`` empties the index entry instead.
+        try:
+            result = subprocess.run(
+                ["git", "-C", git_directory, "reset", "-q", "--", file_path],
+                capture_output=True,
+                text=True,
+                timeout=_GIT_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired:
+            raise GitError(ui_message_text("git restore --staged timed out", 'backend.git.git_restore_staged_timeout'))
+
     if result.returncode != 0:
         stderr = result.stderr.strip()
         raise GitError(_git_failed_message("git restore --staged failed", 'backend.git.git_restore_staged_failed', stderr))
@@ -1550,12 +1636,14 @@ def stream_index_patch(git_directory: str, file_path: str) -> GitProcessStream:
 
     An untracked file has nothing to diff against, so it is compared to
     ``/dev/null`` instead (``--no-index`` exits 1 when the files differ, which
-    is the normal case here and is accepted alongside zero).
+    is the normal case here and is accepted alongside zero). When the current
+    branch has no commit yet, a tracked file is compared to the empty tree.
     """
     validate_path_in_repo(git_directory, file_path)
 
     if is_tracked(git_directory, file_path):
-        return _spawn_git(git_directory, ["diff", "HEAD", "--", file_path])
+        base = _unborn_diff_base(git_directory) or "HEAD"
+        return _spawn_git(git_directory, ["diff", base, "--", file_path])
     return _spawn_git(
         git_directory, ["diff", "--no-index", "--", os.devnull, file_path],
         accepted_returncodes=(0, 1),

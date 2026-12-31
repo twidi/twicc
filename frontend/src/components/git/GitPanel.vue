@@ -30,6 +30,7 @@ import { PROCESS_STATE } from '../../constants'
 import { deriveGitRoots, getWorktreeParent } from '../../utils/projectRoots'
 import { diffTokenFor, indexDiffRecord, shouldRefetchIndexDiff, splitIndexFilesPayload } from '../../utils/gitIndexDiffRefresh.js'
 import { GIT_VALIDATOR_KIND, appliedRecord, canSkipApply, conditionalGitFetch, createGitValidators, validatedBody } from '../../utils/gitConditionalFetch.js'
+import { GIT_PANEL_VIEW, gitPanelView } from '../../utils/gitPanelView.js'
 
 const emit = defineEmits(['navigate', 'index-status'])
 
@@ -173,6 +174,15 @@ watch(() => props.active, (active) => {
 const routeIssueMessage = computed(() =>
     routeRootIssue.value || routeCommitIssue.value || routeFileIssue.value || transientFileNotice.value
 )
+
+/** Top-level view: the content shows even without commits (see utils/gitPanelView.js). */
+const panelView = computed(() => gitPanelView({
+    started: started.value,
+    loading: loading.value,
+    error: error.value,
+    routeIssue: !!routeIssueMessage.value,
+    hasCommits: entries.value.length > 0,
+}))
 
 // ---------------------------------------------------------------------------
 // Git root selector
@@ -1672,13 +1682,13 @@ onMounted(() => {
 <template>
     <div class="git-panel">
         <!-- Loading state -->
-        <div v-if="loading" class="panel-state">
+        <div v-if="panelView === GIT_PANEL_VIEW.LOADING" class="panel-state">
             <wa-spinner></wa-spinner>
             <span>{{ $t('git.panel.loading') }}</span>
         </div>
 
         <!-- Error state -->
-        <div v-else-if="error" class="panel-state">
+        <div v-else-if="panelView === GIT_PANEL_VIEW.ERROR" class="panel-state">
             <wa-callout variant="danger" class="pane-callout">
                 <wa-icon slot="icon" name="circle-exclamation"></wa-icon>
                 <div class="error-content">
@@ -1696,8 +1706,8 @@ onMounted(() => {
             </wa-callout>
         </div>
 
-        <!-- Empty state (no commits) -->
-        <div v-else-if="routeIssueMessage && entries.length === 0" class="panel-state">
+        <!-- Route issue with no commit to show under it -->
+        <div v-else-if="panelView === GIT_PANEL_VIEW.ROUTE_ISSUE" class="panel-state">
             <wa-callout variant="warning" class="pane-callout">
                 <wa-icon slot="icon" name="circle-exclamation"></wa-icon>
                 <i18n-t :keypath="routeIssueMessage.key" scope="global">
@@ -1706,13 +1716,9 @@ onMounted(() => {
             </wa-callout>
         </div>
 
-        <!-- Empty state (no commits) -->
-        <div v-else-if="started && entries.length === 0" class="panel-state">
-            <span class="panel-placeholder">{{ $t('git.panel.empty') }}</span>
-        </div>
-
-        <!-- Main content: header + split panel + git log overlay -->
-        <template v-else-if="entries.length > 0">
+        <!-- Main content: header + split panel + git log overlay.
+             Shown without commits too: the uncommitted changes do not need any. -->
+        <template v-else-if="panelView === GIT_PANEL_VIEW.CONTENT">
             <!-- Header with commit selector -->
             <GitPanelHeader
                 :selected-commit="headerSelectedCommit"
@@ -1996,7 +2002,11 @@ onMounted(() => {
                         <AppTooltip :for="refreshButtonId">{{ $t('git.panel.refresh') }}</AppTooltip>
                     </div>
 
+                    <div v-if="entries.length === 0" class="panel-state">
+                        <span class="panel-placeholder">{{ $t('git.panel.empty') }}</span>
+                    </div>
                     <GitLog
+                        v-else
                         :entries="entries"
                         :current-branch="currentBranch"
                         :head-commit-hash="headCommitHash"
@@ -2271,6 +2281,13 @@ wa-callout {
 }
 
 /* Overlay header */
+
+/* "No commit" placeholder in place of the GitLog component */
+.gitlog-overlay > .panel-state {
+    flex: 1;
+    height: auto;
+    min-height: 0;
+}
 
 .gitlog-overlay-header {
     display: flex;
