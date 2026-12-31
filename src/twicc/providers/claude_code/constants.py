@@ -191,7 +191,7 @@ AGENT_SETTINGS_DESCRIPTIONS: dict[str, dict] = {
         "bypassPermissions": "Skips all permission prompts",
     },
     "fast_mode": {
-        True: "Faster generation, billed on extra usage credits. Tokens cost 6x more (only 2x since 4.8).",
+        True: "Faster generation, billed on extra usage credits. Tokens cost 2x more.",
     },
 }
 
@@ -293,9 +293,23 @@ MODEL_VERSIONS: list[ModelVersion] = [
     ),
     ModelVersion(
         provider=Provider.CLAUDE_CODE,
-        model="opus", version="5.5", full_name="claude-opus-5-5",
+        model="opus", version="5.6", full_name="claude-opus-5-6",
         retirement_date=None,
         latest=True,
+        weight=120,
+        # ``supports_fast=False``: on the Anthropic API, fast mode stops at Opus 5.5.
+        # The CLI then runs Opus 5.6 at standard speed, whatever ``fastMode`` says.
+        provider_extra=ClaudeCodeModelExtra(
+            supports_1m=True, supports_effort_xhigh=True, supports_effort_max=True,
+            supports_fast=False, supports_permission_auto=True,
+            supports_highres_images=True, supports_thinking_disabled=False,
+        ),
+    ),
+    ModelVersion(
+        provider=Provider.CLAUDE_CODE,
+        model="opus", version="5.5", full_name="claude-opus-5-5",
+        retirement_date=None,
+        latest=False,
         weight=110,
         # ``supports_thinking_disabled=False``: unlike Opus 5 (which merely caps
         # effort at ``high`` when thinking is off), Opus 5.5 rejects
@@ -327,7 +341,7 @@ MODEL_VERSIONS: list[ModelVersion] = [
         weight=90,
         provider_extra=ClaudeCodeModelExtra(
             supports_1m=True, supports_effort_xhigh=True, supports_effort_max=True,
-            supports_fast=True, supports_permission_auto=True,
+            supports_fast=False, supports_permission_auto=True,
             supports_highres_images=True, supports_thinking_disabled=True,
         ),
     ),
@@ -339,7 +353,7 @@ MODEL_VERSIONS: list[ModelVersion] = [
         weight=80,
         provider_extra=ClaudeCodeModelExtra(
             supports_1m=True, supports_effort_xhigh=True, supports_effort_max=True,
-            supports_fast=True, supports_permission_auto=True,
+            supports_fast=False, supports_permission_auto=True,
             supports_highres_images=True, supports_thinking_disabled=True,
         ),
     ),
@@ -351,14 +365,14 @@ MODEL_VERSIONS: list[ModelVersion] = [
         weight=70,
         provider_extra=ClaudeCodeModelExtra(
             supports_1m=True, supports_effort_xhigh=False, supports_effort_max=True,
-            supports_fast=True, supports_permission_auto=True,
+            supports_fast=False, supports_permission_auto=True,
             supports_highres_images=False, supports_thinking_disabled=True,
         ),
     ),
     ModelVersion(
         provider=Provider.CLAUDE_CODE,
         model="opus", version="4.5", full_name="claude-opus-4-5-20251101",
-        retirement_date=date(2026, 11, 24),
+        retirement_date=date(2027, 1, 22),
         latest=False,
         weight=60,
         provider_extra=ClaudeCodeModelExtra(
@@ -369,9 +383,21 @@ MODEL_VERSIONS: list[ModelVersion] = [
     ),
     ModelVersion(
         provider=Provider.CLAUDE_CODE,
-        model="sonnet", version="5.5", full_name="claude-sonnet-5-5",
+        model="sonnet", version="5.6", full_name="claude-sonnet-5-6",
         retirement_date=None,
         latest=True,
+        weight=50,
+        provider_extra=ClaudeCodeModelExtra(
+            supports_1m=True, supports_effort_xhigh=True, supports_effort_max=True,
+            supports_fast=False, supports_permission_auto=True,
+            supports_highres_images=True, supports_thinking_disabled=False,
+        ),
+    ),
+    ModelVersion(
+        provider=Provider.CLAUDE_CODE,
+        model="sonnet", version="5.5", full_name="claude-sonnet-5-5",
+        retirement_date=None,
+        latest=False,
         weight=40,
         # ``supports_thinking_disabled=False``: unlike Sonnet 5, Sonnet 5.5
         # rejects ``thinking:{type:disabled}`` — the CLI model catalog flags it

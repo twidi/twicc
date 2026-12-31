@@ -13,10 +13,10 @@ $TWICC info models [--provider <key>] [--include-disabled-providers]
 ```json
 "models": {
   "claude_code": [
-    {"identifier": "opus-5.5", "alias": "opus", "family": "opus", "version": "5.5",
+    {"identifier": "opus-5.6", "alias": "opus", "family": "opus", "version": "5.6",
      "latest": true, "enabled": true, "retirement_date": null,
      "extra": {"supports_1m": true, "supports_effort_xhigh": true, "supports_effort_max": true,
-               "supports_fast": true, "supports_permission_auto": true,
+               "supports_fast": false, "supports_permission_auto": true,
                "supports_highres_images": true, "supports_thinking_disabled": false}}
   ]
 }

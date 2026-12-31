@@ -469,13 +469,12 @@ export class ClaudeCodeHelpers extends BaseProviderHelpers {
      *    doesn't support 1M context.
      * 3. Demote ``effort``: ``MAX`` → ``X_HIGH`` (or ``HIGH`` if xhigh is
      *    also unsupported), then ``X_HIGH`` → ``HIGH`` when unsupported.
-     * 4. Clear ``fastMode`` when the (post-upgrade) model doesn't support it
-     *    (only supported on Opus 4.6+).
+     * 4. Clear ``fastMode`` when the (post-upgrade) model doesn't support it.
      * 5. Demote ``permissionMode === AUTO`` to ``DEFAULT`` when the
      *    (post-upgrade) model doesn't support auto (only Opus 4.6+ /
      *    Sonnet 4.6+).
      * 6. Force ``thinkingEnabled`` on when the (post-upgrade) model can't
-     *    disable thinking (fable family, Opus 5.5, Sonnet 5.5: adaptive thinking is always on).
+     *    disable thinking (fable family, Opus and Sonnet 5.5+: adaptive thinking is always on).
      *
      * Fields not in the input are left absent in the output.
      * ``claudeInChrome`` is passed through.
