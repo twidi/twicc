@@ -224,6 +224,8 @@ def test_turn_openings_restart_the_delay():
         # The bare agent fails to open its turn; its death path would build a
         # ``_notify_state_change`` coroutine that no running loop can await.
         agent._transition_to_dead = AsyncMock()
+        # This synchronous probe has no event loop for the sampling watcher.
+        agent._open_sampling_turn = MagicMock()
         first_step(opener(agent))
         assert agent._shell_notice_idle_since is None
 
