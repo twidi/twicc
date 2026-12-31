@@ -4,7 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). As a small deviation, each release opens with a one-line **Summary** recapping its highlights, and some entries include illustrative screenshots in nested sub-lists.
 
-## [Unreleased]
+## [1.99.2] - 2026-12-31
+
+### Summary
+
+- **v1.99.2: Not the big one, but just what you need** — TwiCC 2 is coming in January. In the meantime, here's Claude Opus 5.6 and Sonnet 5.6, immediate approvals, and some important security fixes. Happy New Year!
 
 ### Added
 
