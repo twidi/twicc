@@ -482,7 +482,8 @@ def test_read_actions_dismiss_only_the_target_sessions(push_server, monkeypatch,
             await asyncio.gather(*list(delivery._tasks))
 
     run_with_direct_writes(scenario)
-    assert [sid for payload in sent for sid in payload['session_ids']] == expected
+    # Each action schedules its own delivery. Check the recipients and their counts in any order.
+    assert sorted(sid for payload in sent for sid in payload['session_ids']) == sorted(expected)
     assert all(payload['type'] == 'twicc.dismiss_sessions' for payload in sent)
     assert all('title' not in payload and 'body' not in payload for payload in sent)
     for payload in sent:

@@ -103,14 +103,26 @@ def test_generator_samples_decoded_effective_current_content(tmp_path):
     db.close()
 
 
-def test_wheel_packages_assets_and_seeds_fresh_database(tmp_path):
+def test_wheel_packages_assets_and_seeds_fresh_database(disk_tmp_path):
     import os
+    import shutil
     import subprocess
     import sys
     import zipfile
 
+    tmp_path = disk_tmp_path
+    # Build with the real package rules, but leave the frontend out of the
+    # build context. Its assets cost more to zip than both Python packages,
+    # and a clean checkout would otherwise run npm ci during a backend test.
+    root = Path(__file__).resolve().parents[1]
+    build = tmp_path / 'build'
+    build.mkdir()
+    for name in ('pyproject.toml', 'hatch_build.py', 'README.md', '.gitignore'):
+        shutil.copyfile(root / name, build / name)
+    shutil.copytree(root / 'src', build / 'src', ignore=shutil.ignore_patterns('__pycache__', 'static'))
     wheel_dir = tmp_path / 'wheels'
-    result = subprocess.run(['uv', 'build', '--wheel', '--out-dir', str(wheel_dir)], capture_output=True, text=True)
+    result = subprocess.run(['uv', 'build', '--wheel', '--out-dir', str(wheel_dir)], cwd=build,
+                            capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     wheel, = wheel_dir.glob('*.whl')
     installed = tmp_path / 'installed'
