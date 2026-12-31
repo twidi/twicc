@@ -133,6 +133,8 @@ class PublicOriginGate:
             logger.debug("WebSocket rejected: Origin does not match the request authority")
             await send({"type": "websocket.close", "code": 4403})
             return
+        # Share the validated Host with HTTP and WebSocket access checks.
+        scope = {**scope, "twicc_authority": authority}
         from twicc.synced_settings import read_routing_settings
 
         try:

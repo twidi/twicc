@@ -52,7 +52,7 @@ INIT = _rpc("initialize", {
 async def _client():
     async with mcp_lifespan():
         transport = httpx.ASGITransport(app=handle_mcp, client=("127.0.0.1", 9999))
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
             yield c
 
 
@@ -369,6 +369,7 @@ def test_json_transport_disconnect_does_not_promise_command_cancellation(monkeyp
                  "scheme": "http", "path": "/mcp", "raw_path": b"/mcp", "query_string": b"",
                  "root_path": "", "server": ("test", 80), "client": ("127.0.0.1", 9999),
                  "headers": [(k.encode(), v.encode()) for k, v in _session_headers("caller").items()]}
+        scope["headers"].append((b"host", b"localhost"))
         async def send(message):
             messages.append(message)
         async with mcp_lifespan():

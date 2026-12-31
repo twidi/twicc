@@ -141,7 +141,9 @@ When you start a session or send messages through TwiCC, it uses the provider SD
 
 The interface is fully usable from a mobile browser. Combined with a tunnel service like [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/), [ngrok](https://ngrok.com/), or [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel), you can access TwiCC from anywhere and interact with Claude Code or Codex from your phone. The tunnel gives TwiCC a **hostname**: the address you open from outside.
 
-> **Important:** by default, when no password is set, TwiCC only accepts connections from the machine it runs on. To reach it from another device — through a tunnel or over your LAN — set a password (see [Configuration](#configuration)). Even then, prefer a tunnel service with its own access control: TwiCC has no built-in access control beyond optional password protection.
+> **Important:** By default, passwordless access requires a direct loopback connection. Use `localhost`, a name ending in `.localhost`, or a literal IP address such as `127.0.0.1` or `[::1]`. Other names, including `.local` names and custom aliases in `/etc/hosts`, require a [password](#password-protection).
+>
+> Set a password before exposing TwiCC through a tunnel or over your LAN. Some tunnels can make remote connections look local. Prefer a tunnel service with its own access control.
 
 > **Tip:** on Android, the author uses [Unexpected Keyboard](https://play.google.com/store/apps/details?id=juloo.keyboard2) for an even better terminal experience — it natively exposes Ctrl, Esc, Tab, and other keys that complement TwiCC's built-in keys bar.
 

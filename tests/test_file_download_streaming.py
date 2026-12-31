@@ -68,7 +68,7 @@ class AsgiCall:
             "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
             "method": method, "scheme": "http", "path": self.path,
             "raw_path": self.path.encode(), "query_string": query.encode(),
-            "root_path": "", "headers": [], "client": ("127.0.0.1", 50000),
+            "root_path": "", "headers": [(b"host", b"localhost")], "client": ("127.0.0.1", 50000),
             "server": ("127.0.0.1", 3500),
         }
         self.task = asyncio.create_task(app(self.scope, self.inbound.get, self.send))

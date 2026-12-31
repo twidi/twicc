@@ -1,10 +1,4 @@
-"""Local-only access gating for an *unprotected* TwiCC instance.
-
-When no password is configured, TwiCC has no way to authenticate anyone, so it
-must not be silently reachable over the network. These helpers decide whether
-an incoming request / WebSocket connection is a *direct local* one (loopback
-peer, no proxy in front) and — combined with the password / opt-out settings —
-whether a non-local request to an unprotected instance must be refused.
+"""Direct local access for passwordless instances and the dev-worktree bypass.
 
 The IP classification reuses ``twicc.artifacts.proxy.classify_ip`` (the same
 loopback / lan / public logic the artifact network broker uses for host
@@ -14,16 +8,19 @@ Trust model — deliberately the **opposite** of ``views._get_client_ip``: that
 helper *trusts* forwarding headers to recover the real client IP for
 rate-limiting; here we must never let a header *grant* access. A connection
 counts as local only when the raw TCP peer is loopback **and** no forwarding
-header is present, so a forged ``X-Forwarded-For`` can only ever push the
-decision toward refusal (fail-safe), and a reverse proxy / tunnel in front
-(which adds such a header) is correctly treated as remote.
+header is present. DNS rebinding can satisfy both conditions, even with a
+matching browser Origin. Only IP literals and localhost names qualify for
+local access. Never resolve a supplied hostname to decide whether to trust it.
 """
 
 from __future__ import annotations
 
+import re
+
 from django.conf import settings
 
 from twicc.artifacts.proxy import classify_ip
+from twicc.core.services.origin_policy import RequestAuthority, parse_request_authority, request_authority_from_scope
 
 # Presence of any of these means the request transited a proxy / tunnel, so a
 # loopback TCP peer no longer implies a local client. Mirrors the set consulted
@@ -58,23 +55,45 @@ def _ip_is_loopback(ip: str) -> bool:
         return False
 
 
+_NUMERIC_HOST = re.compile(r"[0-9.]+")
+
+
+def _host_allows_local_access(authority: RequestAuthority | None) -> bool:
+    if authority is None:
+        return False
+    host = authority.hostname
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    # parse_request_authority already validated these as IPv6 or IPv4
+    # literals and removed brackets and port. Never apply this to raw Host.
+    return ":" in host or _NUMERIC_HOST.fullmatch(host) is not None
+
+
 def request_is_local(request) -> bool:
-    """Whether an HTTP request is a direct loopback connection (no proxy)."""
+    """Check the HTTP peer, forwarding headers and validated Host."""
     for key in _FORWARDING_META_KEYS:
-        if request.META.get(key):
+        if key in request.META:
             return False
-    return _ip_is_loopback(request.META.get("REMOTE_ADDR", ""))
+    if not _ip_is_loopback(request.META.get("REMOTE_ADDR", "")):
+        return False
+    # Direct Django callers may not have passed through PublicOriginGate.
+    scope = getattr(request, "scope", None)
+    authority = scope.get("twicc_authority") if scope is not None else None
+    if authority is None:
+        authority = parse_request_authority(request.META.get("HTTP_HOST", ""))
+    return _host_allows_local_access(authority)
 
 
 def scope_is_local(scope) -> bool:
-    """Whether an ASGI (WebSocket) connection is a direct loopback one."""
+    """Check the ASGI peer, forwarding headers and validated Host."""
     for name, _value in scope.get("headers") or ():
         if name in _FORWARDING_HEADER_NAMES:
             return False
     client = scope.get("client")
-    if not client:
+    if not client or not _ip_is_loopback(client[0]):
         return False
-    return _ip_is_loopback(client[0])
+    authority = scope.get("twicc_authority") or request_authority_from_scope(scope)
+    return _host_allows_local_access(authority)
 
 
 def _unprotected_and_not_opted_out() -> bool:

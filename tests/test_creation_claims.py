@@ -405,6 +405,7 @@ def test_active_processes_snapshot_is_built_after_state_enrichment():
         helper = SimpleNamespace(enrich_agent_state=AsyncMock(side_effect=enrich_provider))
         comm = WebsocketCommunicator(WSConsumer.as_asgi(), "/ws/?subscribe=active_processes")
         comm.scope["client"] = ("127.0.0.1", 43210)
+        comm.scope["headers"] = [(b"host", b"localhost")]
         with (
             patch("twicc.asgi.get_agent_manager_registry", return_value=registry),
             patch("twicc.asgi.get_bulk_session_and_project_display", side_effect=enrich),

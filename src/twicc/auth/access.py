@@ -25,15 +25,12 @@ Three conditions, ALL required:
    value can override the process environment — buys nothing: ``~/.twicc`` is
    not a worktree, and a released install has no ``.git`` at all.
 3. The request is a DIRECT LOOPBACK one, per the fail-safe classifier of
-   :mod:`twicc.auth.local_access`: loopback TCP peer **and** no forwarding
-   header. Any proxy or tunnel in front adds one, so remote access keeps
-   asking for the password — including the same worktree reached through its
-   own tunnel.
+   :mod:`twicc.auth.local_access`: loopback TCP peer, no forwarding header,
+   and a Host that is an IP literal, localhost or a subdomain of localhost.
 
 Known limitation, inherited from that shared classifier and accepted: a tunnel
-that adds NO forwarding header (a raw ``ssh -L`` port-forward) presents as
-loopback. It is the same trust model the no-password remote gate already runs
-on, and it is confined to a dev worktree.
+that adds NO forwarding header (a raw ``ssh -L`` port-forward) and presents
+an allowed Host can still look local.
 """
 
 from __future__ import annotations

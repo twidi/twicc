@@ -173,6 +173,7 @@ SECRET_KEY = "test-secret-key"
 # the developer's local ``.env`` via :mod:`twicc.settings`, which would make
 # every test that hits the HTTP stack require an authenticated session.
 TWICC_PASSWORD_HASH = ""
+TWICC_ALLOW_INSECURE_REMOTE = False
 
 # Same reasoning for the dev-worktree bypass: a suite run from a worktree
 # inherits devctl's variable, and a test asserting a refusal would silently

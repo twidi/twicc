@@ -45,6 +45,7 @@ def _communicator(subscribe=None):
     # ``client`` reads as remote. Without this the consumer answers
     # ``auth_failure`` and closes before sending anything.
     comm.scope["client"] = ("127.0.0.1", 43210)
+    comm.scope["headers"] = [(b"host", b"localhost")]
     return comm
 
 

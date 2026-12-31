@@ -23,7 +23,7 @@ async def authenticated_cookie(password):
 
 async def socket(headers=(), client=('127.0.0.1', 123)):
     comm = WebsocketCommunicator(SessionMiddlewareStack(native_consumer.NativeTtsConsumer.as_asgi()),
-                                '/ws/tts/', headers=list(headers))
+                                '/ws/tts/', headers=[(b'host', b'localhost'), *headers])
     comm.scope['client'] = client
     return comm
 
@@ -272,7 +272,7 @@ async def test_ordinary_ui_socket_keeps_its_unversioned_heartbeat(settings):
     from twicc.asgi import application
     settings.TWICC_PASSWORD_HASH = ''
     comm = WebsocketCommunicator(application, '/ws/?subscribe=active_processes',
-                                 headers=[(b'host', b'testserver')])
+                                 headers=[(b'host', b'localhost')])
     comm.scope['client'] = ('127.0.0.1', 123)
     comm.scope['root_path'] = ''
     assert (await comm.connect())[0]

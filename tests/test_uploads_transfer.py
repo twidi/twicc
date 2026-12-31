@@ -118,6 +118,7 @@ class AsgiCall:
         self.inbound = asyncio.Queue()
         self.sent = []
         hdrs = dict(headers if headers is not None else TUS)
+        hdrs.setdefault("Host", "localhost")
         if content_length and body:
             hdrs.setdefault("Content-Length", str(len(body)))
         path = f"/api/uploads/{upload_id}/"

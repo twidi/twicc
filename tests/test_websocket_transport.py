@@ -326,7 +326,7 @@ async def real_consumer(monkeypatch, settings, *, remote=False, send=None, subsc
     monkeypatch.setattr("channels.consumer.get_channel_layer", lambda alias: layer)
     consumer = WSConsumer()
     scope = {"type": "websocket", "path": "/ws/", "query_string": b"subscribe=" + subscribe,
-             "headers": [], "client": ("203.0.113.1" if remote else "127.0.0.1", 1234)}
+             "headers": [(b"host", b"localhost")], "client": ("203.0.113.1" if remote else "127.0.0.1", 1234)}
     task = asyncio.create_task(consumer(scope, wire.receive, send or wire.send))
     wire.put({"type": "websocket.connect"})
     try:

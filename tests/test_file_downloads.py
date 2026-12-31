@@ -392,6 +392,7 @@ def test_unicode_empty_session_download(client, repo, download):
     # Supply the decoded ASGI scope to preserve the Unicode filename.
     response = _request(client, url, scope={
         "method": "GET", "path": url.partition("?")[0], "query_string": f"download={download}",
+        "headers": [(b"host", b"localhost")],
     })
     assert response.status_code == 200
     assert response["Content-Disposition"] == "attachment; filename*=utf-8''r%C3%A9sum%C3%A9.html"

@@ -284,7 +284,7 @@ def test_the_endpoint_publishes_the_token_id_and_the_tool_runs_under_its_origin(
     async def scenario():
         async with mcp_lifespan():
             transport = httpx.ASGITransport(app=handle_mcp, client=("127.0.0.1", 9999))
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
                 response = await client.post("/mcp", headers=headers, json={
                     "jsonrpc": "2.0", "id": 1, "method": "tools/call",
                     "params": {"name": "workspaces", "arguments": {}},

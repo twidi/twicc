@@ -155,6 +155,7 @@ def test_process_state_of_an_unspawned_session_has_no_chain(project):
 def _communicator():
     comm = WebsocketCommunicator(WSConsumer.as_asgi(), "/ws/?subscribe=active_processes")
     comm.scope["client"] = ("127.0.0.1", 43210)
+    comm.scope["headers"] = [(b"host", b"localhost")]
     return comm
 
 

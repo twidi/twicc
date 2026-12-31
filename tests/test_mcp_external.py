@@ -335,6 +335,7 @@ def test_owner_manager_requires_owner_and_custom_header(settings):
     )
     remote = Client(REMOTE_ADDR="203.0.113.10")
     assert remote.get("/api/mcp/").status_code == 403
+    assert owner.get("/api/mcp/", HTTP_HOST="untrusted.example").status_code == 403
 
 
 def test_external_identity_never_falls_back_to_pid(monkeypatch):
@@ -539,6 +540,8 @@ def test_origin_gate_preserves_direct_local_mcp(path):
             )
             assert response.status_code == 200
             assert "whoami" in {tool["name"] for tool in response.json()["result"]["tools"]}
+            # The MCP host list stays narrower than the UI's local host list.
+            assert (await c.post(path, headers={"Host": "ui.localhost"})).status_code == 404
 
     asyncio.run(run())
 

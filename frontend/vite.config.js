@@ -26,6 +26,12 @@ export const injectRecoveryMessages = {
 // Backend port for proxy (passed by devctl.py via environment)
 const backendPort = process.env.BACKEND_PORT || '3500'
 
+// Both local access and origin routing depend on the browser's Host.
+// Vite's string shorthand would replace it with localhost.
+function backendProxy() {
+    return { target: `http://localhost:${backendPort}`, changeOrigin: false }
+}
+
 // Optional: allow a custom host for dev tunnels (e.g. ngrok, Cloudflare Tunnel)
 const devAllowedHost = process.env.DEV_HOSTNAME
 
@@ -106,25 +112,16 @@ export default defineConfig(({ command }) => ({
     server: {
         allowedHosts: devAllowedHost ? [devAllowedHost] : [],
         proxy: {
-            '/api': `http://localhost:${backendPort}`,
-            '/rpc': `http://localhost:${backendPort}`,
-            '/artifacts': `http://localhost:${backendPort}`,
-            '/project-icons': `http://localhost:${backendPort}`,
-            // Peer-instance endpoints (Bearer-auth API): a dev hostname can
-            // then serve as `peerBaseUrl`, so two dev instances can pair. The
-            // origin gate routes on the raw Host header, so it must NOT be
-            // rewritten to the proxy target (the string shorthand implies
-            // `changeOrigin: true`).
-            '/peer': { target: `http://localhost:${backendPort}`, changeOrigin: false },
-            // Preserve the dedicated MCP host for OAuth and origin routing.
-            '^/mcp(?:/|$|\\?)': { target: `http://localhost:${backendPort}`, changeOrigin: false },
-            '^/\\.well-known/oauth-(?:protected-resource/mcp|authorization-server/mcp/oauth)(?:$|\\?)': {
-                target: `http://localhost:${backendPort}`,
-                changeOrigin: false,
-            },
+            '/api': backendProxy(),
+            '/rpc': backendProxy(),
+            '/artifacts': backendProxy(),
+            '/project-icons': backendProxy(),
+            '/peer': backendProxy(),
+            '^/mcp(?:/|$|\\?)': backendProxy(),
+            '^/\\.well-known/oauth-(?:protected-resource/mcp|authorization-server/mcp/oauth)(?:$|\\?)': backendProxy(),
             // The broker shim, injected into backend-served artifact iframes.
-            '/_twicc': `http://localhost:${backendPort}`,
-            '/ws': { target: `ws://localhost:${backendPort}`, ws: true }
+            '/_twicc': backendProxy(),
+            '/ws': { target: `ws://localhost:${backendPort}`, ws: true, changeOrigin: false }
         }
     }
 }))

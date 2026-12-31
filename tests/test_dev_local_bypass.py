@@ -9,7 +9,7 @@ import asyncio
 
 import pytest
 from django.conf import settings as django_settings
-from django.test import AsyncClient
+from django.test import AsyncClient, AsyncRequestFactory, RequestFactory
 
 from twicc.auth import access
 
@@ -45,11 +45,11 @@ class FakeRequest:
     """Minimal stand-in for the attributes the locality classifier reads."""
 
     def __init__(self, remote_addr="127.0.0.1", **extra_meta):
-        self.META = {"REMOTE_ADDR": remote_addr, **extra_meta}
+        self.META = {"REMOTE_ADDR": remote_addr, "HTTP_HOST": "localhost", **extra_meta}
 
 
-def local_scope(client=("127.0.0.1", 51234), headers=()):
-    return {"client": client, "headers": list(headers)}
+def local_scope(client=("127.0.0.1", 51234), headers=(), host="localhost"):
+    return {"client": client, "headers": [(b"host", host.encode()), *headers]}
 
 
 # ── The gate itself ─────────────────────────────────────────────────────────
@@ -100,6 +100,33 @@ def test_loopback_request_is_allowed(worktree, bypass_asked, password_set):
     assert access.request_allowed(FakeRequest(), None, None) is True
 
 
+@pytest.mark.parametrize("host,allowed", [
+    ("TWICC.Localhost:5173", True),
+    ("127.0.0.1:3500", True),
+    ("127.0.0.2:3500", True),
+    ("192.168.1.10:3500", True),
+    ("[::1]:3500", True),
+    ("twicc.local:3500", False),
+    ("localhost.example", False),
+    ("notlocalhost", False),
+    ("127.0.0.1.example", False),
+    ("999.1.1.1", False),
+    ("[::1].example", False),
+    ("localhost:bad", False),
+    ("", False),
+])
+def test_local_bypass_requires_a_safe_host(worktree, bypass_asked, password_set, host, allowed):
+    assert access.request_allowed(FakeRequest(HTTP_HOST=host), None, None) is allowed
+    assert access.scope_allowed(local_scope(host=host), None, None) is allowed
+
+
+def test_missing_host_never_grants_bypass(worktree, bypass_asked, password_set):
+    request = FakeRequest()
+    del request.META["HTTP_HOST"]
+    assert not access.request_allowed(request, None, None)
+    assert not access.scope_allowed({"client": ("127.0.0.1", 51234)}, None, None)
+
+
 def test_remote_request_is_refused(worktree, bypass_asked, password_set):
     assert access.request_allowed(FakeRequest(remote_addr="192.168.1.20"), None, None) is False
 
@@ -116,6 +143,14 @@ def test_tunnelled_request_is_refused(worktree, bypass_asked, password_set, head
     request = FakeRequest(**{header: "203.0.113.9"})
 
     assert access.request_allowed(request, None, None) is False
+
+
+def test_empty_forwarding_header_prevents_local_bypass(worktree, bypass_asked, password_set):
+    for value in ("", None):
+        request = FakeRequest(HTTP_X_FORWARDED_FOR=value)
+        assert not access.request_allowed(request, None, None)
+    scope = local_scope(headers=[(b"x-forwarded-for", b"")])
+    assert not access.scope_allowed(scope, None, None)
 
 
 def test_loopback_websocket_is_allowed(worktree, bypass_asked, password_set):
@@ -179,6 +214,19 @@ def bypassing_worktree(password_only, settings):
 TUNNEL = {"headers": {"x-forwarded-for": "203.0.113.9"}}
 
 
+def test_django_factories_only_replace_the_default_host():
+    for factory_class in (RequestFactory, AsyncRequestFactory):
+        assert factory_class().get("/").META["HTTP_HOST"] == "localhost"
+        factory = factory_class(headers={"Host": "default.example"})
+        assert factory.get("/").META["HTTP_HOST"] == "default.example"
+        for host in ("testserver", "custom.example"):
+            assert factory.get("/", headers={"Host": host}).META["HTTP_HOST"] == host
+
+    # A caller building its own ASGI scope supplies every Host explicitly.
+    raw = AsyncRequestFactory().request(path="/", headers=[(b"host", b"testserver")])
+    assert raw.META["HTTP_HOST"] == "testserver"
+
+
 def test_middleware_stops_a_loopback_api_request_without_the_bypass(password_only):
     """The control that makes the next test meaningful: the gate IS in the chain."""
     response = asyncio.run(AsyncClient().get("/api/no-such-endpoint/"))
@@ -191,6 +239,12 @@ def test_middleware_lets_a_loopback_api_request_through(bypassing_worktree):
     response = asyncio.run(AsyncClient().get("/api/no-such-endpoint/"))
 
     assert response.status_code == 404
+
+
+def test_middleware_refuses_explicit_testserver_host(bypassing_worktree):
+    client = AsyncClient(headers={"Host": "testserver"})
+    response = asyncio.run(client.get("/api/no-such-endpoint/"))
+    assert response.status_code == 401
 
 
 def test_middleware_still_stops_a_tunnelled_api_request(bypassing_worktree):

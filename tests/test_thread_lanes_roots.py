@@ -50,7 +50,7 @@ def _lane_names() -> list[str]:
 def _ui_socket():
     from twicc.asgi import application
 
-    comm = WebsocketCommunicator(application, "/ws/?subscribe=active_processes", headers=[(b"host", b"testserver")])
+    comm = WebsocketCommunicator(application, "/ws/?subscribe=active_processes", headers=[(b"host", b"localhost")])
     comm.scope["client"] = ("127.0.0.1", 1)
     comm.scope["root_path"] = ""
     return comm
@@ -257,6 +257,7 @@ async def test_handle_mcp_runs_on_an_mcp_lane(lane_db, monkeypatch):
 
     monkeypatch.setattr(server, "execute_prepared", execute)
     headers = [
+        (b"host", b"localhost"),
         (b"content-type", b"application/json"),
         (b"accept", b"application/json, text/event-stream"),
         (b"authorization", f"Bearer {identity.mint_session_token('caller')}".encode()),

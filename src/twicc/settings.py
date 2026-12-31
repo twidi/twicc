@@ -199,8 +199,8 @@ TWICC_ALLOW_INSECURE_REMOTE = os.environ.get("TWICC_ALLOW_INSECURE_REMOTE", "").
 # so its login session never survives a re-creation). Set by devctl in worktree
 # mode; asserting it is NOT enough — twicc.auth.access also requires the data
 # dir to really be a git worktree, and a request the fail-safe classifier of
-# twicc.auth.local_access calls local (loopback peer, no forwarding header), so
-# a tunnel keeps asking for the password. Never set this in a .env.
+# twicc.auth.local_access calls local (loopback peer, no forwarding header,
+# allowed Host). Never set this in a .env.
 TWICC_DEV_LOCAL_BYPASS = os.environ.get("TWICC_DEV_LOCAL_BYPASS", "").strip().lower() in ("1", "true", "yes")
 
 # Start the statistics consumer with the DB writer (read when the writer loop starts; tests turn it off).

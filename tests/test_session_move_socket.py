@@ -34,7 +34,7 @@ class Browser:
         self.ws.close = AsyncMock()
         self.ws.channel_layer = AsyncMock()
         self.ws.channel_name = secrets.token_hex(16)
-        self.ws.scope = {"query_string": b"", "client": ("127.0.0.1", 1234), "headers": []}
+        self.ws.scope = {"query_string": b"", "client": ("127.0.0.1", 1234), "headers": [(b"host", b"localhost")]}
         self.ws._heartbeat_transport = Mock()
         self.ws._should_send = lambda _: False
         self.ws._provider_handlers.clear()

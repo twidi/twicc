@@ -414,6 +414,56 @@ def pytest_runtest_protocol(item, nextitem):
 
 
 @pytest.fixture(autouse=True, scope="session")
+def django_client_local_host():
+    """Pair Django's default loopback client with a real local Host.
+
+    The sync factory omits Host. The async factory prepends testserver even
+    when the caller provides a Host. Keep explicit test headers intact.
+    """
+    from django.test import AsyncRequestFactory, RequestFactory
+
+    base_environ = RequestFactory._base_environ
+    generic = AsyncRequestFactory.generic
+
+    def local_environ(self, **request):
+        environ = base_environ(self, **request)
+        environ.setdefault("HTTP_HOST", "localhost")
+        return environ
+
+    class LocalHostFactory:
+        """Intercept only the request built by generic(). Raw ASGI scopes stay intact."""
+
+        def __init__(self, factory):
+            self.factory = factory
+            self.defaults = factory.defaults
+            # Django stores constructor headers as WSGI keys. generic()
+            # merges per-request ASGI keys over them before encoding.
+            if "HTTP_HOST" in self.defaults:
+                self.defaults = self.defaults.copy()
+                self.defaults["HOST"] = self.defaults.pop("HTTP_HOST")
+
+        def __getattr__(self, name):
+            return getattr(self.factory, name)
+
+        def request(self, **request):
+            headers = request["headers"]
+            if headers and headers[0] == (b"host", b"testserver"):
+                if any(name == b"host" for name, _ in headers[1:]):
+                    headers.pop(0)
+                else:
+                    headers[0] = (b"host", b"localhost")
+            return self.factory.request(**request)
+
+    def local_generic(self, *args, **kwargs):
+        return generic(LocalHostFactory(self), *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(RequestFactory, "_base_environ", local_environ)
+        patch.setattr(AsyncRequestFactory, "generic", local_generic)
+        yield
+
+
+@pytest.fixture(autouse=True, scope="session")
 def warm_compute_workers():
     """Start the compute workers from the preloaded forkserver (see :mod:`tests.warm_spawn`)."""
     from multiprocessing import forkserver

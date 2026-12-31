@@ -151,6 +151,45 @@ def test_real_application_rejects_foreign_origin_before_private_handlers(path, s
     asyncio.run(run())
 
 
+def test_rebound_host_cannot_open_terminal(settings, monkeypatch):
+    """A matching Origin and a loopback peer do not make a DNS name local."""
+    from twicc.asgi import application
+
+    settings.TWICC_PASSWORD_HASH = ""
+    settings.TWICC_ALLOW_INSECURE_REMOTE = False
+    monkeypatch.setattr("twicc.terminal.wants_tmux", lambda scope: pytest.fail("Reached PTY setup"))
+
+    async def run():
+        host = "rebound.example:3500"
+        comm = communicator(application, host, [f"http://{host}"], path="/ws/terminal/0/")
+        assert (await comm.connect())[0] is True
+        assert await comm.receive_json_from() == {"type": "auth_failure"}
+        assert (await comm.receive_output())["type"] == "websocket.close"
+        await comm.disconnect()
+
+    asyncio.run(run())
+
+
+def test_passwordless_api_checks_the_host(settings):
+    import httpx
+    from twicc.asgi import application
+
+    settings.TWICC_PASSWORD_HASH = ""
+    settings.TWICC_ALLOW_INSECURE_REMOTE = False
+
+    async def run():
+        transport = httpx.ASGITransport(app=application, client=("127.0.0.1", 43210))
+        async with httpx.AsyncClient(transport=transport, base_url="http://rebound.example:3500") as client:
+            response = await client.get("/api/auth/check/")
+            assert response.json()["access_denied"] == "remote_no_password"
+            assert (await client.get("/api/no-such-endpoint/")).status_code == 403
+            assert (await client.get("http://localhost:5173/api/auth/check/")).json()["authenticated"] is True
+            settings.TWICC_ALLOW_INSECURE_REMOTE = True
+            assert (await client.get("/api/auth/check/")).json()["authenticated"] is True
+
+    asyncio.run(run())
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("password", [False, True])
 def test_real_ui_can_update_settings_and_reconnect(password, settings, tmp_path, monkeypatch):
