@@ -4,11 +4,11 @@
  * with docutils. Sphinx syntax it does not know shows as plain content, never
  * as an error.
  */
-import { onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { apiFetch } from '../../utils/api'
 import { localUiMessage, resolveUiMessage } from '../../i18n/uiMessages.js'
 import { remoteUiMessage } from '../../i18n/remoteMessages.js'
-import { prepareRstHtml, RST_ID_PREFIX } from '../../utils/rstHtml.js'
+import { HEADINGS, prepareRstHtml, RST_ID_PREFIX } from '../../utils/rstHtml.js'
 // The same look as a Markdown preview.
 import 'github-markdown-css/github-markdown.css'
 import '../../styles/github-markdown-themes.css'
@@ -18,6 +18,8 @@ const props = defineProps({
 })
 
 const html = shallowRef(null)
+const headings = shallowRef([])
+const body = ref(null)
 const error = ref(null)
 let requestSequence = 0
 
@@ -34,17 +36,29 @@ async function load() {
         if (!res.ok || data.error) {
             error.value = remoteUiMessage(data, data.error || localUiMessage('files.errors.load'))
             html.value = null
+            headings.value = []
             return
         }
         const prepared = await prepareRstHtml(data.html)
         if (sequence !== requestSequence) return
         error.value = null
-        html.value = prepared
+        html.value = prepared.html
+        headings.value = prepared.headings
     } catch {
         if (sequence !== requestSequence) return
         error.value = localUiMessage('files.errors.loadNetwork')
         html.value = null
+        headings.value = []
     }
+}
+
+// The shallowest level is the baseline of the indentation, and the table only
+// earns its place with two headings to jump between: as in a Markdown preview.
+const tocMinLevel = computed(() => Math.min(...headings.value.map(heading => heading.level)))
+const showToc = computed(() => headings.value.length >= 2)
+
+function scrollToHeading(index) {
+    body.value?.querySelectorAll(HEADINGS)[index]?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
 // An anchor link scrolls the preview. Left to the browser, it would change the
@@ -65,7 +79,23 @@ onBeforeUnmount(() => { requestSequence++ })
     <div class="rst-preview">
         <wa-callout v-if="error" variant="danger" size="small">{{ resolveUiMessage(error) }}</wa-callout>
         <div v-else-if="html === null" class="rst-state"><wa-spinner></wa-spinner></div>
-        <div v-else class="markdown-body" @click="handleClick" v-html="html"></div>
+        <template v-else>
+            <!-- The look and the texts of the table of contents of a Markdown preview. -->
+            <wa-details v-if="showToc" class="markdown-toc" :summary="$t('markdown.toc.title')">
+                <ul class="markdown-toc-list">
+                    <li
+                        v-for="(heading, index) in headings"
+                        :key="index"
+                        :style="{ paddingInlineStart: `${heading.level - tocMinLevel}rem` }"
+                    >
+                        <button type="button" class="markdown-toc-link" @click="scrollToHeading(index)">
+                            {{ heading.text || $t('markdown.toc.untitled') }}
+                        </button>
+                    </li>
+                </ul>
+            </wa-details>
+            <div ref="body" class="markdown-body" @click="handleClick" v-html="html"></div>
+        </template>
     </div>
 </template>
 
