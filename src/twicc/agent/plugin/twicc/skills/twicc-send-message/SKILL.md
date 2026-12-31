@@ -96,7 +96,7 @@ The message is delivered immediately. The recipient picks it up based on its cur
 - `session_unavailable` — the session's history is unavailable (its row's `unavailable_reason` is set, or its parent's): TwiCC can neither read nor continue it. The message names the reason. Final: do not retry.
 - `project_no_directory`
 - `manager_busy` — transient; retry.
-- `agent_start_failed` — the agent did not start, and the message was not delivered: a new send is safe. `reason` is `working_directory_missing`, `cli_not_found`, `permission_denied` or `start_failed`.
+- `agent_start_failed` — the agent did not start and a new send is safe. For `reason=session_locked`, wait until the other application releases the Codex session before retrying. Other reasons are `working_directory_missing`, `cli_not_found`, `permission_denied` and `start_failed`.
 - `stopped_before_delivery` — a stop or the shutdown took the session before the message reached a process: it was not delivered, a new send is safe.
 - `superseded_before_delivery` — a newer message took over the session before this one reached a process: it was not delivered, a new send is safe.
 - `restart_ended_before_delivery` — the session restart that carried the message ended without delivering it (the restart failed, found no idle agent, or had no cron left to restart): it was not delivered, a new send is safe.

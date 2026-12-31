@@ -412,3 +412,30 @@ def png() -> bytes:
 
     data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
     return data + chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00")) + chunk(b"IEND", b"")
+
+
+def test_an_idle_writer_blocks_a_second_manager_before_delivery(tmp_path, provider_home, registered_manager, monkeypatch):
+    from twicc.agent.exceptions import AgentStartError
+    from twicc.providers.codex.agent.manager import CodexAgentManager
+
+    monkeypatch.setenv("TWICC_NO_MCP", "1")
+    with LocalModel(lambda handler, body: send_items(handler, [final_answer("Done.")])) as model:
+        write_codex_config(provider_home.codex, model.port)
+
+        async def run():
+            async with normal_agent(tmp_path, provider_home.codex, AgentSettings(), registered_manager) as start:
+                agent = await start("Return the final answer.")
+                await agent._turn_task
+                await watch_rollouts(provider_home.codex, [agent.session_id])
+                other = CodexAgentManager()
+                try:
+                    with pytest.raises(AgentStartError) as caught:
+                        await other.send_to_session(
+                            agent.session_id, agent.project_id, str(tmp_path), "Retry me", AgentSettings(),
+                        )
+                    assert caught.value.reason == "session_locked"
+                    assert len(model.requests) == 1
+                finally:
+                    await other.shutdown()
+
+        asyncio.run(asyncio.wait_for(run(), 30))

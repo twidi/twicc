@@ -23,6 +23,7 @@ DIAGNOSTIC_MAX_CHARS = 500
 REASON_WORKING_DIRECTORY_MISSING = "working_directory_missing"
 REASON_CLI_NOT_FOUND = "cli_not_found"
 REASON_PERMISSION_DENIED = "permission_denied"
+REASON_SESSION_LOCKED = "session_locked"
 REASON_START_FAILED = "start_failed"
 
 
@@ -96,6 +97,12 @@ def classify_start_failure(exc: BaseException, *, directory: str, provider: Prov
     from twicc.providers.codex.runtime import CodexRuntimeError
 
     chain = list(_cause_chain(exc))
+    if provider == Provider.CODEX:
+        from twicc.providers.codex.writer_lock import is_writer_conflict, session_locked_error
+
+        if any(is_writer_conflict(error) for error in chain):
+            return session_locked_error()
+
     if any(isinstance(error, (CLINotFoundError, ClaudeBinaryNotFound, CodexRuntimeNotReady, CodexRuntimeError))
            for error in chain):
         reason = REASON_CLI_NOT_FOUND

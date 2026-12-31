@@ -26,7 +26,9 @@ from asgiref.sync import sync_to_async
 from openai_codex.generated.v2_all import ApprovalsReviewer, SandboxMode
 
 from twicc.agent import AgentState, BaseAgent, BaseAgentManager, SendDeliveryError
+from twicc.agent.exceptions import AgentStartError
 from twicc.agent.semantic_types import ShellExitEvidence
+from twicc.agent.start_failure import REASON_SESSION_LOCKED
 from twicc.agent.work_dirs import resolve_and_create_work_dirs
 from twicc.context_injection import inject_context
 from twicc.core.enums import Provider
@@ -383,6 +385,13 @@ class CodexAgentManager(BaseAgentManager):
 
                 status = question_send_failure_status(exc) if input_admission["entered"] else "rejected"
                 staged_agent._completion_input_settled(completion_token, status)
+            if isinstance(exc, AgentStartError) and exc.reason == REASON_SESSION_LOCKED:
+                # Inspect the OS only after releasing both the manager lock and the session gate.
+                from ..writer_lock import lock_owner, session_locked_error
+
+                owner = await asyncio.to_thread(lock_owner, session_id)
+                if owner:
+                    raise session_locked_error(owner) from exc.__cause__
             raise
 
     async def reconcile_question_sends(self, session_id: str, request_ids: list[str]) -> dict:
