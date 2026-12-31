@@ -335,7 +335,7 @@ def test_benchmark_rejects_nonempty_or_instance_work_directory(benchmark_module,
     assert not args.work_dir.exists()
 
 
-def test_benchmark_backup_leaves_source_bytes_unchanged(benchmark_module, tmp_path, monkeypatch):
+def test_benchmark_backup_leaves_source_bytes_unchanged(benchmark_module, tmp_path, monkeypatch, benchmark_work_dir):
     import sqlite3
     from types import SimpleNamespace
 
@@ -347,7 +347,7 @@ def test_benchmark_backup_leaves_source_bytes_unchanged(benchmark_module, tmp_pa
         db.execute('INSERT INTO fixture VALUES (7)')
     before = source.read_bytes()
     monkeypatch.setenv('TWICC_DATA_DIR', str(tmp_path / 'instance'))
-    args = SimpleNamespace(work_dir=tmp_path / 'copy', source_db=source)
+    args = SimpleNamespace(work_dir=benchmark_work_dir(source), source_db=source)
     _, target = benchmark_module.destination(args)
     with unsynced_connect(target) as db:
         db.execute('UPDATE fixture SET value=9')

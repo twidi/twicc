@@ -209,7 +209,8 @@ def test_resolution_does_not_swallow_nonabsence_errors(tmp_path, monkeypatch):
 def test_fingerprint_detects_source_changes(tmp_path, change):
     path = compressed_file(tmp_path)
     with rollout_sources.prepare_rollout(path) as prepared:
-        assert rollout_sources.source_is_current(prepared.fingerprint)
+        fingerprint = prepared.fingerprint
+        assert rollout_sources.source_is_current(fingerprint)
         if change == "replace":
             replacement = tmp_path / "replacement"
             replacement.write_bytes(path.read_bytes())
@@ -218,11 +219,15 @@ def test_fingerprint_detects_source_changes(tmp_path, change):
             source_stat = path.stat()
             path.write_bytes(path.read_bytes())
             os.utime(path, ns=(source_stat.st_atime_ns, source_stat.st_mtime_ns))
+            # A rewrite within one filesystem tick can leave every field identical.
+            # Model the earlier observation explicitly so only ctime differs, without sleeping.
+            if path.stat().st_ctime_ns == fingerprint.ctime_ns:
+                fingerprint = fingerprint._replace(ctime_ns=fingerprint.ctime_ns - 1)
         elif change == "restore_plain":
             path.with_suffix("").write_bytes(CONTENT)
         else:
             path.unlink()
-        assert not rollout_sources.source_is_current(prepared.fingerprint)
+        assert not rollout_sources.source_is_current(fingerprint)
 
 
 def test_symlink_source_keeps_original_path(tmp_path):

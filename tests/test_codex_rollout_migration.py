@@ -194,10 +194,18 @@ def test_parse_migration_report_rejects_thread_path_and_status_mismatches(tmp_pa
         parse_migration_report(_report(rollout, status="eligible"), "thread-1", rollout)
 
 
-def test_runner_uses_the_exact_cli_and_parses_nonzero_failed_report(tmp_path, monkeypatch):
+@pytest.fixture
+def fake_codex_binary(tmp_path, request):
+    # A noexec tmpfs still works for the rollouts and the database. Move only the executable.
+    if os.statvfs(tmp_path).f_flag & getattr(os, "ST_NOEXEC", 0):
+        tmp_path = request.getfixturevalue("disk_tmp_path")
+    return tmp_path / "fake-codex"
+
+
+def test_runner_uses_the_exact_cli_and_parses_nonzero_failed_report(tmp_path, monkeypatch, fake_codex_binary):
     rollout = tmp_path / "rollout.jsonl"
     argv_path = tmp_path / "argv.json"
-    binary = tmp_path / "fake-codex"
+    binary = fake_codex_binary
     binary.write_text(
         "#!/usr/bin/env python3\n"
         "import json, os, pathlib, sys\n"
@@ -222,7 +230,7 @@ def test_runner_uses_the_exact_cli_and_parses_nonzero_failed_report(tmp_path, mo
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("status", ["migrated", "skipped_busy", "failed"])
-def test_fake_codex_binary_drives_candidate_preparation(tmp_path, monkeypatch, status):
+def test_fake_codex_binary_drives_candidate_preparation(tmp_path, monkeypatch, status, fake_codex_binary):
     session_id = f"fake-binary-{status}"
     legacy_meta = _session_meta()
     legacy_meta["payload"]["id"] = session_id
@@ -240,7 +248,7 @@ def test_fake_codex_binary_drives_candidate_preparation(tmp_path, monkeypatch, s
 
     rollout = tmp_path / f"rollout-{session_id}.jsonl"
     rollout.write_bytes(orjson.dumps(legacy_meta) + b"\n")
-    binary = tmp_path / f"fake-codex-{status}"
+    binary = fake_codex_binary
     rewrite = (
         f"pathlib.Path(os.environ['ROLLOUT_PATH']).write_bytes({canonical!r})\n"
         if status == "migrated"

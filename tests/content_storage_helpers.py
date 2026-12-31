@@ -1,6 +1,7 @@
 """Content rows for codec tests, independent of reference services."""
 
 import hashlib
+import shutil
 from collections.abc import Sequence
 from importlib.resources import files
 
@@ -9,6 +10,18 @@ import pytest
 import zstandard
 
 from twicc.core.models import ContentDictionary, SessionItemContent
+
+
+@pytest.fixture
+def benchmark_work_dir(request):
+    """Keep the benchmark's real free-space check, including its 1 GiB write reserve."""
+    def choose(source):
+        parent = source.parent
+        if shutil.disk_usage(parent).free < source.stat().st_size * 1.25 + 1024**3:
+            parent = request.getfixturevalue("disk_tmp_path")
+        return parent / "copy"
+
+    return choose
 
 
 def _public_dictionary(provider: str) -> ContentDictionary:

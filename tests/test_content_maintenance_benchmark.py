@@ -60,7 +60,7 @@ def test_selection_rejects_unsafe_paths(tmp_path, alias, monkeypatch):
         assert output.read_bytes() == b'keep'
 
 
-def test_selection_source_schema_and_bytes_unchanged(tmp_path):
+def test_selection_source_schema_and_bytes_unchanged(tmp_path, benchmark_work_dir):
     source = tmp_path / 'source.sqlite'
     code = '''import importlib.util, pathlib
 spec = importlib.util.spec_from_file_location('bench', {!r})
@@ -76,7 +76,7 @@ connections.close_all()
     with sqlite3.connect(source) as db:
         schema = db.execute('SELECT sql FROM sqlite_master ORDER BY name').fetchall()
     output = tmp_path / 'result.json'
-    result = invoke('--source-db', source, '--work-dir', tmp_path / 'copy', '--output', output)
+    result = invoke('--source-db', source, '--work-dir', benchmark_work_dir(source), '--output', output)
     assert result.returncode == 0, result.stderr
     assert source.read_bytes() == before
     with sqlite3.connect(source) as db:
@@ -116,7 +116,7 @@ connections.close_all()
     ]
 
 
-def test_backup_keeps_one_snapshot_when_source_commits_between_steps(tmp_path, monkeypatch):
+def test_backup_keeps_one_snapshot_when_source_commits_between_steps(tmp_path, monkeypatch, benchmark_work_dir):
     """A concurrent commit cannot restart a stepped copy onto a later source snapshot."""
     from types import SimpleNamespace
 
@@ -144,7 +144,7 @@ def test_backup_keeps_one_snapshot_when_source_commits_between_steps(tmp_path, m
 
     monkeypatch.setattr(sqlite3, 'connect', connect_with_commit)
     try:
-        _, target = module.destination(SimpleNamespace(work_dir=tmp_path / 'copy', source_db=source))
+        _, target = module.destination(SimpleNamespace(work_dir=benchmark_work_dir(source), source_db=source))
         with connect(target) as copied:
             assert copied.execute('SELECT value FROM fixture').fetchone() == (7,)
         assert writer.execute('SELECT value FROM fixture').fetchone() == (42,)

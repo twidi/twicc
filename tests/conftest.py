@@ -78,6 +78,17 @@ def tmp_path(request, tmp_path_factory) -> Path:
 
 
 @pytest.fixture
+def disk_tmp_path():
+    """A private directory outside the temporary mount for tests that need more space or execution."""
+    import tempfile
+
+    cache = Path(__file__).resolve().parents[1] / ".pytest_cache"
+    cache.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache) as directory:
+        yield Path(directory)
+
+
+@pytest.fixture
 def compute_executor_started():
     """Give direct watcher and compute-adapter tests their runtime worker."""
     from twicc.providers.compute_executor import start_compute_executor, stop_compute_executor

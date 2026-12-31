@@ -26,6 +26,8 @@ TMP_ON_DISK_SWITCH = "TWICC_TEST_TMP_ON_DISK"
 # The POSIX shared-memory mount of Linux. Absent elsewhere (macOS): the files
 # stay on the disk.
 _MEMORY_FILESYSTEM = Path("/dev/shm")
+# A full run peaks around 33 MiB. Allow for larger fixtures and filesystem overhead.
+_MEMORY_PER_RUN = 48 * 1024 * 1024
 # The descriptor of the lock on this run's directory, held until the process ends.
 _run_lock: int | None = None
 
@@ -71,14 +73,20 @@ def _memory_tmp_dir() -> Path | None:
         with open(runs / "runs.lock", "w") as creation:
             # One process at a time: no run is seen between its directory and its lock.
             fcntl.flock(creation, fcntl.LOCK_EX)
+            active_runs = 0
             for stale in [entry for entry in runs.iterdir() if entry.is_dir()]:
                 with open(f"{stale}.lock", "w") as lock:
                     try:
                         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     except BlockingIOError:
+                        active_runs += 1
                         continue
                     _remove_tree(stale)
                     Path(lock.name).unlink(missing_ok=True)
+            # Concurrent runs can still have empty directories when we check the free space.
+            space = shutil.disk_usage(runs)
+            if space.free < _MEMORY_PER_RUN or space.total < (active_runs + 1) * _MEMORY_PER_RUN:
+                return None
             directory = Path(tempfile.mkdtemp(dir=runs))
             _run_lock = os.open(f"{directory}.lock", os.O_CREAT | os.O_WRONLY, 0o600)
             fcntl.flock(_run_lock, fcntl.LOCK_EX)
