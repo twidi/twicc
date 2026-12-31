@@ -8,5 +8,5 @@ unset TWICC_AGENT_REAL_BINARY
 exec systemd-run --user --scope --quiet --expand-environment=no \
     -p MemoryMax=4G \
     -p MemorySwapMax=1G \
-    -p OOMPolicy=kill \
+    -p OOMPolicy=continue \
     -- "$binary" "$@"

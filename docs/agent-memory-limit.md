@@ -11,8 +11,17 @@ export TWICC_AGENT_LAUNCHER="$HOME/.local/bin/twicc-agent-scope"
 
 Set the variable in the environment that starts the TwiCC backend, or in TwiCC's
 `.env`. Restart TwiCC to apply the setting to new agent processes. Each process
-starts in a separate systemd scope. An OOM inside that scope stops the agent and
-its child processes. TwiCC, the tmux server, and other sessions are outside it.
+starts in a separate systemd scope. TwiCC, the tmux server, and other sessions
+are outside it.
+
+When a scope reaches its limit, Linux kills one process of that scope, normally
+the largest one. This is usually the heavy command that the agent started. The
+agent continues and sees a killed command (exit code 137). If Linux kills the
+agent process itself, the session crashes.
+
+If your copy of the launcher contains `OOMPolicy=kill`, change it to
+`OOMPolicy=continue`. With `kill`, one heavy command also stops the agent. The
+change applies to the agents started afterwards, without a TwiCC restart.
 
 A custom launcher receives the provider executable in `TWICC_AGENT_REAL_BINARY`
 and its original arguments in `"$@"`. It must preserve the working directory
