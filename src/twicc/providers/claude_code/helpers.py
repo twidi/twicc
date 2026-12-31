@@ -310,14 +310,14 @@ class ClaudeCodeHelpers(BaseProviderHelpers):
             cache_write_5m_price=Decimal("10.00"),
             cache_write_1h_price=Decimal("16.00"),
         ),
-        "opus": FamilyPrices(  # Opus 5.5 pricing (the family's latest; Opus 5 and older are 5.00 / 25.00)
+        "opus": FamilyPrices(  # Opus 5.6 pricing (the family's latest; Opus 5 and older are 5.00 / 25.00)
             input_price=Decimal("4.00"),
             output_price=Decimal("20.00"),
             cache_read_price=Decimal("0.20"),
             cache_write_5m_price=Decimal("5.00"),
             cache_write_1h_price=Decimal("8.00"),
         ),
-        "sonnet": FamilyPrices(  # Sonnet 5.5 pricing (the family's latest; Sonnet 4.x is 3.00 / 15.00)
+        "sonnet": FamilyPrices(  # Sonnet 5.6 pricing (the family's latest; Sonnet 4.x is 3.00 / 15.00)
             input_price=Decimal("2.00"),
             output_price=Decimal("10.00"),
             cache_read_price=Decimal("0.10"),
@@ -555,7 +555,7 @@ class ClaudeCodeHelpers(BaseProviderHelpers):
 
         ``False`` ⇒ adaptive thinking is always on and
         ``thinking:{type:disabled}`` is rejected by the API (the fable
-        family, Opus 5.5, Sonnet 5.5), so ``thinking_enabled`` is forced on
+        family, Opus 5.5+, Sonnet 5.5+), so ``thinking_enabled`` is forced on
         for that model.
         """
         mv = self.find_model(selected_model) if selected_model else None
@@ -639,7 +639,7 @@ class ClaudeCodeHelpers(BaseProviderHelpers):
            the model doesn't support auto (Opus 4.5 / Sonnet 4.5 and
            earlier are rejected by the SDK / CLI).
         6. Forces ``thinking_enabled`` on when the model can't disable
-           thinking (fable family, Opus 5.5, Sonnet 5.5: adaptive thinking
+           thinking (fable family, Opus 5.5+, Sonnet 5.5+: adaptive thinking
            is always on and ``thinking:{type:disabled}`` is rejected by the
            API).
         """

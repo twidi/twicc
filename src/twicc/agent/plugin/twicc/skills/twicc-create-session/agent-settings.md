@@ -12,12 +12,12 @@ All optional. Resolution of a field you omit (and the `--preset` does not set): 
 
 `$TWICC info models agent-settings` gives the authoritative model lists, valid values, and per-value restrictions (skill: `twicc-info`). The lists below are indicative.
 
-- `--model VALUE` — Claude Code: `fable`, `opus`, `sonnet`, `haiku` (Haiku 5.5 only), `fable-5.1`, `fable-5`, `opus-5`, `opus-4.8`, `opus-4.7`, `opus-4.6`, `opus-4.5`, `sonnet-5`, `sonnet-4.6`, `sonnet-4.5`. Codex: `gpt-astra`, `gpt-sol`, `gpt-terra`, `gpt-luna`, `gpt`, `gpt-astra-6.2`, `gpt-astra-6`, `gpt-sol-6.1`, `gpt-sol-6`, `gpt-luna-5.6`.
+- `--model VALUE` — Claude Code: `fable`, `opus`, `sonnet`, `haiku` (Haiku 5.5 only), `fable-5.1`, `fable-5`, `opus-5.5`, `opus-5`, `opus-4.8`, `opus-4.7`, `opus-4.6`, `opus-4.5`, `sonnet-5.5`, `sonnet-5`, `sonnet-4.6`, `sonnet-4.5`. Codex: `gpt-astra`, `gpt-sol`, `gpt-terra`, `gpt-luna`, `gpt`, `gpt-astra-6.2`, `gpt-astra-6`, `gpt-sol-6.1`, `gpt-sol-6`, `gpt-luna-5.6`.
 - `--effort VALUE` — Claude Code: `low`, `medium`, `high`, `xhigh`, `max`. Codex: `low`, `medium`, `high`, `xhigh`, `max` (`max` needs a GPT-6 or GPT-5.6 model; silently demoted otherwise).
 - `--permission-mode VALUE` — Claude Code: `default`, `auto`, `acceptEdits`, `plan`, `dontAsk`, `bypassPermissions`. Codex: `read_only`, `strict`, `auto`, `autonomous`, `auto_review`, `yolo`.
 - `--thinking / --no-thinking` — Claude Code only.
 - `--claude-in-chrome / --no-claude-in-chrome` — Claude Code only (lets the agent manipulate browser tabs, take screenshots, etc.).
-- `--fast-mode / --no-fast-mode` — supported Claude Code and Codex models; increases credit usage.
+- `--fast-mode / --no-fast-mode` — supported Claude Code and Codex models; increases credit usage. For Fast mode on Opus, select `opus-5.5`. The `opus` alias selects 5.6 and clears Fast mode.
 - `--context-max VALUE` — Claude Code: `200k` or `1m` (silently capped to 200k on unsupported models). Codex: `272k` or `500k` (fixed by the model; a divergent value is silently pinned to the model's window).
 - `--question-widget / --no-question-widget` — Claude Code and Codex. File: `session-behavior.md`.
 

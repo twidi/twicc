@@ -9,7 +9,7 @@ Other latest aliases keep their ``[1m]`` form (``sonnet[1m]`` is accepted).
 import pytest
 
 from twicc.core.enums import Provider
-from twicc.providers.helpers import get_provider_helpers
+from twicc.providers.helpers import AgentSettings, get_provider_helpers
 
 ONE_M = 1_000_000
 STANDARD = 200_000
@@ -34,3 +34,17 @@ def test_haiku_without_1m_keeps_its_alias(helpers):
 @pytest.mark.parametrize("alias", ["sonnet", "opus"])
 def test_other_latest_aliases_keep_their_1m_form(helpers, alias):
     assert helpers.resolve_sdk_model(alias, ONE_M) == f"{alias}[1m]"
+
+
+@pytest.mark.parametrize("alias", ["opus", "sonnet"])
+def test_claude_56_aliases_and_pinned_55(helpers, alias):
+    latest = helpers.find_model(alias)
+    assert latest.full_name == f"claude-{alias}-5-6"
+    assert helpers.resolve_sdk_model(f"{alias}-5.5", ONE_M) == f"claude-{alias}-5-5[1m]"
+
+    settings = AgentSettings(selected_model=alias, thinking_enabled=False, fast_mode=True)
+    adjusted = helpers.enforce_agent_settings_consistency(settings)
+    assert adjusted.thinking_enabled is True
+    assert adjusted.fast_mode is False
+    pinned = helpers.enforce_agent_settings_consistency(settings._replace(selected_model=f"{alias}-5.5"))
+    assert pinned.fast_mode is (alias == "opus")
