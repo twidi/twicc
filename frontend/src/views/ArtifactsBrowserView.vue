@@ -16,6 +16,7 @@ import { useSettingsStore } from '../stores/settings'
 import { useSharesStore } from '../stores/shares'
 import { isShareOutdated } from '../utils/shareStatus'
 import { useNetworkDenials } from '../composables/useNetworkDenials'
+import { useScrollMemory } from '../composables/useScrollMemory'
 import { buildFilesRouteParams } from '../utils/granularRoutes'
 import { sessionRouteLocation } from '../utils/sessionRoute'
 import FilePane from '../components/files/FilePane.vue'
@@ -47,6 +48,10 @@ const isActive = ref(true)
 onActivated(() => { isActive.value = true })
 onDeactivated(() => { isActive.value = false })
 const boardActive = computed(() => props.visible && isActive.value)
+
+// Scroll positions survive a switch to another artifact, mode or project and back.
+const browserEl = ref(null)
+useScrollMemory(browserEl)
 
 // Lifecycle flags for the current bookmarkId. `available` is null until the
 // detail GET resolves; false → missing-file callout; true → render.
@@ -197,7 +202,7 @@ function openInSession() {
 </script>
 
 <template>
-    <div class="artifacts-browser">
+    <div ref="browserEl" class="artifacts-browser">
         <!-- No bookmark selected: the widget board, only while shown -->
         <ArtifactWidgetBoard
             v-if="bookmarkId == null && boardActive"

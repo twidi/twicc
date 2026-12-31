@@ -15,6 +15,7 @@ import { notifySessionViewed, forceNotifySessionViewed, markSessionReadState, ca
 import { stopSessionProcess, hardKillSessionProcess } from '../composables/useStopSessionProcess'
 import { useDragHover } from '../composables/useDragHover'
 import { useSessionLayout } from '../composables/useSessionLayout'
+import { useScrollMemory } from '../composables/useScrollMemory'
 import { PROCESS_STATE } from '../constants'
 import SessionHeader from '../components/session/detail/SessionHeader.vue'
 import { handleDraftNeedsTitle, takeRenameDialogRequest } from '../composables/draftTitleRequest.js'
@@ -1542,6 +1543,13 @@ function registerLayoutTarget(key, el) { layoutTargets[key] = el }
 function unregisterLayoutTarget(key) { delete layoutTargets[key] }
 function toolTarget(tabId) { return layoutTargets[layout.targetKeyForTab(tabId)] || null }
 
+// Scroll positions under this view survive what makes the browser reset them: a hidden tab or
+// dock panel, the KeepAlive deactivation of the session. A tool panel whose Teleport changes
+// target moves in the document while it stays shown, which the scroll memory cannot see by itself.
+const sessionViewEl = ref(null)
+const scrollMemory = useScrollMemory(sessionViewEl)
+watch(TOOL_TAB_IDS.map((tabId) => () => toolTarget(tabId)), scrollMemory.invalidate)
+
 // Stable ref callbacks for the center tab-panel targets (avoid re-running on every render).
 const centerTargetSetters = Object.fromEntries(
     LAYOUT_TOOL_IDS.map((id) => [id, (el) => (el
@@ -2317,7 +2325,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="session-view">
+    <div ref="sessionViewEl" class="session-view">
         <InlineArtifactRuntimeHost v-if="inlineRuntime" :runtime="inlineRuntime" :pool="inlineFramePool" />
         <!-- Main session header (always visible, above tabs) -->
         <SessionHeader

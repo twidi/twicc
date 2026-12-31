@@ -180,7 +180,8 @@ function handleReconnectClick() {
 
 <template>
     <div class="terminal-area">
-        <div ref="containerRef" class="terminal-container"></div>
+        <!-- xterm owns its scroll position (it follows the output): keep the scroll memory out. -->
+        <div ref="containerRef" class="terminal-container" data-scroll-memory="off-tree"></div>
 
         <!-- Disconnect overlay (only covers terminal area, not ExtraKeysBar) -->
         <div v-if="started && !isConnected" class="terminal-overlay">

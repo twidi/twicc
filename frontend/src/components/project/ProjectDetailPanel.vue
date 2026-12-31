@@ -17,6 +17,7 @@ import GitPanel from '../git/GitPanel.vue'
 import TerminalPanel from '../terminal/TerminalPanel.vue'
 import TimelinePanel from '../timeline/TimelinePanel.vue'
 import TabBar from '../ui/TabBar.vue'
+import { useScrollMemory } from '../../composables/useScrollMemory'
 import UploadTabStatus from '../files/UploadTabStatus.vue'
 import { useUploadsStore } from '../../stores/uploads'
 import { originKey } from '../../utils/uploads/rules'
@@ -66,6 +67,10 @@ const router = useRouter()
 const isKeptAlive = ref(true)
 onActivated(() => { isKeptAlive.value = true })
 onDeactivated(() => { isKeptAlive.value = false })
+
+// Scroll positions survive a hidden tab and the KeepAlive deactivation of the panel.
+const panelEl = ref(null)
+useScrollMemory(panelEl)
 
 // Effective active state: visible AND not deactivated by KeepAlive
 const isActive = computed(() => props.active && isKeptAlive.value)
@@ -476,7 +481,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="project-detail-panel">
+    <div ref="panelEl" class="project-detail-panel">
         <ProjectDetailHeader :project-id="projectId" />
 
         <wa-divider></wa-divider>

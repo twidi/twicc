@@ -25,6 +25,7 @@ function setup(initialProps) {
         useSettingsStore: () => ({ getUsableShareBaseUrl: null }),
         useSharesStore: () => ({}),
         useNetworkDenials: () => ({ pendingCount: ref(0) }),
+        useScrollMemory: () => ({ invalidate() {} }),
     })
     const executable = script.content.replace(/^import .*$/gm, '').replace('export default', 'const component =')
     const props = reactive({ bookmarkId: null, effectiveProjectId: 'proj', activeWorkspaceId: null, visible: false, ...initialProps })

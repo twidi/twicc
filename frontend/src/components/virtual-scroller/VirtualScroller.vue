@@ -897,6 +897,7 @@ defineExpose({
     <div
         ref="containerRef"
         class="virtual-scroller"
+        data-scroll-memory="off"
         :class="{ 'at-bottom': followBottom && isAtBottomRef && !scrollHold }"
         @scroll.passive="onScroll"
     >
