@@ -25411,6 +25411,4983 @@
         "parameters": [],
         "numberFormats": {}
       }
+    },
+    "ko": {
+      "android.instances.subtitle": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "HTTPS 터널을 통해 기존 TwiCC 서버에 연결합니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.instances.saved": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "저장된 인스턴스"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.instances.lastUsed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "마지막 사용"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.instances.emptyTitle": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "아직 인스턴스가 없습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.instances.emptyBody": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "시작하려면 TwiCC 서버 주소를 추가하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.instances.add": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "인스턴스 추가"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.instances.editTitle": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "인스턴스 편집"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.instances.nameLabel": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이름(선택)"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.instances.addressLabel": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "서버 주소"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.instances.addressHint": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "HTTPS만 지원합니다. 새 주소는 새 로그인으로 시작합니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.instances.remove": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "제거"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.instances.removeTitle": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "name"
+              },
+              {
+                "type": "text",
+                "value": " 제거하시겠습니까?"
+              }
+            ],
+            "parameters": [
+              "name"
+            ]
+          }
+        ],
+        "parameters": [
+          "name"
+        ],
+        "numberFormats": {}
+      },
+      "android.instances.removeMessage": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 주소를 제거하고 각 엔진에서 해당 로그인과 Web 저장소의 삭제를 요청합니다. 서버는 변경되지 않습니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.instances.openDescription": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "name"
+              },
+              {
+                "type": "text",
+                "value": ", "
+              },
+              {
+                "type": "named",
+                "name": "address"
+              },
+              {
+                "type": "text",
+                "value": " 열기"
+              }
+            ],
+            "parameters": [
+              "address",
+              "name"
+            ]
+          }
+        ],
+        "parameters": [
+          "address",
+          "name"
+        ],
+        "numberFormats": {}
+      },
+      "android.instances.editDescription": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "name"
+              },
+              {
+                "type": "text",
+                "value": " 편집"
+              }
+            ],
+            "parameters": [
+              "name"
+            ]
+          }
+        ],
+        "parameters": [
+          "name"
+        ],
+        "numberFormats": {}
+      },
+      "android.instances.removeDescription": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "name"
+              },
+              {
+                "type": "text",
+                "value": " 제거"
+              }
+            ],
+            "parameters": [
+              "name"
+            ]
+          }
+        ],
+        "parameters": [
+          "name"
+        ],
+        "numberFormats": {}
+      },
+      "android.instances.errors.duplicate": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 서버 주소는 이미 저장되어 있습니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.instances.errors.invalidAddress": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "유효한 HTTPS 주소를 입력하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.instances.errors.httpsRequired": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "https://twicc.example.com 같은 HTTPS 주소를 사용하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.instances.errors.originRequired": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "자격 증명, 쿼리, 프래그먼트가 없는 서버 주소를 사용하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.instances.errors.rootRequired": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "페이지 경로가 없는 서버 루트 주소를 사용하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.instances.errors.invalidPort": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "유효한 포트 번호를 입력하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.browser.menuDescription": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "name"
+              },
+              {
+                "type": "text",
+                "value": "의 Android 앱 메뉴"
+              }
+            ],
+            "parameters": [
+              "name"
+            ]
+          }
+        ],
+        "parameters": [
+          "name"
+        ],
+        "numberFormats": {}
+      },
+      "android.browser.version": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "TwiCC "
+              },
+              {
+                "type": "named",
+                "name": "version"
+              },
+              {
+                "type": "text",
+                "value": " · "
+              },
+              {
+                "type": "named",
+                "name": "engine"
+              }
+            ],
+            "parameters": [
+              "engine",
+              "version"
+            ]
+          }
+        ],
+        "parameters": [
+          "engine",
+          "version"
+        ],
+        "numberFormats": {}
+      },
+      "android.browser.errors.engineStart": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "engine"
+              },
+              {
+                "type": "text",
+                "value": " 시작에 실패했습니다. 엔진 설치를 확인한 후 TwiCC를 다시 여십시오."
+              }
+            ],
+            "parameters": [
+              "engine"
+            ]
+          }
+        ],
+        "parameters": [
+          "engine"
+        ],
+        "numberFormats": {}
+      },
+      "android.browser.errors.rendererStopped": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "페이지가 예기치 않게 중지되었습니다. 다시 시도하여 TwiCC를 다시 여십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.browser.errors.instanceRemoved": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 인스턴스는 더 이상 저장되어 있지 않습니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.browser.errors.sessionClosed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "브라우저 세션이 닫혔습니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.browser.errors.unreachable": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "name"
+              },
+              {
+                "type": "text",
+                "value": "에 연결할 수 없습니다. 연결과 HTTPS 터널을 확인한 후 다시 시도하십시오."
+              }
+            ],
+            "parameters": [
+              "name"
+            ]
+          }
+        ],
+        "parameters": [
+          "name"
+        ],
+        "numberFormats": {}
+      },
+      "android.browser.errors.certificate": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "HTTPS 인증서를 확인할 수 없습니다. 터널 인증서와 휴대폰 날짜를 확인하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.browser.errors.httpStatus": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "서버가 HTTP "
+              },
+              {
+                "type": "named",
+                "name": "status"
+              },
+              {
+                "type": "text",
+                "value": " 응답을 반환했습니다. 터널 또는 서버를 확인한 뒤 다시 시도하십시오."
+              }
+            ],
+            "parameters": [
+              "status"
+            ]
+          }
+        ],
+        "parameters": [
+          "status"
+        ],
+        "numberFormats": {}
+      },
+      "android.browser.errors.pageBlocked": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 페이지는 TwiCC 안에서 열 수 없습니다. 서버로 돌아가려면 다시 시도하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.browser.errors.webviewProfiles": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "별도 인스턴스를 사용하려면 Android System WebView 또는 Chrome을 업데이트하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.browser.errors.linkUnsupported": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "지원하지 않는 링크 유형입니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.browser.errors.browserUnavailable": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 링크를 열 수 있는 브라우저가 없습니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.browser.errors.applicationUnavailable": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 링크를 열 수 있는 앱이 없습니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.files.errors.pickerUnavailable": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "사용할 수 있는 파일 선택기가 없습니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.files.errors.folderUnsupported": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "폴더 업로드는 지원하지 않습니다. 대신 개별 파일을 선택하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.files.errors.readFailed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "선택한 파일을 읽을 수 없습니다. 다시 시도하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.downloads.browserRequired": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 다운로드에는 브라우저가 필요합니다. blob 또는 data 내보내기를 저장하려면 브라우저에서 페이지를 여십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.downloads.started": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "다운로드를 시작했습니다. Android 다운로드 알림을 확인하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.downloads.saving": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "filename"
+              },
+              {
+                "type": "text",
+                "value": " 파일을 다운로드 폴더에 저장하는 중…"
+              }
+            ],
+            "parameters": [
+              "filename"
+            ]
+          }
+        ],
+        "parameters": [
+          "filename"
+        ],
+        "numberFormats": {}
+      },
+      "android.downloads.saved": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "filename"
+              },
+              {
+                "type": "text",
+                "value": " 파일을 다운로드 폴더에 저장했습니다."
+              }
+            ],
+            "parameters": [
+              "filename"
+            ]
+          }
+        ],
+        "parameters": [
+          "filename"
+        ],
+        "numberFormats": {}
+      },
+      "android.downloads.errors.startFailed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "다운로드를 시작할 수 없습니다. 브라우저에서 이 페이지를 열어 보십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.downloads.errors.saveUnavailable": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 다운로드를 저장할 수 없습니다. 브라우저에서 페이지를 열어 보십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.downloads.errors.failed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "다운로드에 실패했습니다. 연결을 확인하고 다시 시도하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.channel": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "타임라인 음성"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.notificationTitle": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "name"
+              },
+              {
+                "type": "text",
+                "value": " · 음성"
+              }
+            ],
+            "parameters": [
+              "name"
+            ]
+          }
+        ],
+        "parameters": [
+          "name"
+        ],
+        "numberFormats": {}
+      },
+      "android.speech.preparing": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "준비 중"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.reading": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "읽는 중"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.waiting": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "대기 중"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.reconnecting": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "다시 연결 중"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.recoveryAnnouncement": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "연결이 복구되었습니다. 중단된 동안 받은 메시지는 읽지 않습니다. 자동 읽기를 다시 시작합니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.stopping": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "정지 중"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.skip": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "건너뛰기"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.stopAll": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "정지"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.pauseTimeline": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "일시정지"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.resumeTimeline": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "재개"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.timelinePaused": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "타임라인 읽기를 일시정지했습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.notificationsRequired": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "백그라운드 건너뛰기와 모두 정지 제어를 사용하려면 음성 알림을 활성화하십시오. 그런 다음 음성을 다시 시작하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.batteryTitle": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "타임라인 듣기와 배터리"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.batteryAdvice": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "배터리 설정을 바꾸지 않고도 타임라인 듣기를 사용할 수 있습니다. Android는 백그라운드에서 또는 화면이 꺼진 상태에서 음성을 지연시키거나 중단할 수 있습니다. TwiCC의 배터리 사용을 제한 없이 허용하면 백그라운드 듣기가 개선됩니다. 이 설정은 나중에 Android 설정 → 앱 → TwiCC → 배터리에서 변경할 수 있습니다.\n\n변경 없이 계속하여 지금 시작하거나, 설정을 연 뒤 듣기를 다시 활성화하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.continueWithoutChanges": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "변경 없이 계속"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.settingsTitle": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "음성 설정 필요"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.openSettings": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "설정 열기"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "common.actions.ok": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "확인"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.cookieSupport": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "네이티브 음성에는 GET_COOKIE_INFO를 지원하는 WebView가 필요합니다. Android System WebView를 업데이트하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.instances.title": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "TwiCC"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.updateRequired": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "음성을 사용할 수 없습니다. Android 앱을 업데이트하고 다시 시도하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.staleDocument": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 페이지를 다시 로드한 뒤 음성을 다시 시도하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.playbackChanged": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "음성 재생 상태가 변경되었습니다. 다시 시도하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.changeFailed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "음성 재생을 변경할 수 없습니다. 페이지를 다시 로드하고 다시 시도하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.instanceRequired": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "음성을 시작하기 전에 저장된 인스턴스를 여십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.credentialsUnavailable": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 인스턴스를 다시 연 뒤 음성을 다시 시작하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.stopping": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "음성을 정지하는 중입니다. 잠시 기다린 뒤 다시 시도하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.staleSession": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 알림은 이전 음성 세션에 속합니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.instanceChanged": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "활성 인스턴스가 변경되었습니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.androidStopped": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Android가 음성을 정지했습니다. 음성을 다시 시작하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.instanceClosed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "활성 인스턴스가 닫혔습니다. 계속하려면 음성을 다시 시작하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.visibleRequired": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "음성을 시작하기 전에 TwiCC를 여십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.batteryChoiceRequired": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "배터리 안내 대화상자에서 계속할 방법을 선택하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.generationFailed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "음성 생성에 실패했습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.interrupted": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "오디오 재생이 중단되었습니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.playbackFailed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "오디오 재생을 시작할 수 없습니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.retryPlayback": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "TwiCC에 연결할 수 없습니다. 재생을 다시 시작하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.failed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "음성 실패"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.audioRequest": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "TTS 요청에 실패했습니다 ("
+              },
+              {
+                "type": "named",
+                "name": "status"
+              },
+              {
+                "type": "text",
+                "value": ")"
+              }
+            ],
+            "parameters": [
+              "status"
+            ]
+          }
+        ],
+        "parameters": [
+          "status"
+        ],
+        "numberFormats": {}
+      },
+      "android.speech.errors.audioEmpty": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "TTS 오디오가 비어 있습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.audioFormat": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "지원하지 않는 음성 오디오 형식"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.speech.errors.audioStorage": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 기기에 음성 오디오를 저장할 수 없습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.push.soundTitle": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "TwiCC — "
+              },
+              {
+                "type": "named",
+                "name": "sound"
+              }
+            ],
+            "parameters": [
+              "sound"
+            ]
+          }
+        ],
+        "parameters": [
+          "sound"
+        ],
+        "numberFormats": {}
+      },
+      "settings.notifications.sounds.beep": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "삐"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "settings.notifications.sounds.chime": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "차임"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "settings.notifications.sounds.ping": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "핑"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "settings.notifications.sounds.pop": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "팝"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "settings.notifications.sounds.bloop": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "블룹"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "settings.notifications.sounds.tink": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "팅"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "settings.notifications.sounds.knock": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "노크"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "settings.notifications.sounds.sweep": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "스윕"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "settings.notifications.sounds.signal": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "시그널"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "settings.notifications.sounds.ripple": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "리플"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.push.channels.finished": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "작업 완료"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.push.channels.attention": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "질문 및 승인"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.push.channels.peer": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "피어 메시지 및 요청"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.push.distributorLabel": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "TwiCC 알림"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.push.titleWithInstance": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "title"
+              },
+              {
+                "type": "text",
+                "value": " · "
+              },
+              {
+                "type": "named",
+                "name": "instance"
+              }
+            ],
+            "parameters": [
+              "instance",
+              "title"
+            ]
+          }
+        ],
+        "parameters": [
+          "instance",
+          "title"
+        ],
+        "numberFormats": {}
+      },
+      "android.push.genericTitle": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "TwiCC 알림"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.push.genericBody": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 알림을 보려면 TwiCC를 여십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.push.errors.updateApp": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Android 알림을 사용할 수 없습니다. Android 앱을 업데이트하고 다시 시도하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.push.errors.updateServer": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "상세 Android 알림을 사용하려면 이 TwiCC 서버를 업데이트하십시오. 그때까지는 알림에 일반 메시지가 표시됩니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.push.finishedWithShells": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "finished"
+              },
+              {
+                "type": "text",
+                "value": " — "
+              },
+              {
+                "type": "named",
+                "name": "shells"
+              }
+            ],
+            "parameters": [
+              "finished",
+              "shells"
+            ]
+          }
+        ],
+        "parameters": [
+          "finished",
+          "shells"
+        ],
+        "numberFormats": {}
+      },
+      "android.push.extraUsageBody": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "sentence"
+              },
+              {
+                "type": "text",
+                "value": "\n"
+              },
+              {
+                "type": "named",
+                "name": "usage"
+              }
+            ],
+            "parameters": [
+              "sentence",
+              "usage"
+            ]
+          }
+        ],
+        "parameters": [
+          "sentence",
+          "usage"
+        ],
+        "numberFormats": {}
+      },
+      "android.push.peerBody": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "\""
+              },
+              {
+                "type": "named",
+                "name": "title"
+              },
+              {
+                "type": "text",
+                "value": "\"\n"
+              },
+              {
+                "type": "named",
+                "name": "preview"
+              }
+            ],
+            "parameters": [
+              "preview",
+              "title"
+            ]
+          }
+        ],
+        "parameters": [
+          "preview",
+          "title"
+        ],
+        "numberFormats": {}
+      },
+      "android.push.peerBodyWithProject": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "message"
+              },
+              {
+                "type": "text",
+                "value": "\n프로젝트: "
+              },
+              {
+                "type": "named",
+                "name": "project"
+              }
+            ],
+            "parameters": [
+              "message",
+              "project"
+            ]
+          }
+        ],
+        "parameters": [
+          "message",
+          "project"
+        ],
+        "numberFormats": {}
+      },
+      "android.push.peerBodyWithSession": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "message"
+              },
+              {
+                "type": "text",
+                "value": "\n세션: "
+              },
+              {
+                "type": "named",
+                "name": "session"
+              }
+            ],
+            "parameters": [
+              "message",
+              "session"
+            ]
+          }
+        ],
+        "parameters": [
+          "message",
+          "session"
+        ],
+        "numberFormats": {}
+      },
+      "android.push.peerRequestBody": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "peer"
+              },
+              {
+                "type": "text",
+                "value": "에서 내 인스턴스와 페어링을 요청했습니다.\n주소: "
+              },
+              {
+                "type": "named",
+                "name": "address"
+              }
+            ],
+            "parameters": [
+              "address",
+              "peer"
+            ]
+          }
+        ],
+        "parameters": [
+          "address",
+          "peer"
+        ],
+        "numberFormats": {}
+      },
+      "android.language.errors.unsupported": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 언어는 Android 앱에서 사용할 수 없습니다. 앱을 업데이트하고 다시 시도하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.language.errors.changed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "앱 언어가 변경되었습니다. 언어를 다시 선택하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.language.errors.invalidRevision": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "앱 언어 요청이 올바르지 않습니다. 이 페이지를 다시 로드하고 다시 시도하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.language.errors.revisionExhausted": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "앱 언어를 변경할 수 없습니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.language.errors.saveFailed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "앱 언어를 저장할 수 없습니다. 다시 시도하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.language.errors.staleDocument": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "앱 언어를 변경하기 전에 이 페이지를 다시 로드하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.language.errors.updateApp": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "인터페이스 언어를 동기화하려면 Android 앱을 업데이트하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.language.errors.updateServer": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "인터페이스 언어를 동기화하려면 이 TwiCC 서버를 업데이트하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.chooserTitle": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "어느 TwiCC로 공유하시겠습니까?"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.nothingToShare": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "공유할 항목이 없습니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.addInstanceFirst": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "먼저 TwiCC 인스턴스를 추가하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.cancelled": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "공유를 취소했습니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.filesRejected": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "count"
+              },
+              {
+                "type": "text",
+                "value": "개 파일을 공유할 수 없습니다."
+              }
+            ],
+            "parameters": [
+              "count"
+            ]
+          }
+        ],
+        "parameters": [
+          "count"
+        ],
+        "numberFormats": {
+          "count": "decimal"
+        }
+      },
+      "android.share.textFailed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "텍스트를 공유할 수 없습니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.interrupted": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "공유가 중단되었습니다. 다시 공유하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.updateServer": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "파일을 공유하려면 TwiCC 서버를 업데이트하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.shareAgain": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "다시 공유하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.errors.updateApp": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "파일을 공유하려면 TwiCC 앱을 업데이트하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.share.errors.unknownShare": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 공유는 더 이상 사용할 수 없습니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "common.actions.save": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "저장"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "common.actions.cancel": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "취소"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "common.actions.retry": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "다시 시도"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "composer.status.startingProvider": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "provider"
+              },
+              {
+                "type": "text",
+                "value": " 프로세스를 시작하는 중..."
+              }
+            ],
+            "parameters": [
+              "provider"
+            ]
+          }
+        ],
+        "parameters": [
+          "provider"
+        ],
+        "numberFormats": {}
+      },
+      "common.sessionCount": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "세션 "
+              },
+              {
+                "type": "named",
+                "name": "count"
+              },
+              {
+                "type": "text",
+                "value": "개"
+              }
+            ],
+            "parameters": [
+              "count"
+            ]
+          }
+        ],
+        "parameters": [
+          "count"
+        ],
+        "numberFormats": {
+          "count": "decimal"
+        }
+      },
+      "workspace.projectCount": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "count"
+              },
+              {
+                "type": "text",
+                "value": "개 프로젝트"
+              }
+            ],
+            "parameters": [
+              "count"
+            ]
+          }
+        ],
+        "parameters": [
+          "count"
+        ],
+        "numberFormats": {
+          "count": "decimal"
+        }
+      },
+      "common.android.errors.actionFailed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 작업을 완료하지 못했습니다. 페이지를 다시 로드한 뒤 다시 시도하세요."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "common.android.errors.closed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Android 앱과의 연결이 끊어졌습니다. 페이지를 다시 로드한 뒤 다시 시도하세요."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "common.android.errors.invalidNotification": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "알림 대상이 올바르지 않습니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "common.android.errors.speechPreparing": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "음성 읽기를 준비하는 중입니다. 잠시 후 다시 시도하세요."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "common.android.errors.tooLarge": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 작업의 데이터가 너무 많습니다. 선택 범위를 줄여 보세요."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "common.android.errors.unreachable": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Android 앱에 연결하지 못했습니다. 페이지를 다시 로드한 뒤 다시 시도하세요."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "navigation.android.active": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "활성"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "navigation.android.browser": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "브라우저에서 열기"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "navigation.android.copyUrl": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "현재 URL 복사"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "navigation.android.forceRefresh": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "페이지 다시 로드 (캐시 우회)"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "navigation.android.manage": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "인스턴스 관리"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "navigation.android.menu": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "Android 앱 메뉴"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "navigation.android.refresh": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "새로 고침"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "navigation.android.refreshHint": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 페이지를 다시 로드하고 리소스 캐시를 우회합니다. 로그인과 환경설정은 그대로 유지됩니다. 저장하지 않은 텍스트는 손실될 수 있습니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "navigation.android.refreshQuestion": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "강제 새로 고침?"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "navigation.android.reload": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "페이지 다시 로드"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "navigation.android.serverHome": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "서버 홈"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "navigation.android.unsupportedState": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "지원하지 않는 Android 앱 상태입니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "navigation.android.urlCopied": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "URL을 복사했습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.notifications.activityTimeout": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "provider"
+              },
+              {
+                "type": "text",
+                "value": "이(가) 정지했습니다: 3시간 동안 활동이 없습니다"
+              }
+            ],
+            "parameters": [
+              "provider"
+            ]
+          }
+        ],
+        "parameters": [
+          "provider"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.agentStoppedBeforeAck": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "에이전트가 메시지 수신을 확인하기 전에 정지했습니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.notifications.approval": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "🖐️ "
+              },
+              {
+                "type": "named",
+                "name": "provider"
+              },
+              {
+                "type": "text",
+                "value": "이(가) 승인을 기다립니다"
+              }
+            ],
+            "parameters": [
+              "provider"
+            ]
+          }
+        ],
+        "parameters": [
+          "provider"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.attention": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "provider"
+              },
+              {
+                "type": "text",
+                "value": "이(가) 확인을 기다립니다"
+              }
+            ],
+            "parameters": [
+              "provider"
+            ]
+          }
+        ],
+        "parameters": [
+          "provider"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.body": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "프로젝트: "
+              },
+              {
+                "type": "named",
+                "name": "project"
+              },
+              {
+                "type": "text",
+                "value": "\n세션: "
+              },
+              {
+                "type": "named",
+                "name": "session"
+              }
+            ],
+            "parameters": [
+              "project",
+              "session"
+            ]
+          }
+        ],
+        "parameters": [
+          "project",
+          "session"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.creditsRemaining": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "크레딧 "
+              },
+              {
+                "type": "named",
+                "name": "count"
+              },
+              {
+                "type": "text",
+                "value": "개가 남았습니다."
+              }
+            ],
+            "parameters": [
+              "count"
+            ]
+          }
+        ],
+        "parameters": [
+          "count"
+        ],
+        "numberFormats": {
+          "count": "decimal"
+        }
+      },
+      "session.notifications.creditsUsed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "크레딧 "
+              },
+              {
+                "type": "named",
+                "name": "used"
+              },
+              {
+                "type": "text",
+                "value": "개를 사용했습니다."
+              }
+            ],
+            "parameters": [
+              "used"
+            ]
+          }
+        ],
+        "parameters": [
+          "used"
+        ],
+        "numberFormats": {
+          "used": "decimal"
+        }
+      },
+      "session.notifications.creditsUsedOf": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "크레딧 "
+              },
+              {
+                "type": "named",
+                "name": "limit"
+              },
+              {
+                "type": "text",
+                "value": "개 중 "
+              },
+              {
+                "type": "named",
+                "name": "used"
+              },
+              {
+                "type": "text",
+                "value": "개를 사용했습니다."
+              }
+            ],
+            "parameters": [
+              "limit",
+              "used"
+            ]
+          }
+        ],
+        "parameters": [
+          "limit",
+          "used"
+        ],
+        "numberFormats": {
+          "used": "decimal",
+          "limit": "decimal"
+        }
+      },
+      "session.notifications.enabledLabel": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "알림 켜짐"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.notifications.errors.update": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "세션 알림을 업데이트하지 못했습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.notifications.extraUsageSentence": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "provider"
+              },
+              {
+                "type": "text",
+                "value": "이(가) 현재 요금제와 별도로 청구되는 추가 사용량 크레딧을 사용하고 있습니다."
+              }
+            ],
+            "parameters": [
+              "provider"
+            ]
+          }
+        ],
+        "parameters": [
+          "provider"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.extraUsageTitle": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "provider"
+              },
+              {
+                "type": "text",
+                "value": " — 추가 사용량 시작됨"
+              }
+            ],
+            "parameters": [
+              "provider"
+            ]
+          }
+        ],
+        "parameters": [
+          "provider"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.finished": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "provider"
+              },
+              {
+                "type": "text",
+                "value": "이(가) 작업을 마쳤습니다"
+              }
+            ],
+            "parameters": [
+              "provider"
+            ]
+          }
+        ],
+        "parameters": [
+          "provider"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.instance": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "인스턴스"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.notifications.invalidTitle": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "잘못된 제목"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.notifications.invalidTitleDetail": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "잘못된 세션 제목: "
+              },
+              {
+                "type": "named",
+                "name": "error"
+              }
+            ],
+            "parameters": [
+              "error"
+            ]
+          }
+        ],
+        "parameters": [
+          "error"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.invalidTitleUnknown": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "잘못된 세션 제목: 알 수 없는 오류"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.notifications.moneyUsed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "used"
+              },
+              {
+                "type": "text",
+                "value": " "
+              },
+              {
+                "type": "named",
+                "name": "currency"
+              },
+              {
+                "type": "text",
+                "value": "를 사용했습니다."
+              }
+            ],
+            "parameters": [
+              "currency",
+              "used"
+            ]
+          }
+        ],
+        "parameters": [
+          "currency",
+          "used"
+        ],
+        "numberFormats": {
+          "used": "decimal"
+        }
+      },
+      "session.notifications.moneyUsedOf": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "limit"
+              },
+              {
+                "type": "text",
+                "value": " "
+              },
+              {
+                "type": "named",
+                "name": "currency"
+              },
+              {
+                "type": "text",
+                "value": " 중 "
+              },
+              {
+                "type": "named",
+                "name": "used"
+              },
+              {
+                "type": "text",
+                "value": " "
+              },
+              {
+                "type": "named",
+                "name": "currency"
+              },
+              {
+                "type": "text",
+                "value": "를 사용했습니다."
+              }
+            ],
+            "parameters": [
+              "currency",
+              "limit",
+              "used"
+            ]
+          }
+        ],
+        "parameters": [
+          "currency",
+          "limit",
+          "used"
+        ],
+        "numberFormats": {
+          "used": "decimal",
+          "limit": "decimal"
+        }
+      },
+      "session.notifications.mute": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "음소거"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.notifications.mutedLabel": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "음소거됨"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.notifications.muteTooltip": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "알림 켜짐 — 클릭하면 \"작업을 마쳤습니다\" 알림을 끄고 이 세션이 읽지 않음으로 표시되지 않게 합니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.notifications.notConnected": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "연결되지 않음"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.notifications.peerAccepted": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "\""
+              },
+              {
+                "type": "named",
+                "name": "peer"
+              },
+              {
+                "type": "text",
+                "value": "\"이(가) 피어 요청을 수락했습니다"
+              }
+            ],
+            "parameters": [
+              "peer"
+            ]
+          }
+        ],
+        "parameters": [
+          "peer"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.peerDelivered": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "\""
+              },
+              {
+                "type": "named",
+                "name": "peer"
+              },
+              {
+                "type": "text",
+                "value": "\"에게 보낸 메시지"
+              },
+              {
+                "type": "named",
+                "name": "title"
+              },
+              {
+                "type": "text",
+                "value": "가 전달되었습니다"
+              }
+            ],
+            "parameters": [
+              "peer",
+              "title"
+            ]
+          }
+        ],
+        "parameters": [
+          "peer",
+          "title"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.peerDone": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "\""
+              },
+              {
+                "type": "named",
+                "name": "peer"
+              },
+              {
+                "type": "text",
+                "value": "\"이(가) 메시지"
+              },
+              {
+                "type": "named",
+                "name": "title"
+              },
+              {
+                "type": "text",
+                "value": "를 완료로 표시했습니다"
+              }
+            ],
+            "parameters": [
+              "peer",
+              "title"
+            ]
+          }
+        ],
+        "parameters": [
+          "peer",
+          "title"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.peerMessage": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "peer"
+              },
+              {
+                "type": "text",
+                "value": "의 메시지"
+              }
+            ],
+            "parameters": [
+              "peer"
+            ]
+          }
+        ],
+        "parameters": [
+          "peer"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.peerRefused": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "\""
+              },
+              {
+                "type": "named",
+                "name": "peer"
+              },
+              {
+                "type": "text",
+                "value": "\"에게 보낸 메시지"
+              },
+              {
+                "type": "named",
+                "name": "title"
+              },
+              {
+                "type": "text",
+                "value": "가 거절되었습니다"
+              }
+            ],
+            "parameters": [
+              "peer",
+              "title"
+            ]
+          }
+        ],
+        "parameters": [
+          "peer",
+          "title"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.peerReply": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "peer"
+              },
+              {
+                "type": "text",
+                "value": "의 응답"
+              }
+            ],
+            "parameters": [
+              "peer"
+            ]
+          }
+        ],
+        "parameters": [
+          "peer"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.peerRequest": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "피어 요청"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.notifications.peerRequestFrom": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "peer"
+              },
+              {
+                "type": "text",
+                "value": "의 피어 요청"
+              }
+            ],
+            "parameters": [
+              "peer"
+            ]
+          }
+        ],
+        "parameters": [
+          "peer"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.peerVerification": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "\""
+              },
+              {
+                "type": "named",
+                "name": "peer"
+              },
+              {
+                "type": "text",
+                "value": "\"이(가) 요청을 수락했습니다 — 활성화하려면 인증 코드 확인을 마치십시오"
+              }
+            ],
+            "parameters": [
+              "peer"
+            ]
+          }
+        ],
+        "parameters": [
+          "peer"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.providerDisabled": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "provider"
+              },
+              {
+                "type": "text",
+                "value": "에 보낼 수 없습니다: 비활성화되어 있습니다. 설정 → 공급자에서 활성화하십시오."
+              }
+            ],
+            "parameters": [
+              "provider"
+            ]
+          }
+        ],
+        "parameters": [
+          "provider"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.question": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "🖐️ "
+              },
+              {
+                "type": "named",
+                "name": "provider"
+              },
+              {
+                "type": "text",
+                "value": "의 질문이 있습니다"
+              }
+            ],
+            "parameters": [
+              "provider"
+            ]
+          }
+        ],
+        "parameters": [
+          "provider"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.settingsInvalid": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "설정 값이 잘못되었습니다."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.notifications.shells": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "백그라운드 셸 "
+              },
+              {
+                "type": "named",
+                "name": "count"
+              },
+              {
+                "type": "text",
+                "value": "개가 아직 실행 중입니다"
+              }
+            ],
+            "parameters": [
+              "count"
+            ]
+          }
+        ],
+        "parameters": [
+          "count"
+        ],
+        "numberFormats": {
+          "count": "decimal"
+        }
+      },
+      "session.notifications.startTimeout": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "provider"
+              },
+              {
+                "type": "text",
+                "value": "이(가) 정지했습니다: 1분 안에 시작하지 못했습니다"
+              }
+            ],
+            "parameters": [
+              "provider"
+            ]
+          }
+        ],
+        "parameters": [
+          "provider"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.terminated": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "provider"
+              },
+              {
+                "type": "text",
+                "value": "이(가) 오류로 종료되었습니다"
+              }
+            ],
+            "parameters": [
+              "provider"
+            ]
+          }
+        ],
+        "parameters": [
+          "provider"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.turnFinished": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "provider"
+              },
+              {
+                "type": "text",
+                "value": "이(가) 턴을 마쳤습니다"
+              }
+            ],
+            "parameters": [
+              "provider"
+            ]
+          }
+        ],
+        "parameters": [
+          "provider"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.unknownError": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "알 수 없는 오류"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.notifications.unmuteTooltip": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "음소거됨 — 클릭하면 \"작업을 마쳤습니다\" 알림과 읽지 않음 표시를 다시 켭니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.notifications.updateAvailable": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "TwiCC 새 버전(v"
+              },
+              {
+                "type": "named",
+                "name": "version"
+              },
+              {
+                "type": "text",
+                "value": ")을 사용할 수 있습니다"
+              }
+            ],
+            "parameters": [
+              "version"
+            ]
+          }
+        ],
+        "parameters": [
+          "version"
+        ],
+        "numberFormats": {}
+      },
+      "session.notifications.viewChanges": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "변경 사항 보기"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.speech.errors.cut": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "오디오가 끝나기 전에 중단되었습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.speech.errors.gone": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "오디오를 더 이상 사용할 수 없습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.speech.errors.identityRequired": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "요약 식별자가 필요합니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.speech.errors.initializing": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "네이티브 음성 기능을 초기화하는 중입니다. 다시 시도하세요."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.speech.errors.nativeUnavailable": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "네이티브 음성 기능을 사용할 수 없습니다. 이 페이지를 다시 여세요."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.speech.errors.noConfig": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "활성 음성 읽기 설정이 없습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.speech.errors.refused": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "브라우저가 오디오 재생을 거부했습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.speech.errors.requestFailed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "요청 실패 ("
+              },
+              {
+                "type": "named",
+                "name": "status"
+              },
+              {
+                "type": "text",
+                "value": ")"
+              }
+            ],
+            "parameters": [
+              "status"
+            ]
+          }
+        ],
+        "parameters": [
+          "status"
+        ],
+        "numberFormats": {}
+      },
+      "session.speech.errors.startFailed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "음성을 시작하지 못했습니다. 페이지를 다시 로드한 뒤 다시 시도하세요."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.speech.errors.summaryGone": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "요약을 더 이상 사용할 수 없습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.speech.errors.unavailable": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "음성 기능을 사용할 수 없습니다. 페이지를 다시 로드한 뒤 다시 시도하세요."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "session.speech.errors.unreachable": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "TwiCC에 연결하지 못했습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.audioGone": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "오디오를 더 이상 사용할 수 없습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.audioCut": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "오디오가 끝나기 전에 중지되었습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.textTooLong": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "텍스트가 너무 길어 전송할 수 없습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.speedNumber": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "'speed'는 유한한 양수여야 합니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.textRequired": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "'text'는 비어 있지 않은 문자열이어야 합니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.modelRequired": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "'model'은 비어 있지 않은 문자열이어야 합니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.summaryReference": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "요약에는 텍스트나 구성 테스트 없이 참조가 정확히 하나 필요합니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.summarySavedId": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "'saved_summary_id'는 양의 정수여야 합니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.summaryFingerprint": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "'summary_result_hash'는 저장된 결과 지문이어야 합니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.summaryHashRequiresSaved": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "'summary_result_hash'에는 'saved_summary_id'가 필요합니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.summaryHandle": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "'summary_id'는 비어 있지 않은 핸들이어야 합니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.scriptId": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "'script_id'는 비어 있지 않은 문자열이어야 합니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.configMatches": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "'config_id'는 'script_id'와 같아야 합니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.summarySavedGone": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "저장된 요약을 더 이상 사용할 수 없습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.summaryChanged": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "저장된 요약이 변경되었습니다. 읽기 전에 새로 고침하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.summaryGone": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "요약을 더 이상 사용할 수 없습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.failed": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "음성 읽기에 실패했습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.nothingToRead": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 텍스트에는 소리 내어 읽을 내용이 없습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.configNotSaved": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 구성은 아직 저장되지 않았습니다. 다시 시도하십시오"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.configNotValidated": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 스크립트 구성은 검증되지 않았습니다. 설정에서 다시 테스트하십시오"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.scriptMissing": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 스크립트 구성이 존재하지 않습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.pcmRateRequired": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 스크립트 구성에는 PCM용 샘플 레이트가 필요합니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.commandMissing": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "이 스크립트 구성에는 명령이 없습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.openrouterTimeout": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "OpenRouter가 제때 응답하지 않았습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.openrouterUnreachable": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "OpenRouter에 연결할 수 없습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.summaryStopped": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "요약이 끝나기 전에 중지되었습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.stopped": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "음성 읽기가 중지되었습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.partFormatChanged": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "텍스트의 두 부분 사이에서 오디오 형식이 변경되었습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.fieldString": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "'"
+              },
+              {
+                "type": "named",
+                "name": "field"
+              },
+              {
+                "type": "text",
+                "value": "'는 문자열이어야 합니다"
+              }
+            ],
+            "parameters": [
+              "field"
+            ]
+          }
+        ],
+        "parameters": [
+          "field"
+        ],
+        "numberFormats": {}
+      },
+      "backend.tts.originChoices": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "'origin'은 다음 중 하나여야 합니다: "
+              },
+              {
+                "type": "named",
+                "name": "choices"
+              }
+            ],
+            "parameters": [
+              "choices"
+            ]
+          }
+        ],
+        "parameters": [
+          "choices"
+        ],
+        "numberFormats": {}
+      },
+      "backend.tts.formatChoices": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "'response_format'은 다음 중 하나여야 합니다: "
+              },
+              {
+                "type": "named",
+                "name": "choices"
+              }
+            ],
+            "parameters": [
+              "choices"
+            ]
+          }
+        ],
+        "parameters": [
+          "choices"
+        ],
+        "numberFormats": {}
+      },
+      "backend.tts.apiKeyRequired": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "TWICC_OPENROUTER_API_KEY가 설정되지 않았습니다. "
+              },
+              {
+                "type": "named",
+                "name": "path"
+              },
+              {
+                "type": "text",
+                "value": "에 추가하고 TwiCC를 다시 시작하십시오."
+              }
+            ],
+            "parameters": [
+              "path"
+            ]
+          }
+        ],
+        "parameters": [
+          "path"
+        ],
+        "numberFormats": {}
+      },
+      "backend.tts.scriptStart": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "스크립트를 시작할 수 없습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.scriptStalled": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "스크립트가 오디오 전송을 중단했습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.scriptAudioLarge": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "스크립트 오디오가 너무 큽니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.scriptOutputPath": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "스크립트 출력이 하나의 절대 경로가 아닙니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.scriptPathReused": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "스크립트가 같은 경로를 두 번 반환했습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.scriptUnreadable": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "스크립트 파일을 읽을 수 없습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.scriptExit": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "스크립트가 실패했습니다(종료 상태 "
+              },
+              {
+                "type": "named",
+                "name": "status"
+              },
+              {
+                "type": "text",
+                "value": ")"
+              }
+            ],
+            "parameters": [
+              "status"
+            ]
+          }
+        ],
+        "parameters": [
+          "status"
+        ],
+        "numberFormats": {}
+      },
+      "backend.tts.scriptSignal": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "스크립트가 신호 "
+              },
+              {
+                "type": "named",
+                "name": "signal"
+              },
+              {
+                "type": "text",
+                "value": "로 중지되었습니다"
+              }
+            ],
+            "parameters": [
+              "signal"
+            ]
+          }
+        ],
+        "parameters": [
+          "signal"
+        ],
+        "numberFormats": {}
+      },
+      "backend.tts.audioExpired": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "오디오가 재생 전에 만료되었습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.authenticationExpired": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "인증이 만료되었습니다. TwiCC를 열고 다시 로그인하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.sessionLost": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "음성 읽기가 중지되었습니다. 재생을 시작하거나 타임라인 읽기를 다시 켜십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.invalidCommand": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "음성 읽기를 시작할 수 없습니다. 페이지를 다시 로드하고 다시 시도하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.scopeUnavailable": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "타임라인 읽기가 중지되었습니다. 다른 타임라인을 선택하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.catchupIncomplete": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "일부 메시지를 불러오지 못했습니다. 타임라인 읽기를 다시 켜십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.configurationUnavailable": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "음성 읽기를 사용할 수 없습니다. 활성 구성을 확인하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.notMp3": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "스크립트 출력이 MP3가 아닙니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.notWav": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "스크립트 출력이 WAV가 아닙니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.wav16bit": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "스크립트 WAV가 16비트 PCM이 아닙니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.wavFormat": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "스크립트 WAV의 샘플 레이트 또는 채널 수를 지원하지 않습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.noAudio": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "스크립트가 오디오를 출력하지 않았습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.chooseMp3": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "스크립트 출력이 MP3로 보입니다: MP3를 선택하십시오"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.chooseWav": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "스크립트 출력이 WAV로 보입니다: WAV를 선택하십시오"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.oggUnsupported": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "스크립트 출력이 Ogg 오디오로 보입니다. TwiCC는 이 형식을 재생하지 않습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.flacUnsupported": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "스크립트 출력이 FLAC 오디오로 보입니다. TwiCC는 이 형식을 재생하지 않습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.mp4Unsupported": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "스크립트 출력이 MP4 오디오로 보입니다. TwiCC는 이 형식을 재생하지 않습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.openrouterStatus": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "OpenRouter가 HTTP "
+              },
+              {
+                "type": "named",
+                "name": "status"
+              },
+              {
+                "type": "text",
+                "value": "를 반환했습니다"
+              }
+            ],
+            "parameters": [
+              "status"
+            ]
+          }
+        ],
+        "parameters": [
+          "status"
+        ],
+        "numberFormats": {}
+      },
+      "backend.tts.provider400Hint": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "공급자가 400을 반환했습니다. 모델, 음성, 형식, 텍스트 길이를 확인하십시오."
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "backend.tts.adaptationStopped": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "텍스트 변환이 끝나기 전에 중단되었습니다"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "settings.notifications.targets.extraUsage": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "추가 사용량"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "settings.general.language.label": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "언어"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "peer.toast.unnamedInstance": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "인스턴스"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "common.labels.unknown": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "알 수 없음"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      },
+      "android.push.projectWithParent": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "named",
+                "name": "parent"
+              },
+              {
+                "type": "text",
+                "value": " › "
+              },
+              {
+                "type": "named",
+                "name": "project"
+              }
+            ],
+            "parameters": [
+              "parent",
+              "project"
+            ]
+          }
+        ],
+        "parameters": [
+          "parent",
+          "project"
+        ],
+        "numberFormats": {}
+      },
+      "project.projectless.sessions": {
+        "forms": [
+          {
+            "tokens": [
+              {
+                "type": "text",
+                "value": "프로젝트 없는 세션"
+              }
+            ],
+            "parameters": []
+          }
+        ],
+        "parameters": [],
+        "numberFormats": {}
+      }
     }
   }
 }

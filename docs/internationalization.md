@@ -265,8 +265,8 @@ metadata there. See [Backend interface messages](#backend-interface-messages).
 
 ### Android installation language
 
-Android owns one persisted installation language: `en`, `de`, `es`, `fr`, or
-`pt-BR`. It starts in English and does not read Android's system language.
+Android owns one persisted installation language: `en`, `de`, `es`, `fr`,
+`pt-BR`, or `ko`. It starts in English and does not read Android's system language.
 Compatible embedded pages synchronize through the revisioned native language
 bridge. Browser storage restoration is not an explicit native selection.
 Each device and ordinary browser keeps an independent preference.
@@ -274,7 +274,7 @@ Each device and ordinary browser keeps an independent preference.
 Keep editable messages in the existing JSON catalogs. Select the native subset
 in `android/i18n/messages.json`. Reuse existing keys for equivalent meanings.
 Declare numeric parameter formatting there. Keep identifiers and HTTP codes
-verbatim. Add complete messages in all five catalogs for new native meanings.
+verbatim. Add complete messages in every supported catalog for new native meanings.
 Do not maintain translated Kotlin or Android XML copies.
 
 From `frontend/`, run `npm run i18n:android:generate`, then
@@ -546,8 +546,9 @@ deliberate exclusions and the steps to run a new pass.
 7. **Content:** add one translated body per English source under `frontend/public/help/<locale>/` and `frontend/public/tips/<locale>/`. Use the glossary words.
 8. **README and docs:** add the language to the *Interface languages* section of `README.md`, to the list at the top of this page and to the *Supported languages* table.
 9. **Tests:** in `frontend/src/i18n/index.test.js`, add the catalog to the imports and to the `{ en, de, es, fr, 'pt-BR' }` object, and add a `loadLocaleMessages('<locale>')` call at the top. The `lint:i18n` globs are generic. `localizedContentFiles.test.js` iterates `SUPPORTED_LOCALES` and needs no edit.
-10. **Checks:** run `cd frontend && node --test src/i18n/index.test.js`, then `npm test`, then `npm run build`. Confirm that the build emits a separate catalog chunk, that an English startup does not request it, and that public viewers stay English.
-11. **Browser:** check the language selector, persistence after reload and the login screen. Check narrow layouts. Do not translate user or agent content.
+10. **Android:** every interface language is also an Android installation language. Add the locale to `supportedLocales` in `frontend/scripts/generate-android-i18n.mjs`, to `locales` in `android/i18n/messages.json` and to `AppLanguage.SUPPORTED_LOCALES` (`android/policy/src/main/kotlin/com/twidi/twicc/i18n/AppLanguage.kt`). Update the locale lists in the Android tests and in `frontend/scripts/generate-android-i18n.test.mjs`. If the language needs a custom plural rule, mirror it in `MessageRenderer.kt`. Then run `npm run i18n:android:generate`, `npm run i18n:android:check` and `npm run lint:i18n:android` from `frontend/`, and bump the APK version. See [Android installation language](#android-installation-language).
+11. **Checks:** run `cd frontend && node --test src/i18n/index.test.js`, then `npm test`, then `npm run build`. Confirm that the build emits a separate catalog chunk, that an English startup does not request it, and that public viewers stay English.
+12. **Browser:** check the language selector, persistence after reload and the login screen. Check narrow layouts. Do not translate user or agent content.
 
 The language selector (`frontend/src/components/app/SettingsPopover.vue`)
 iterates `SUPPORTED_LOCALES`. It needs no edit.

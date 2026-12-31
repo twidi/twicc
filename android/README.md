@@ -15,7 +15,7 @@ keep the Web TTS players. Physical-phone acceptance remains pending.
 ## Interface language
 
 The installation starts in **English**. Select English, German, Spanish, French,
-or Brazilian Portuguese in an instance's interface language control.
+Brazilian Portuguese or Korean in an instance's interface language control.
 The selection updates native controls and every compatible embedded instance.
 It persists across process restarts, instance removal, and engine replacement.
 Each Android device keeps its own selection. Android's system language does not
@@ -64,8 +64,8 @@ their i18n dependencies and enter only the instrumentation APK.
 Gradle copies the source `frontend/index.html` recovery guard separately.
 The fixture generator uses the installed Vite dependency and package lock.
 
-Commit all generated outputs, including `sources.sha256`. It fingerprints all
-five catalogs, the manifest, both generators, the locale manager and adapters,
+Commit all generated outputs, including `sources.sha256`. It fingerprints the
+selected messages of every catalog, the manifest, both generators, the locale manager and adapters,
 the descriptor helpers, the package lock, and every generated output.
 The fingerprint file excludes itself. Gradle's `verifyAndroidI18n` uses Java
 SHA-256 before `preBuild`. A source or generated output mismatch fails the build.
