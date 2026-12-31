@@ -104,6 +104,51 @@ def test_project_route_stays_inline_without_the_flag(client, project):
     assert _body(resp) == b"hello"
 
 
+@pytest.mark.parametrize(
+    ("range_header", "status", "content_range", "body"),
+    [
+        ("bytes=2-4", 206, "bytes 2-4/10", b"234"),
+        ("bytes=7-", 206, "bytes 7-9/10", b"789"),
+        ("bytes=-3", 206, "bytes 7-9/10", b"789"),
+        ("bytes=8-20", 206, "bytes 8-9/10", b"89"),
+        ("bytes=10-", 416, "bytes */10", b""),
+        ("bytes=0-1,4-5", 200, None, b"0123456789"),
+    ],
+)
+def test_standalone_video_range(client, tmp_path, range_header, status, content_range, body):
+    target = tmp_path / "clip.mp4"
+    target.write_bytes(b"0123456789")
+
+    url = f"/api/file-raw/{_b64(str(tmp_path))}{target}"
+    resp = _request(client, url, headers={"Range": range_header})
+
+    assert resp.status_code == status
+    assert resp["Accept-Ranges"] == "bytes"
+    assert resp.get("Content-Range") == content_range
+    if resp.streaming:
+        assert resp.is_async
+        assert resp["Content-Length"] == str(len(body))
+        assert resp["Content-Type"] == "video/mp4"
+        assert "attachment" not in resp.get("Content-Disposition", "")
+        assert _body(resp) == body
+    else:
+        assert resp.content == body
+
+
+def test_project_video_head_ignores_range(client, project):
+    target = Path(project.directory) / "clip.mp4"
+    target.write_bytes(b"0123456789")
+
+    url = f"/api/projects/{project.id}/file-raw{target}"
+    resp = _request(client, url, method="head", headers={"Range": "bytes=2-4"})
+
+    assert resp.status_code == 200
+    assert resp["Accept-Ranges"] == "bytes"
+    assert resp["Content-Length"] == "10"
+    assert "Content-Range" not in resp
+    assert _body(resp) == b""
+
+
 def test_download_bypasses_the_artifact_broker_wrap(client, project):
     """An ``<a download>`` click is a navigation, so the browser sends
     ``Sec-Fetch-Dest: document``. The file must still arrive as written on

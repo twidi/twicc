@@ -52,7 +52,7 @@ from twicc.core.services.projectless_folders import projectless_directory_messag
 from twicc.core.services import question_live_set, timeline_feed, timeline_final_messages
 from twicc.core.services.sidebar_placement import SidebarPlacementError, apply_sidebar_parent_change
 from twicc.directory_archives import DirectoryZipReader, directory_archive_name
-from twicc.http_streams import AsyncFileResponse, prepare_download_response
+from twicc.http_streams import AsyncFileResponse, inline_media_response, prepare_download_response
 from twicc.paths import path_to_project_id
 from twicc.projectless import is_at_or_inside_root, is_projectless, projectless_root
 from twicc.projects import register_project
@@ -2685,15 +2685,18 @@ def _guess_raw_content_type(path: str) -> str:
     return guessed or "application/octet-stream"
 
 
-def _raw_file_response(normalized_path: str, *, as_attachment: bool = False, head: bool = False):
+def _raw_file_response(
+    normalized_path: str, *, as_attachment: bool = False, head: bool = False,
+    range_header: str | None = None,
+):
     """Return a file response for a regular file, or ``None``.
 
     ``os.stat`` follows symlinks, so a symlinked target is served only when it
     resolves to a regular file. Callers are responsible for confinement (the
     path has already been validated against the allowed root/dirs).
 
-    Downloads use an async iterator. Inline responses retain FileResponse.
-    Call download preparation through ``prepare_download_response`` so a
+    Downloads and inline audio/video use an async iterator.
+    Call streaming preparation through ``prepare_download_response`` so a
     cancelled await cannot discard an opened file.
     """
     import stat
@@ -2711,8 +2714,9 @@ def _raw_file_response(normalized_path: str, *, as_attachment: bool = False, hea
         fp = open(normalized_path, "rb")
     except OSError:
         return None
-    if as_attachment:
-        try:
+    try:
+        content_type = _guess_raw_content_type(normalized_path)
+        if as_attachment or content_type.startswith(("audio/", "video/")):
             try:
                 opened_stat = os.fstat(fp.fileno())
             except OSError:
@@ -2721,21 +2725,23 @@ def _raw_file_response(normalized_path: str, *, as_attachment: bool = False, hea
             if not stat.S_ISREG(opened_stat.st_mode):
                 fp.close()
                 return None
+            if not as_attachment:
+                return inline_media_response(
+                    fp, filename=os.path.basename(normalized_path),
+                    content_type=content_type, size=opened_stat.st_size,
+                    head=head, range_header=range_header,
+                )
             return AsyncFileResponse(
                 fp,
                 filename=os.path.basename(normalized_path),
-                content_type=_guess_raw_content_type(normalized_path),
+                content_type=content_type,
                 size=opened_stat.st_size,
                 head=head,
             )
-        except BaseException:
-            fp.close()
-            raise
-    response = FileResponse(
-        fp,
-        content_type=_guess_raw_content_type(normalized_path),
-        as_attachment=as_attachment,
-    )
+        response = FileResponse(fp, content_type=content_type)
+    except BaseException:
+        fp.close()
+        raise
     # Render with the declared type only — never let the browser sniff a
     # served asset into something executable in a different context.
     response["X-Content-Type-Options"] = "nosniff"
@@ -2754,13 +2760,12 @@ def _raw_file_response(normalized_path: str, *, as_attachment: bool = False, hea
     return response
 
 
-def _serve_artifact_file(normalized_path: str, *, as_document: bool):
+def _serve_artifact_file(request, normalized_path: str, *, as_document: bool):
     """Serve an artifact file, wrapping it with the network broker when it is the
     top-level HTML *document* (``as_document``) — shim injected + strict CSP
     (design §7/§8). Sub-assets and non-HTML keep streaming raw via
     :func:`_raw_file_response`. Returns ``None`` for a non-regular/unreadable
-    file (→ 404). Sync (file I/O): call via ``asyncio.to_thread`` like the raw
-    path."""
+    file (→ 404). Sync (file I/O): call via ``prepare_download_response``."""
     import stat
 
     if as_document and _guess_raw_content_type(normalized_path) == "text/html":
@@ -2778,7 +2783,13 @@ def _serve_artifact_file(normalized_path: str, *, as_document: bool):
         from twicc.artifacts.broker_html import artifact_html_response
 
         return artifact_html_response(html)
-    return _raw_file_response(normalized_path)
+    # There is no validator for the file served by this route.
+    range_header = (
+        request.headers.get("Range")
+        if request.method == "GET" and "If-Range" not in request.headers
+        else None
+    )
+    return _raw_file_response(normalized_path, head=request.method == "HEAD", range_header=range_header)
 
 
 async def _raw_serve_response(request, normalized_path: str):
@@ -2810,9 +2821,9 @@ async def _raw_serve_response(request, normalized_path: str):
     def serve():
         if not _raw_target_allowed(normalized_path):
             return None
-        return _serve_artifact_file(normalized_path, as_document=as_document)
+        return _serve_artifact_file(request, normalized_path, as_document=as_document)
 
-    return await asyncio.to_thread(serve)
+    return await prepare_download_response(serve)
 
 
 def _normalize_raw_filepath(filepath: str) -> str:
@@ -3131,9 +3142,9 @@ async def standalone_file_raw(request, root_b64, filepath):
             # A download sent by the document, after its data dispatch: the
             # download preparation runs in its own hop below.
             return _DOWNLOAD_AFTER_DISPATCH
-        return _serve_artifact_file(normalized, as_document=as_document)
+        return _serve_artifact_file(request, normalized, as_document=as_document)
 
-    response = await asyncio.to_thread(handle)
+    response = await prepare_download_response(handle)
     if response is _DOWNLOAD_AFTER_DISPATCH:
         response = await prepare_download_response(
             lambda: _raw_file_response(normalized, as_attachment=True, head=head)
@@ -5320,9 +5331,9 @@ async def artifact_serve(request, bookmark_id, asset=""):
             path = target if target_resolved else confined_asset_path()
         if path is None:
             return None
-        return _serve_artifact_file(path, as_document=as_document)
+        return _serve_artifact_file(request, path, as_document=as_document)
 
-    response = await asyncio.to_thread(handle)
+    response = await prepare_download_response(handle)
     if response is None:
         raise Http404("File not found")
     return response

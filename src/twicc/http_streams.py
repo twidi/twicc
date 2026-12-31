@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 import threading
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -10,7 +11,7 @@ from contextvars import ContextVar
 from typing import BinaryIO
 
 import aiofiles.threadpool
-from django.http import StreamingHttpResponse
+from django.http import HttpResponse, StreamingHttpResponse
 from django.utils.cache import add_never_cache_headers
 from django.utils.http import content_disposition_header
 
@@ -21,6 +22,54 @@ _cleanup_tasks = set()
 # Producer shutdown must not queue behind the reads that it must unblock.
 _cleanup_executor = ThreadPoolExecutor(thread_name_prefix="download-cleanup")
 _request_downloads = ContextVar("request_downloads", default=None)
+_BYTE_RANGE = re.compile(r"bytes=([0-9]*)-([0-9]*)", re.IGNORECASE)
+
+
+def _byte_range(header: str | None, size: int) -> range | None:
+    """Return one byte interval, an empty interval for 416, or None to ignore it."""
+    match = _BYTE_RANGE.fullmatch(header or "")
+    if match is None:
+        return None
+    first, last = match.groups()
+    try:
+        if first:
+            start = int(first)
+            end = int(last) + 1 if last else size
+            if last and end <= start:
+                return None
+            return range(start, min(end, size))
+        if last:
+            return range(max(size - int(last), 0), size)
+    except ValueError:
+        # Ignore numbers beyond Python's integer conversion limit.
+        pass
+    return None
+
+
+def inline_media_response(
+    file: BinaryIO, *, filename: str, content_type: str, size: int,
+    head: bool, range_header: str | None,
+) -> "HttpResponse | AsyncFileResponse":
+    """Serve at most one byte range. The caller closes the file if preparation raises."""
+    interval = _byte_range(range_header, size)
+    if interval is not None and not interval:
+        file.close()
+        response = HttpResponse(status=416)
+        response["Content-Range"] = f"bytes */{size}"
+        add_never_cache_headers(response)
+        response["CDN-Cache-Control"] = "no-store"
+    else:
+        if interval is not None:
+            file.seek(interval.start)
+        response = AsyncFileResponse(
+            file, filename=filename, content_type=content_type, head=head,
+            size=size if interval is None else len(interval), as_attachment=False,
+        )
+        if interval is not None:
+            response.status_code = 206
+            response["Content-Range"] = f"bytes {interval.start}-{interval.stop - 1}/{size}"
+    response["Accept-Ranges"] = "bytes"
+    return response
 
 
 def _retain(awaitable):
@@ -33,15 +82,17 @@ def _retain(awaitable):
 async def _release_preparation(preparation):
     try:
         response = await asyncio.shield(preparation)
-        if response is not None:
+        if isinstance(response, AsyncFileResponse):
             await response._release()
+        elif isinstance(response, StreamingHttpResponse) and not response.closed:
+            await asyncio.to_thread(response.close)
     except Exception:
         # A failed factory owns its partial acquisition. Retrieve its error
         # here as well when the original caller no longer awaits it.
         logger.warning("Download preparation or cleanup failed", exc_info=True)
 
 
-async def prepare_download_response(factory: Callable[[], "AsyncFileResponse | None"]) -> "AsyncFileResponse | None":
+async def prepare_download_response[Response](factory: Callable[[], Response]) -> Response:
     """Prepare off-loop; retain a late result after acquisition cancellation.
 
     A factory owns any partially acquired resources if it raises. A returned
@@ -107,6 +158,7 @@ class AsyncFileResponse(StreamingHttpResponse):
         *,
         filename: str,
         content_type: str,
+        as_attachment: bool = True,
         size: int | None = None,
         head: bool = False,
         finish: Callable[[], None] | None = None,
@@ -125,7 +177,7 @@ class AsyncFileResponse(StreamingHttpResponse):
         super().__init__(self._chunks(), content_type=content_type)
         if size is not None:
             self["Content-Length"] = str(size)
-        self["Content-Disposition"] = content_disposition_header(True, filename)
+        self["Content-Disposition"] = content_disposition_header(as_attachment, filename)
         self["X-Content-Type-Options"] = "nosniff"
         add_never_cache_headers(self)
         self["CDN-Cache-Control"] = "no-store"
