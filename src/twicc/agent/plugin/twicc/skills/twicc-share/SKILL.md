@@ -119,10 +119,8 @@ which link went to which peer. Then send the URL with `twicc peer-send`.
 
 You can set or replace a share password (`--password` on create or update),
 never clear one — clearing is the user's (owner UI or their own CLI).
-Replacing a password invalidates every existing viewer grant: new page loads
-and new live connections need the new password. A viewer already streaming a
-live share is NOT cut off by a password change — use `revoke` for an
-immediate cutoff.
+Setting or replacing a password applies at once to every viewer, including
+those with the page open: a live page stops and asks for the new password.
 
 ### Update
 

@@ -242,7 +242,10 @@ function onHide(e) { if (e.target === dialogRef.value) emit('close') }
             </wa-callout>
 
             <wa-callout variant="warning">
-                {{ isSession ? $t('sharing.edit.transcriptWarning') : $t('sharing.edit.artifactWarning') }}
+                <template v-if="!isSession">{{ $t('sharing.edit.artifactWarning') }}</template>
+                <template v-else-if="form.max_display_mode === 'conversation'">{{ $t('sharing.edit.conversationWarning') }}</template>
+                <template v-else-if="form.max_display_mode === 'simplified'">{{ $t('sharing.edit.simplifiedWarning') }}</template>
+                <template v-else>{{ $t('sharing.edit.transcriptWarning') }}</template>
                 <HelpIconButton help-key="sharing" :label="$t('sharing.edit.learn')" />
             </wa-callout>
 
@@ -276,7 +279,7 @@ function onHide(e) { if (e.target === dialogRef.value) emit('close') }
                         <wa-option value="debug">{{ $t('sharing.edit.debug') }}</wa-option>
                     </wa-select>
                 </label>
-                <wa-switch :checked="form.include_subagents" @change.stop="form.include_subagents = $event.target.checked">{{ $t('sharing.edit.subagents') }}</wa-switch>
+                <wa-switch v-if="['normal', 'debug'].includes(form.max_display_mode)" :checked="form.include_subagents" @change.stop="form.include_subagents = $event.target.checked">{{ $t('sharing.edit.subagents') }}</wa-switch>
                 <wa-switch :checked="form.include_inline_artifacts" @change.stop="form.include_inline_artifacts = $event.target.checked">{{ $t('sharing.edit.inlineArtifacts') }}</wa-switch>
                 <p v-if="form.include_inline_artifacts" class="net-hint">{{ $t('sharing.edit.inlineArtifactsHint') }}</p>
                 <wa-switch :checked="form.show_timestamps" @change.stop="form.show_timestamps = $event.target.checked">{{ $t('sharing.edit.timestamps') }}</wa-switch>

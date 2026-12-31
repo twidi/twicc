@@ -575,6 +575,8 @@ def serialize_share_public_meta(share):
     from twicc.core.enums import ShareKind
     from twicc.core.models import SessionType
 
+    from twicc.share.display import allows_subagents
+
     opts = _serialize_share_options(share.options)
     if share.kind == ShareKind.SESSION.value:
         sess = share.session
@@ -591,7 +593,7 @@ def serialize_share_public_meta(share):
             "last_line": last_line,
             "mode": opts.get("mode", "live"),
             "max_display_mode": opts.get("max_display_mode", "normal"),
-            "include_subagents": opts.get("include_subagents", True),
+            "include_subagents": allows_subagents(opts),
             "include_inline_artifacts": opts.get("include_inline_artifacts", True),
             "show_timestamps": opts.get("show_timestamps", True),
             # Drives the viewer's /compact reorder (compact_summary vs the /compact

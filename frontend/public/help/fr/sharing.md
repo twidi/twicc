@@ -7,13 +7,16 @@ de message, exécuter un outil ni modifier quoi que ce soit chez vous.
 
 - **Un artefact** — un fichier en favori dans l'onglet Artefacts d'une session, affiché seul
   (une page HTML, un graphique, un document…).
-- **Une session** — la conversation, affichée en lecture seule. Les appels d'outils et les diffs
-  s'affichent comme vous les voyez.
+- **Une session** — la conversation en lecture seule. Le **Détail maximal** limite ce que le serveur envoie.
 
-> **Une session est partagée telle quelle** — rien n'y est masqué ni nettoyé. Avant d'en
-> partager une, assurez-vous qu'elle ne contient ni secret ni donnée privée, et ne donnez le
-> lien qu'à des personnes de confiance. Un artefact est un fichier unique que vous avez
-> choisi, il y a donc bien moins de choses à vérifier.
+**Conversation** partage les messages utilisateur, les réponses finales et les images.
+**Simplifié** ajoute les messages intermédiaires et des compteurs d’outils sans bouton pour les déplier.
+Ces deux niveaux excluent les appels d’outils, leurs résultats, les diffs et les sous-agents.
+**Normal** inclut les détails des outils et, en option, les sous-agents. **Débogage** ajoute le JSON brut.
+Les visiteurs peuvent réduire le niveau de détail et revenir au maximum à tout moment.
+
+> Vérifiez les messages, images et artefacts avant de les partager.
+> TwiCC n’y masque pas les données privées. Réservez le lien aux personnes de confiance.
 
 ## Avant de pouvoir partager
 

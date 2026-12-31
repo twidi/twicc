@@ -144,7 +144,7 @@ test('mapped internal controls use their segment expansion and comment scope', a
         '../../../../../constants': { DISPLAY_MODE }, '../../../../../utils/attachmentStrip': media,
         '../../../../../utils/contentVisibility': visibility, '../../GroupToggle.vue': { props: ['expanded', 'commentsCount'],
             setup: (props, { emit }) => () => Vue.h('button', { expanded: props.expanded, count: props.commentsCount, onClick: () => emit('toggle') }) },
-        '../TextContent.vue': stub, '../../../../media/AttachmentStrip.vue': stub, '../ToolUseContent.vue': stub,
+        '../../ToolCount.vue': stub, '../TextContent.vue': stub, '../../../../media/AttachmentStrip.vue': stub, '../ToolUseContent.vue': stub,
         './ThinkingContent.vue': stub, '../UnknownEntry.vue': stub,
     })
     const { renderer, root } = makeRenderer()

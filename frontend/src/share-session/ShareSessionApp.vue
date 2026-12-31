@@ -30,7 +30,18 @@ const store = useDataStore()
 store.sharedSessionId = props.meta.session_id
 const settings = useSettingsStore()
 const meta = reactive({ ...props.meta })
+store.maxDisplayMode = meta.max_display_mode || 'normal'
+// A new ceiling changes the wire representation, including already loaded
+// bodies, child sessions and pending requests. Start with a clean store.
+watch(() => meta.max_display_mode, () => location.reload())
 const revoked = ref(false)
+const passwordRequired = ref(false)
+function closeAccess(needsPassword) {
+    passwordRequired.value = needsPassword
+    revoked.value = true
+    // The link has a password that this viewer did not give: the server answers with its form.
+    if (needsPassword) location.reload()
+}
 const ready = computed(() => meta.ready !== false)
 
 // Seed a session-ish object the reused components read via getSession.
@@ -54,7 +65,7 @@ function boundedModes(max) {
     const order = ['conversation', 'simplified', 'normal', 'debug']
     return order.slice(0, order.indexOf(max) + 1)
 }
-function clampMode(m) { return boundedModes(meta.max_display_mode || 'normal').includes(m) ? m : 'normal' }
+function clampMode(m) { return boundedModes(meta.max_display_mode || 'normal').includes(m) ? m : defaultDisplayMode() }
 // Default detail level = the share's max, but never open a viewer straight into
 // raw-JSON debug: cap the default at normal (debug stays selectable in the menu).
 function defaultDisplayMode() {
@@ -93,7 +104,7 @@ let reconnectOwner = null, reconnectTimer = null, liveMetaGeneration = 0
 const inlineCompletion = inlineAdapter ? createShareInlineCompletion({
     adapter: inlineAdapter, isSnapshot: () => meta.mode === 'snapshot',
     accessClosed: () => revoked.value || !ready.value || meta.include_inline_artifacts === false || !snapshotRowsReady.value,
-    onAccessClosed: () => { revoked.value = true },
+    onAccessClosed: status => closeAccess(status === 401),
     // Completion uses the same metadata boundary as focus and mode adoption.
     refresh: () => beginReconciliation({ forceRows: false, allowMetaFailure: true, replaceOwner: false }),
 }) : null
@@ -114,7 +125,7 @@ async function refreshInline() {
     if (!inlineAdapter || disposed || revoked.value) return
     try { await inlineAdapter.refresh() }
     catch (error) {
-        if (!disposed && [401, 403, 404].includes(error.status)) revoked.value = true
+        if (!disposed && [401, 403, 404].includes(error.status)) closeAccess(error.status === 401)
     }
 }
 function onWindowFocus() {
@@ -181,7 +192,7 @@ async function reconcileReconnect(owner) {
     } catch (error) {
         if (!current()) return
         if ([401, 403, 404].includes(error.status)) {
-            revoked.value = true
+            closeAccess(error.status === 401)
             stopReconnect()
         } else retry()
     }
@@ -302,7 +313,7 @@ function syncLiveTransport() {
                 store.addAgentLink(meta.session_id, link)
                 seedAgentSession(link.agent_id, link.agent_slug)
             },
-            onClosed: () => { revoked.value = true; stopReconnect(); store.setLiveAssistantTurn(meta.session_id, false) },
+            onClosed: (reason) => { closeAccess(reason === 'password_required'); stopReconnect(); store.setLiveAssistantTurn(meta.session_id, false) },
         })
     }
 }
@@ -330,7 +341,7 @@ onUnmounted(() => {
             </wa-button>
             <wa-popover for="share-menu-trigger" placement="bottom-end" class="share-menu">
                 <div class="share-menu-content">
-                    <label class="share-menu-field">{{ $t('sharing.session.detailLevel') }}
+                    <label v-if="displayModes.length > 1" class="share-menu-field">{{ $t('sharing.session.detailLevel') }}
                         <wa-select size="small" :value="settings.displayMode"
                                    @change.stop="settings.setDisplayMode($event.target.value)">
                             <wa-option v-for="m in displayModes" :key="m" :value="m">{{ displayModeLabel(m) }}</wa-option>
@@ -358,7 +369,7 @@ onUnmounted(() => {
             </wa-popover>
         </header>
 
-        <wa-callout v-if="revoked" variant="warning" class="share-banner">
+        <wa-callout v-if="revoked && !passwordRequired" variant="warning" class="share-banner">
             {{ $t('sharing.session.unavailable') }}
         </wa-callout>
 

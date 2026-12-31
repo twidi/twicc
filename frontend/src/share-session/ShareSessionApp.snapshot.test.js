@@ -62,7 +62,7 @@ function realStore(settings) {
     return new Function(...Object.keys(deps), `${body}; return useDataStore`)(...Object.values(deps))
 }
 
-async function mount(t, { initialManifest = manifest(263), mode = 'snapshot' } = {}) {
+async function mount(t, { initialManifest = manifest(263), mode = 'snapshot', maximum = 'normal' } = {}) {
     const previous = { window: globalThis.window, location: globalThis.location, history: globalThis.history,
         fetch: globalThis.fetch, getComputedStyle: globalThis.getComputedStyle, WebSocket: globalThis.WebSocket }
     const clock = createVirtualClock({ flush }), restoreTimers = clock.install()
@@ -74,7 +74,7 @@ async function mount(t, { initialManifest = manifest(263), mode = 'snapshot' } =
         sendMessage(message) { this.onmessage({ data: JSON.stringify(message) }) }
     }
     globalThis.window = { addEventListener: (name, fn) => events.set(name, fn), removeEventListener: name => events.delete(name) }
-    globalThis.location = { origin: 'http://share.test', pathname: '/share/test/', search: '', hash: '' }
+    globalThis.location = { origin: 'http://share.test', pathname: '/share/test/', search: '', hash: '', reloads: 0, reload() { this.reloads++ } }
     globalThis.history = { replaceState() {} }
     globalThis.getComputedStyle = () => ({ scrollPaddingTop: '0' })
     const requests = [], items = [item(2, tag('calculator')), item(10, 'History marker 010', 'user_message'), item(263, tag('preferences'))]
@@ -83,7 +83,7 @@ async function mount(t, { initialManifest = manifest(263), mode = 'snapshot' } =
         requests.push(String(url))
         if (options.method === 'HEAD') return new Response(null, { status: 200 })
         if (url.endsWith('/api/meta/')) {
-            const reply = metaReply ? await metaReply(options) : { ...meta(boundary), mode }
+            const reply = metaReply ? await metaReply(options) : { ...meta(boundary), mode, max_display_mode: maximum }
             return reply instanceof Response ? reply : Response.json(reply)
         }
         if (url.endsWith('/api/inline-artifacts/')) {
@@ -141,6 +141,7 @@ async function mount(t, { initialManifest = manifest(263), mode = 'snapshot' } =
     const list = compileComponent(new URL('./ShareItemsList.vue', import.meta.url), {
         '../components/virtual-scroller/VirtualScroller.vue': Scroller,
         '../components/session/detail/SessionItem.vue': SessionRow,
+        '../components/session/detail/ToolCount.vue': compileComponent(new URL('../components/session/detail/ToolCount.vue', import.meta.url)),
         '../components/session/detail/GroupToggle.vue': empty,
         '../components/session/detail/ChatNavToolbar.vue': { props: ['navigation'], setup(props) {
             return () => Vue.h('button', { 'data-last': true, disabled: !props.navigation.canGoBottom.value })
@@ -172,14 +173,14 @@ async function mount(t, { initialManifest = manifest(263), mode = 'snapshot' } =
         './viewerPrefs': { loadViewerPrefs: () => ({ showTimestamps: false }) },
     })
     const { renderer, root } = makeRenderer(140, node => { node.style = {} })
-    const app = renderer.createApp(component, { tokenPath: '/share/test/', meta: { ...meta(263), mode } })
+    const app = renderer.createApp(component, { tokenPath: '/share/test/', meta: { ...meta(263), mode, max_display_mode: maximum } })
     t.after(() => { app.unmount(); Object.assign(globalThis, previous) })
     app.use(pinia); app.mount(root)
     await flush()
     await store.loadSessionItemsRanges('share', 'root', [[2, 10]])
     await flush()
-    requests.length = 0
-    return { store, requests, scroller, app, root, sockets, runtime: () => runtime,
+    const initialRequests = requests.splice(0)
+    return { store, requests, initialRequests, scroller, app, root, sockets, runtime: () => runtime,
         elapse: clock.elapse,
         focus: () => events.get('focus')(),
         open: () => sockets.at(-1).onopen(),
@@ -567,7 +568,19 @@ test('live reconnect authorization failure closes retained access and does not r
     await f.elapse(1100); await flush()
     assert.equal(f.requests.length, requests)
     assert.equal(f.store.getSession('root').last_line, 263)
+    assert.equal(globalThis.location.reloads, 1, 'the reload leads to the password form')
 })
+
+for (const [reason, reloads] of [['password_required', 1], [undefined, 0]]) {
+    test(`a live page closed with reason ${reason} ${reloads ? 'reloads for the password' : 'says that the link is closed'}`, async t => {
+        const f = await mount(t, { mode: 'live' })
+        f.open(); await flush()
+        f.message({ type: 'share_closed', reason }); await flush()
+        assert.equal(f.runtime().active.value, false)
+        assert.equal(globalThis.location.reloads, reloads)
+        assert.equal(descendants(f.root, node => node.type === 'wa-callout').length, 1 - reloads)
+    })
+}
 
 test('a newer reconnect replaces an aborted manifest request without waiting for its old response', async t => {
     const f = await mount(t, { mode: 'live' }), pending = deferred()
@@ -689,4 +702,27 @@ test('temporary live compute readiness loss preserves terminal delivery and imme
     f.message({ type: 'share_closed' })
     assert.equal(f.sockets[0].closed, true, 'actual access closure must stop the transport')
     assert.equal(runtime.active.value, false)
+})
+
+test('a conversation-only share omits the detail field and keeps viewer preferences', async t => {
+    const { root } = await mount(t, { maximum: 'conversation' })
+    const [menu] = descendants(root, node => node.type === 'wa-popover')
+    assert.equal(descendants(menu, node => node.text.trim() === 'Detail level').length, 0)
+    assert.equal(descendants(menu, node => node.type === 'wa-option' && node.props.value === 'conversation').length, 0)
+    for (const type of ['wa-switch', 'wa-select', 'wa-slider']) {
+        assert.equal(descendants(menu, node => node.type === type).length, 1)
+    }
+})
+
+test('a simplified share renders a static separator and requests no tool state', async t => {
+    const f = await mount(t, { maximum: 'simplified' })
+    assert.equal(descendants(f.root, node => node.type === 'wa-option' && node.props.value === 'conversation').length, 1)
+    assert.equal(f.initialRequests.some(url => url.endsWith('/tool-states/')), false)
+    f.store.addSessionItems('root', [{ line_num: 11, kind: 'tool_count' }, { line_num: 12, kind: 'tool_count' }])
+    await flush()
+    const counts = descendants(f.root, node => node.props.class?.includes('tool-count'))
+    assert.equal(counts.length, 1)
+    assert.equal(counts[0].type, 'div')
+    assert.equal(counts[0].children[0].text, '2 tools')
+    assert.equal(descendants(counts[0], node => node.type === 'button' || node.props.onClick).length, 0)
 })

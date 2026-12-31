@@ -257,6 +257,9 @@ provide(STREAMING_BLOCK_CONTEXT, publicationIdentity)
 useStreamingPublication({ identity: publicationIdentity,
     bodyActive: () => !!liveBlock.value && (showJson.value || liveBlock.value.blockType === 'text') })
 
+const rewriteSharedMedia = inject('rewriteSharedMedia', null)
+if (rewriteSharedMedia) provide('rewriteContentMediaUrl', url => rewriteSharedMedia(url, props.lineNum))
+
 // Get the entry type from parsed JSON (for unknown kind display)
 const entryType = computed(() => props.content?.type || 'unknown')
 

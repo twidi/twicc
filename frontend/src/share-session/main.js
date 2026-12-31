@@ -32,6 +32,9 @@ import '@awesome.me/webawesome/dist/components/details/details.js'
 import '@awesome.me/webawesome/dist/components/dialog/dialog.js'
 import '@awesome.me/webawesome/dist/components/tooltip/tooltip.js'
 import '@awesome.me/webawesome/dist/components/popover/popover.js'
+// The tools menu of a message text (MessageTools → ContextMenu).
+import '@awesome.me/webawesome/dist/components/dropdown/dropdown.js'
+import '@awesome.me/webawesome/dist/components/dropdown-item/dropdown-item.js'
 
 // Light/dark neutral steps tinted with the accent hue, like the SPA's (before every sheet that reads them).
 import '../styles/neutral-tint.css'

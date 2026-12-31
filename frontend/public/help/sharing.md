@@ -11,13 +11,16 @@ message, run a tool, or change anything on your side.
 
 - **An artifact** — a bookmarked file from a session's Artifacts tab,
   rendered on its own (an HTML page, a chart, a document…).
-- **A session** — the conversation, rendered read-only. Tool calls and
-  diffs show as you see them.
+- **A session** — a read-only conversation. **Max detail** limits what the server sends.
 
-> **A session is shared as-is** — nothing in it is redacted or cleaned up.
-> Before sharing one, make sure it holds no secrets or private data, and
-> only give the link to people you trust. An artifact is a single file you
-> picked, so there is much less to review.
+**Conversation** shares user messages, final replies and images.
+**Simplified** adds intermediate messages and tool counts. Visitors cannot expand the counts.
+Neither level grants access to tool calls, results, diffs or subagents.
+**Normal** includes tool details and optionally subagents. **Debug** also includes raw JSON.
+Visitors can switch to a lower level and return to the maximum at any time.
+
+> Review the shared messages, images and artifacts for secrets before sharing.
+> TwiCC does not remove private information from them. Only give the link to people you trust.
 
 ## Before you can share
 

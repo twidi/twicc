@@ -1,12 +1,15 @@
 import asyncio
+from datetime import timedelta
 
 import pytest
+from asgiref.sync import sync_to_async
 from channels.layers import get_channel_layer
 from channels.testing import WebsocketCommunicator
 from django.conf import settings as django_settings
 from django.utils import timezone as djtz
 
 from twicc.core.models import Project, Session, SessionType, Share
+from twicc.core.services.share_mutation import broadcast_share_updated
 from twicc.core.services.share_tokens import mint_token
 from twicc.share.consumer import ShareConsumer
 
@@ -376,9 +379,41 @@ def test_unrelated_session_items_not_forwarded(session):
     _run(scenario())
 
 
-def test_password_change_keeps_open_socket_streaming(session, monkeypatch):
-    """§14 Update shape / §8: replacing a password never cuts an open live WS —
-    the socket receives share_updated, then still streams later session items."""
+def test_an_expired_link_closes_its_open_socket(session):
+    share = _share(session, options={"mode": "live"}, expires_at=djtz.now() + timedelta(hours=1))
+
+    async def send(data):
+        await get_channel_layer().group_send("updates", {"type": "broadcast", "data": data})
+
+    async def set_expiry(delta):
+        share.expires_at = djtz.now() + delta
+        await sync_to_async(share.save)(update_fields=["expires_at"])
+
+    async def scenario():
+        items = {"type": "session_items_added", "session_id": session.id,
+                 "items": [{"line_num": 6, "display_level": 1, "content": "{}", "kind": "assistant_message"}]}
+        comm = _communicator(share.token)
+        assert (await comm.connect())[0]
+        await send(items)
+        assert (await comm.receive_json_from(timeout=2))["type"] == "share_items_added"
+        # The owner changes the date: the open socket follows it.
+        await set_expiry(timedelta(seconds=0.2))
+        await broadcast_share_updated(share, register=False)
+        assert (await comm.receive_json_from(timeout=2))["type"] == "share_meta"
+        # Then the date passes, and no event says so.
+        await asyncio.sleep(0.25)
+        await send(items)
+        assert await comm.receive_json_from(timeout=2) == {"type": "share_closed"}
+        assert (await comm.receive_output(timeout=2))["code"] == 4404
+
+    _run(scenario())
+
+
+@pytest.mark.parametrize("before, after, closes", [
+    ("", "new", True), ("old", "new", True), ("old", "", False), ("old", None, False),
+])
+def test_a_password_change_applies_to_an_open_socket(session, monkeypatch, before, after, closes):
+    """A password added or replaced closes the page; one removed or left alone does not."""
     from twicc.auth.hashers import hash_password
     from twicc.core.services import share_mutation
     from twicc.core.services.share_tokens import password_fingerprint
@@ -386,40 +421,25 @@ def test_password_change_keeps_open_socket_streaming(session, monkeypatch):
 
     async def _passthrough(coro_factory):
         return await coro_factory()
-    monkeypatch.setattr(
-        "twicc.core.services.share_mutation.run_under_db_write_lock", _passthrough)
-
-    share = _share(session, options={"mode": "live"},
-                   password_hash=hash_password("old-pw"))
+    monkeypatch.setattr("twicc.core.services.share_mutation.run_under_db_write_lock", _passthrough)
+    share = _share(session, options={"mode": "live"}, password_hash=hash_password(before) if before else "")
 
     async def scenario():
         comm = _communicator(share.token)
         comm.scope["session"] = {
-            SHARE_GRANTS_SESSION_KEY: {share.id: password_fingerprint(share.password_hash)}}
-        connected, _ = await comm.connect()
-        assert connected
-        old_hash = share.password_hash
-        result = await share_mutation.patch_share(share, {"password": "new-pw"})
-        assert result.success
-        assert share.password_hash != old_hash          # grants invalidated
-        msg = await comm.receive_json_from(timeout=2)   # broadcast reached the socket
-        assert msg["type"] == "share_meta"
-        # Prove the separate item-streaming branch still works after the
-        # password update. Receiving share_meta alone does not prove this.
-        item = {
-            "line_num": 6, "display_level": 1, "content": "{}",
-            "kind": "assistant_message",
-        }
-        layer = get_channel_layer()
-        await layer.group_send("updates", {"type": "broadcast", "data": {
+            SHARE_GRANTS_SESSION_KEY: {share.id: password_fingerprint(share.password_hash)} if before else {}}
+        assert (await comm.connect())[0]
+        fields = {"label": "renamed"} if after is None else {"password": after}
+        assert (await share_mutation.patch_share(share, fields)).success
+        if closes:
+            assert await comm.receive_json_from(timeout=2) == {"type": "share_closed", "reason": "password_required"}
+            assert (await comm.receive_output(timeout=2))["code"] == 4404
+            return
+        assert (await comm.receive_json_from(timeout=2))["type"] == "share_meta"
+        await get_channel_layer().group_send("updates", {"type": "broadcast", "data": {
             "type": "session_items_added", "session_id": session.id,
-            "items": [item],
-        }})
-        streamed = await comm.receive_json_from(timeout=2)
-        assert streamed == {
-            "type": "share_items_added", "session_id": session.id,
-            "items": [item],
-        }
+            "items": [{"line_num": 6, "display_level": 1, "content": "{}", "kind": "assistant_message"}]}})
+        assert (await comm.receive_json_from(timeout=2))["type"] == "share_items_added"
         await comm.disconnect()
 
     _run(scenario())
@@ -696,6 +716,70 @@ def test_active_live_to_snapshot_sends_metadata_without_revoking_viewer(session)
         output = await comm.receive_output(timeout=1)
         assert output['type'] == 'websocket.close'
         assert output['code'] == 1000
+        await comm.disconnect()
+
+    _run(scenario())
+
+
+def test_restricted_live_rows_and_turn_end(session):
+    import orjson
+
+    from twicc.core.models import SessionItem
+
+    share = _share(session, options={"mode": "live", "max_display_mode": "conversation"})
+    rows = []
+    for line, kind, text in [(1, "user_message", "hello"), (2, "assistant_message", "intermediate"),
+                             (3, "tool_use", "secret"), (4, "assistant_message", "final")]:
+        row = dict(line_num=line, kind=kind, display_level=2 if line == 3 else 1,
+                   content=orjson.dumps({"message": {"content": [{"type": "text", "text": text},
+                       {"type": "tool_use", "input": "secret"}]}, "toolUseResult": "secret"}).decode())
+        SessionItem.objects.create(session=session, **row)
+        rows.append(row)
+
+    async def scenario():
+        comm = _communicator(share.token)
+        assert (await comm.connect())[0]
+
+        async def send(kind, **data):
+            await get_channel_layer().group_send("updates", {"type": "broadcast", "data": {
+                "type": kind, "session_id": session.pk, **data}})
+
+        await send("process_state", state="assistant_turn")
+        assert (await comm.receive_json_from())["state"] == "assistant_turn"
+        await send("session_items_added", items=rows, updated_metadata=[rows[2]])
+        first = await comm.receive_json_from()
+        assert [row["line_num"] for row in first["items"]] == [1]
+        assert "updated_metadata" not in first and b"secret" not in orjson.dumps(first)
+        await send("tool_state", tool_use_id="secret", error="secret")
+        await send("agent_link_created", parent_session_id=session.pk, agent_session_id="secret")
+        await send("process_state", state="user_turn")
+        reply = await comm.receive_json_from()
+        assert [row["line_num"] for row in reply["items"]] == [4]
+        assert b"secret" not in orjson.dumps(reply) and b"final" in orjson.dumps(reply)
+        assert (await comm.receive_json_from())["state"] == "user_turn"
+
+        # A prompt can close a block without an intervening process_state.
+        await send("process_state", state="assistant_turn")
+        assert (await comm.receive_json_from())["state"] == "assistant_turn"
+        await send("session_items_added", items=rows[1:])
+        prompt = {**rows[0], "line_num": 5}
+        await SessionItem.objects.acreate(session=session, **prompt)
+        await send("session_items_added", items=[prompt])
+        block = await comm.receive_json_from()
+        assert [row["line_num"] for row in block["items"]] == [4, 5]
+        assert b"secret" not in orjson.dumps(block)
+        await send("process_state", state="user_turn")
+        assert (await comm.receive_json_from())["state"] == "user_turn"
+
+        share.options["max_display_mode"] = "simplified"
+        await share.asave(update_fields=["options"])
+        await send("share_updated", share={"id": share.pk, "options": share.options})
+        assert (await comm.receive_json_from())["meta"]["max_display_mode"] == "simplified"
+        await send("session_items_added", items=rows, updated_metadata=[rows[2]])
+        message = await comm.receive_json_from()
+        assert b"secret" not in orjson.dumps(message)
+        assert "updated_metadata" not in message and b"intermediate" in orjson.dumps(message)
+        assert message["items"][2] == {"line_num": 3, "kind": "tool_count"}
         await comm.disconnect()
 
     _run(scenario())

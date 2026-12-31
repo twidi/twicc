@@ -6,7 +6,7 @@ import { getSessionCutoffMs } from '../../utils/sessions'
 // api-error recovery) that read-only mode never exercises.
 import { defineStore } from 'pinia'
 import { markRaw, toRaw } from 'vue'
-import { DISPLAY_LEVEL, SYNTHETIC_ITEM } from '../../constants'
+import { DISPLAY_LEVEL, DISPLAY_MODE, SYNTHETIC_ITEM } from '../../constants'
 import { computeVisualItems, insertDaySeparators, markLiveTimestampAnchor, visualItemEqual } from '../../utils/visualItems'
 import { getParsedContent, setParsedContent, clearParsedContent, hasContent } from '../../utils/parsedContent'
 import { getPrefixSuffixBoundaries } from '../../utils/contentVisibility'
@@ -26,9 +26,57 @@ function rangesToQS(ranges) {
     return params.toString()
 }
 
+// Consecutive anonymous counter entries form one non-interactive separator.
+// Keep line keys in the source array so overlapping HTTP and WS deliveries
+// are idempotent. Synthetic rows need no body fetch.
+function simplifiedRows(source) {
+    const rows = []
+    source.forEach(row => {
+        if (!row) return
+        if (row.kind !== 'tool_count') { rows.push(row); return }
+        const previous = rows.at(-1)
+        if (previous?.kind === 'tool_count') {
+            getParsedContent(previous).count++
+        } else {
+            const counter = { line_num: row.line_num, kind: row.kind, display_level: DISPLAY_LEVEL.ALWAYS }
+            setParsedContent(counter, { count: 1 })
+            rows.push(counter)
+        }
+    })
+    return rows
+}
+
+function applyShareCeiling(rows, maximum) {
+    let pendingToggle
+    for (const row of rows) {
+        if (maximum === DISPLAY_MODE.CONVERSATION) {
+            delete row.detailToggleFor
+        } else if (row.kind === 'tool_count') {
+            row.isGroupHead = true
+            row.hasToolGroup = true
+            row.groupSize = getParsedContent(row).count
+            // A simplified turn can start with a counter. The turn control
+            // belongs on the following message, never on the counter.
+            pendingToggle = row.detailToggleFor
+            delete row.detailToggleFor
+        } else {
+            if (pendingToggle != null && row.kind !== 'user_message') row.detailToggleFor = pendingToggle
+            pendingToggle = undefined
+            if (!row.collapsedTurn) continue
+            const parsed = getParsedContent(row)
+            const blocks = parsed?.message?.content
+            if (Array.isArray(blocks) && blocks.some(block => block.type === 'shared_count')) {
+                setParsedContent(row, { ...parsed, message: { ...parsed.message,
+                    content: blocks.filter(block => block.type !== 'shared_count') } })
+            }
+        }
+    }
+}
+
 export const useDataStore = defineStore('shareData', {
     state: () => ({
         // The single shared session (plus subagents keyed by id).
+        maxDisplayMode: DISPLAY_MODE.NORMAL,
         sharedSessionId: null,    // fixed regular root for public inline adapters
         sessions: {},            // id -> session-ish meta
         sessionItems: {},        // id -> [{ line_num, content, display_level, group_head, group_tail, kind, timestamp }]
@@ -47,6 +95,7 @@ export const useDataStore = defineStore('shareData', {
         _cache: {},              // id -> Map for visual-item stabilization
     }),
     getters: {
+        toolsHidden: s => s.maxDisplayMode === DISPLAY_MODE.SIMPLIFIED || s.maxDisplayMode === DISPLAY_MODE.CONVERSATION,
         getSession: (s) => (id) => s.sessions[id] || null,
         getProject: () => () => null,
         getSessionItems: (s) => (id) => s.sessionItems[id] || [],
@@ -227,7 +276,8 @@ export const useDataStore = defineStore('shareData', {
             // which iterates with for..of and would choke on holes. Read the raw array,
             // like the SPA store: this action tracks nothing, and each property read
             // through the reactive proxy costs a Vue trap.
-            const items = (toRaw(this.sessionItems[sessionId]) || []).filter(Boolean)
+            const source = toRaw(this.sessionItems[sessionId]) || []
+            const items = this.maxDisplayMode === DISPLAY_MODE.SIMPLIFIED ? simplifiedRows(source) : source.filter(Boolean)
             const isAssistantTurn = !!this.liveTurns[sessionId]
             if (!items.length && !isAssistantTurn) {
                 this.visualItems[sessionId] = []; this._cache[sessionId] = new Map(); return
@@ -257,6 +307,8 @@ export const useDataStore = defineStore('shareData', {
             }
 
             const vis = computeVisualItems(allItems, mode, expanded, isAssistantTurn, detailed)
+
+            if (this.toolsHidden) applyShareCeiling(vis, this.maxDisplayMode)
 
             // Reorder the /compact command before its compact_summary (they land in
             // swapped JSONL order). Mirrors the SPA store; gated on the seeded flag.
@@ -335,6 +387,7 @@ export const useDataStore = defineStore('shareData', {
             if (i >= 0) arr.splice(i, 1); else arr.push(startIndex)
         },
         toggleBlockDetailedMode(sessionId, u) {
+            if (this.maxDisplayMode === DISPLAY_MODE.CONVERSATION) return
             const arr = this.detailedBlocks[sessionId] || (this.detailedBlocks[sessionId] = [])
             const i = arr.indexOf(u)
             if (i >= 0) arr.splice(i, 1); else arr.push(u)

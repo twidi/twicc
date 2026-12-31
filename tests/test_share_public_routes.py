@@ -491,3 +491,97 @@ def test_share_artifact_video_serves_a_byte_range(artifact_share, path):
     assert resp.status_code == 206
     assert resp["Content-Range"] == "bytes 2-4/10"
     assert body == b"234"
+
+
+@pytest.mark.parametrize("mode", ["conversation", "simplified"])
+def test_restricted_transcript_and_direct_access(client, session, mode, monkeypatch, tmp_path):
+    from twicc import paths
+
+    monkeypatch.setattr(paths, "get_data_dir", lambda: tmp_path)
+    directory = paths.get_session_artifacts_dir(session.pk)
+    directory.mkdir(parents=True)
+    (directory / "secret.png").write_bytes(b"secret")
+    (directory / "public.png").write_bytes(b"public")
+    call = {"type": "tool_use", "name": "Read", "id": "secret", "input": f"/artifacts/{session.pk}/secret.png"}
+    for line, kind, blocks in [
+        (1, "user_message", "hello"),
+        (2, "assistant_message", [{"type": "text", "text": "intermediate"}]),
+        (3, "content_items", [call]),
+        (4, "content_items", [{"type": "tool_result", "content": "secret"}]),
+        (5, "assistant_message", [call, {"type": "thinking", "thinking": "secret"},
+                                  {"type": "text", "text": f"final /artifacts/{session.pk}/public.png"}]),
+    ]:
+        session.items.filter(line_num=line).update(
+            kind=kind, display_level={3: 2, 4: 3}.get(line, 1), group_head=3,
+            content=orjson.dumps({"message": {"content": blocks}, "twiccOriginalContent": "secret",
+                                  "timestamp": f"2026-01-01T00:00:0{line}Z"}).decode(),
+        )
+    _make_subagent(session, "child", 3)
+    _link(session, 3, 4, "secret")
+    share = _share(session, options={"mode": "live", "max_display_mode": mode, "include_subagents": True})
+    base = f"/share/{share.token}/"
+
+    def get(path):
+        return _run(client.get(base + "api/" + path))
+
+    assert not get("meta/").json()["include_subagents"]
+    assert get("subagents/").json() == []
+    for path in ("tool-states/", "items/3/tool-results/secret/", "backend-patch/secret/",
+                 "subagent/child/items/metadata/", "subagent/child/items/?range=1",
+                 "subagent/child/items/3/tool-results/secret/", "subagent/child/backend-patch/secret/"):
+        assert get(path).status_code == 404, path
+    assert _run(client.get(base + "media/secret.png?line=5")).status_code == 404
+    assert _run(client.get(base + "media/public.png?line=5")).status_code == 200
+    metadata = get("items/metadata/").json()
+    response = get("items/?range=1:5")
+    assert b"secret" not in response.content and b"tool_use" not in response.content
+    assert b"final" in response.content and b"hello" in response.content
+    assert all("group_head" not in row for row in metadata + response.json())
+    if mode == "conversation":
+        assert [row["line_num"] for row in metadata] == [1, 5]
+        assert [row["line_num"] for row in response.json()] == [1, 5]
+        assert get("items/?range=2").json() == []
+        assert b"shared_count" not in response.content
+        assert [orjson.loads(row["content"])["timestamp"] for row in response.json()] == [
+            "2026-01-01T00:00:01Z", "2026-01-01T00:00:05Z"]
+        share.options.update(mode="snapshot", frozen_at_line=3)
+        share.save(update_fields=["options"])
+        assert [row["line_num"] for row in get("items/metadata/").json()] == [1]
+    else:
+        assert [row["line_num"] for row in metadata] == [1, 2, 3, 5]
+        assert metadata[2] == {"line_num": 3, "kind": "tool_count"}
+        assert [row["line_num"] for row in response.json()] == [1, 2, 5]
+        assert b"intermediate" in response.content and b"shared_count" in response.content
+        assert [orjson.loads(row["content"])["timestamp"] for row in response.json()] == [
+            "2026-01-01T00:00:01Z", "2026-01-01T00:00:02Z", "2026-01-01T00:00:05Z"]
+        assert get("items/?range=3:4").json() == []
+
+
+def test_restricted_codex_open_turn_and_image(client, session, monkeypatch):
+    from twicc.share import display
+
+    def event(item_type, **fields):
+        return orjson.dumps({"type": "event_msg", "twiccOriginalContent": "secret", "timestamp": "2026-01-01T00:00:00Z",
+                             "payload": {"type": "item_completed", "item": {"type": item_type, **fields}}}).decode()
+
+    session.items.filter(line_num=1).update(content=event("UserMessage", content=[{"type": "text", "text": "hi"}]))
+    session.items.filter(line_num=2).update(kind="assistant_message", display_level=1,
+        content=event("AgentMessage", content=[{"type": "Text", "text": "first"}]))
+    session.items.filter(line_num=3).update(kind="user_message", display_level=1)
+    session.items.filter(line_num=4).update(kind="image", display_level=1,
+        content=event("Extension", kind="image_gen.generation", revisedPrompt="prompt", result="PNG", savedPath="secret"))
+    session.items.filter(line_num=5).update(kind="assistant_message",
+        content=event("AgentMessage", content=[{"type": "Text", "text": "last"}]))
+    monkeypatch.setattr(display, "live_state", lambda session: "assistant_turn")
+    share = _share(session, options={"mode": "live", "max_display_mode": "conversation"})
+    url = f"/share/{share.token}/api/items/?range=1:5"
+    response = _run(client.get(url))
+    assert [row["line_num"] for row in response.json()] == [1, 2, 3, 4]
+    assert b"PNG" in response.content and b"first" in response.content
+    assert b"prompt" not in response.content and b"secret" not in response.content
+    assert {orjson.loads(row["content"]).get("timestamp") for row in response.json()
+            if row["line_num"] != 3} == {"2026-01-01T00:00:00Z"}
+    share.options["max_display_mode"] = "simplified"
+    share.save(update_fields=["options"])
+    response = _run(client.get(url))
+    assert b"prompt" in response.content and b"secret" not in response.content and b"last" in response.content

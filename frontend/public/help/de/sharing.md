@@ -6,13 +6,16 @@ Nachricht senden, ein Tool ausführen oder bei dir etwas ändern.
 
 - **Ein Artefakt** – eine mit Lesezeichen versehene Datei aus dem Artefakte-Tab einer Sitzung,
   einzeln dargestellt (eine HTML-Seite, ein Diagramm, ein Dokument…).
-- **Eine Sitzung** – die Unterhaltung, schreibgeschützt dargestellt. Tool-Aufrufe und
-  Diffs erscheinen so, wie du sie siehst.
+- **Eine Sitzung** – eine schreibgeschützte Unterhaltung. **Maximale Details** legt fest, was der Server sendet.
 
-> **Eine Sitzung wird unverändert geteilt** – nichts darin wird geschwärzt oder bereinigt.
-> Stelle vor dem Teilen sicher, dass sie keine Geheimnisse oder privaten Daten enthält, und
-> gib den Link nur an Personen weiter, denen du vertraust. Ein Artefakt ist eine einzelne Datei, die du
-> ausgewählt hast, es gibt also viel weniger zu prüfen.
+**Unterhaltung** teilt Benutzernachrichten, abschließende Antworten und Bilder.
+**Vereinfacht** zeigt zusätzlich Zwischennachrichten und die Anzahl der Tools an. Die Zähler lassen sich nicht aufklappen.
+Beide Stufen schließen Tool-Aufrufe, Ergebnisse, Diffs und Unteragenten aus.
+**Normal** enthält Tool-Details und optional Unteragenten. **Debug** zeigt zusätzlich rohes JSON an.
+Besucher können jederzeit eine niedrigere Stufe wählen und zur höchsten erlaubten Stufe zurückkehren.
+
+> Prüfe vor dem Teilen die Nachrichten, Bilder und Artefakte auf vertrauliche Daten.
+> TwiCC entfernt diese Daten nicht. Gib den Link nur an Personen weiter, denen du vertraust.
 
 ## Bevor du teilen kannst
 

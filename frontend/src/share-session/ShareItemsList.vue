@@ -2,6 +2,7 @@
 import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount, provide, inject, unref } from 'vue'
 import VirtualScroller from '../components/virtual-scroller/VirtualScroller.vue'
 import SessionItem from '../components/session/detail/SessionItem.vue'
+import ToolCount from '../components/session/detail/ToolCount.vue'
 import GroupToggle from '../components/session/detail/GroupToggle.vue'
 import ChatNavToolbar from '../components/session/detail/ChatNavToolbar.vue'
 import DaySeparator from '../components/session/detail/items/DaySeparator.vue'
@@ -50,7 +51,7 @@ async function loadInitial() {
             store.loadSessionItemsRanges(props.projectId, props.sessionId, ranges, props.parentSessionId, { recompute: false }),
             // Completion state of every visible tool call — without it every tool
             // renders as running (resultCount 0). Live updates then flow via WS.
-            store.fetchToolStates(props.projectId, props.sessionId, props.parentSessionId),
+            store.toolsHidden ? null : store.fetchToolStates(props.projectId, props.sessionId, props.parentSessionId),
         ])
         // The metadata merge keeps the rows that already carry content (the initial
         // window above, live WS items), so one recompute settles both. A failed
@@ -187,10 +188,10 @@ provide('fetchToolResult', (lineNum, toolId, parentSessionId) =>
 // apply_patch diff can pull its ceiling-filtered tool_result line by tool id.
 provide('fetchBackendPatchItems', (toolId) =>
     shareApi.fetchBackendPatchItems(toolId, props.parentSessionId || null))
-provide('rewriteContentMediaUrl', (url) => {
+provide('rewriteSharedMedia', (url, line) => {
     // /artifacts/<sid>/<file> → /share/<t>/media/<file> when sid === shared session.
     const m = /^\/artifacts\/([^/]+)\/([^/?#]+)$/.exec(url)
-    if (m && m[1] === props.sessionId) return shareApi.mediaUrl(m[2])
+    if (m && m[1] === props.sessionId) return shareApi.mediaUrl(m[2], line)
     if (m) return null       // a different session's artifact — not shared
     return url
 })
@@ -276,6 +277,8 @@ const navigation = useChatNavigation({
                 <div v-else-if="!hasContent(item)"
                      :class="{ 'is-block-start': item.isBlockStart, 'is-block-end': item.isBlockEnd }"
                      :style="{ minHeight: MIN_ITEM + 'px' }"></div>
+                <ToolCount v-else-if="item.kind === 'tool_count'" :count="item.groupSize"
+                    :class="{ 'is-block-start': item.isBlockStart, 'is-block-end': item.isBlockEnd }" />
                 <template v-else-if="item.isGroupHead">
                     <GroupToggle
                         :class="{ 'is-block-start': item.isBlockStart, 'is-block-end': item.isBlockEnd && !item.isExpanded }"

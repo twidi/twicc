@@ -5,37 +5,42 @@ line, re-serialized through the public meta. The viewer never sees the firehose.
 
 from __future__ import annotations
 
-import logging
+from datetime import UTC, datetime
 
 from asgiref.sync import sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 
 from twicc.core.services.share_tokens import aresolve_share, password_fingerprint
 from twicc.db_connections import KeptConnectionConsumerMixin
-from twicc.share.display import display_ceiling
+from twicc.share.display import TOOL_MODES, allows_subagents, display_ceiling, live_state
 from twicc.share.resolver import SHARE_GRANTS_SESSION_KEY
-
-logger = logging.getLogger(__name__)
+from twicc.share.transcript import last_reply, live_rows
 
 WS_CLOSE_SHARE_UNAVAILABLE = 4404
 
 
 @sync_to_async
-def _session_is_ready(session_id: str) -> bool:
+def _ready_session(session_id: str):
     from twicc.core.models import Session
     from twicc.core.serializers import session_compute_ready
     from twicc.core.session_availability import session_unavailable_reason
 
     session = Session.objects.filter(id=session_id).first()
-    return (
-        session is not None and session_compute_ready(session)
-        and session_unavailable_reason(session) is None
-    )
+    if session is not None and session_compute_ready(session) and session_unavailable_reason(session) is None:
+        return session
+    return None
+
+
+async def _session_is_ready(session_id: str) -> bool:
+    return await _ready_session(session_id) is not None
 
 
 class ShareConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
     # One obligation coalesces skipped terminal updates; root compute recovery drains it.
     _inline_manifest_pending = False
+    _working = False
+    _deferred = False
+    expires_at = None
 
     async def connect(self):
         token = self.scope["url_route"]["kwargs"]["token"]
@@ -48,21 +53,20 @@ class ShareConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
         if opts.get("mode") != "live":
             await self.close(code=WS_CLOSE_SHARE_UNAVAILABLE)
             return
-        if not await _session_is_ready(share.session_id):
+        root = await _ready_session(share.session_id)
+        if not root:
             await self.close(code=WS_CLOSE_SHARE_UNAVAILABLE)
             return
         # Per-link password grant (same fingerprint check as HTTP).
-        if share.password_hash:
-            session = self.scope.get("session")
-            grants = await sync_to_async(lambda: session.get(SHARE_GRANTS_SESSION_KEY, {}))() if session else {}
-            if grants.get(share.id) != password_fingerprint(share.password_hash):
-                await self.close(code=WS_CLOSE_SHARE_UNAVAILABLE)
-                return
+        if not await self._password_granted(share):
+            await self.close(code=WS_CLOSE_SHARE_UNAVAILABLE)
+            return
 
         self.share_id = share.id
         self.session_id = share.session_id
+        self.expires_at = share.expires_at
         self.max_display_mode = opts.get("max_display_mode", "normal")
-        self.include_subagents = opts.get("include_subagents", True)
+        self.include_subagents = allows_subagents(opts)
         self.ceiling = display_ceiling(self.max_display_mode)
         self.descendant_ids = await self._load_descendants()
         await self.channel_layer.group_add("updates", self.channel_name)
@@ -71,32 +75,17 @@ class ShareConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
         get_inline_export_coordinator().request_reconcile(self.session_id)
         # Seed the current assistant state so a viewer landing mid-turn sees the
         # "is thinking" indicator immediately (process_state is edge-triggered).
-        await self._send_current_assistant_state()
+        state = live_state(root)
+        if state:
+            self._working = state == "assistant_turn"
+            self._deferred = self._working
+            await self.send_json({"type": "share_process_state", "state": state})
 
     async def disconnect(self, code):
         try:
             await self.channel_layer.group_discard("updates", self.channel_name)
         except Exception:
             pass
-
-    async def _send_current_assistant_state(self) -> None:
-        """Push the session's live process state to a just-connected viewer, so the
-        "is thinking" indicator shows even when the page is opened mid-assistant-turn
-        (the broadcast below is edge-triggered and would otherwise miss the ongoing
-        turn until it ends)."""
-        from twicc.agent import serialize_agent_info
-        from twicc.agent.registry import get_agent_manager_registry
-
-        try:
-            agents = get_agent_manager_registry().get_active_agents()
-        except Exception:
-            return  # no live registry (e.g. tests) — nothing to seed
-        for info in agents:
-            if info.session_id == self.session_id:
-                state = serialize_agent_info(info).get("state")
-                if state:
-                    await self.send_json({"type": "share_process_state", "state": state})
-                return
 
     async def _load_descendants(self) -> set[str]:
         if not self.include_subagents:
@@ -163,6 +152,14 @@ class ShareConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
         data = event["data"]
         mtype = data.get("type")
 
+        if mtype == "share_updated" and (data.get("share") or {}).get("id") == self.share_id:
+            expires_at = data["share"].get("expires_at")
+            self.expires_at = datetime.fromisoformat(expires_at) if expires_at else None
+        # Nothing announces the end of a link that expires: check before anything is sent.
+        if self.expires_at is not None and self.expires_at <= datetime.now(tz=UTC):
+            await self._close_share()
+            return
+
         if mtype == "share_inline_artifacts":
             if data.get("share_id") == self.share_id:
                 await self._send_inline_manifest()
@@ -174,12 +171,21 @@ class ShareConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             is_sub = self.include_subagents and sid in self.descendant_ids
             if not (is_root or is_sub):
                 return
-            if not await _session_is_ready(sid):
+            session = await _ready_session(sid)
+            if not session:
                 return
             items = [it for it in (data.get("items") or []) if self._visible(it)]
-            # New items can rewrite the group metadata of earlier lines (a growing
-            # group's group_tail): relay those rows too, under the same ceiling.
-            updated_metadata = [it for it in (data.get("updated_metadata") or []) if self._visible(it)]
+            if self.max_display_mode in TOOL_MODES:
+                # New items can rewrite the group metadata of earlier lines.
+                updated_metadata = [it for it in (data.get("updated_metadata") or []) if self._visible(it)]
+            else:
+                # Restricted projections have no mutable group pointers.
+                updated_metadata = []
+                if not items:
+                    return
+                items, self._deferred = await sync_to_async(live_rows)(
+                    session, items, self.max_display_mode, self._working, self._deferred,
+                )
             if not items and not updated_metadata:
                 return
             message = {
@@ -193,6 +199,8 @@ class ShareConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             return
 
         if mtype == "tool_state":
+            if self.max_display_mode not in TOOL_MODES:
+                return
             sid = data.get("session_id")
             is_root = sid == self.session_id
             is_sub = self.include_subagents and sid in self.descendant_ids
@@ -212,8 +220,19 @@ class ShareConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             # owner UI shows.
             if data.get("session_id") != self.session_id:
                 return
-            if not await _session_is_ready(self.session_id):
+            session = await _ready_session(self.session_id)
+            if not session:
                 return
+            self._working = data.get("state") == "assistant_turn"
+            if self.max_display_mode == "conversation" and self._deferred and not self._working:
+                self._deferred = False
+                reply = await sync_to_async(last_reply)(session)
+                if reply:
+                    await self.send_json({"type": "share_items_added", "session_id": self.session_id, "items": [reply]})
+                    # A publication hidden until its turn closed is now eligible.
+                    if session.inline_artifacts and "<twicc:inline-artifact" in reply["content"]:
+                        from twicc.inline_artifacts.share_exports import get_inline_export_coordinator
+                        get_inline_export_coordinator().request_reconcile(self.session_id)
             await self.send_json({"type": "share_process_state", "state": data.get("state")})
             return
 
@@ -314,8 +333,11 @@ class ShareConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             status = share.get("status")
             if mtype == "share_removed" or status in ("revoked", "expired"):
                 # Actual access loss remains immediate.
-                await self.send_json({"type": "share_closed"})
-                await self.close(code=WS_CLOSE_SHARE_UNAVAILABLE)
+                await self._close_share()
+                return
+            if share.get("has_password") and not await self._still_granted():
+                # A password was added or replaced: the viewer reloads and asks for it.
+                await self._close_share(reason="password_required")
                 return
             if share.get("options", {}).get("mode") == "snapshot":
                 # An active snapshot remains readable. Let the viewer reconcile its
@@ -325,8 +347,7 @@ class ShareConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                     await self.send_json({"type": "share_meta", "meta": meta})
                     await self.close(code=1000)
                 else:
-                    await self.send_json({"type": "share_closed"})
-                    await self.close(code=WS_CLOSE_SHARE_UNAVAILABLE)
+                    await self._close_share()
                 self._inline_manifest_pending = False
                 return
             # Still live: re-resolve the connect-time filters from the fresh options.
@@ -336,12 +357,30 @@ class ShareConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
             opts = share.get("options") or {}
             self.max_display_mode = opts.get("max_display_mode", "normal")
             self.ceiling = display_ceiling(self.max_display_mode)
-            self.include_subagents = opts.get("include_subagents", True)
+            self.include_subagents = allows_subagents(opts)
             self.descendant_ids = await self._load_descendants()
             meta = await self._public_meta()
             if meta is not None:
                 await self.send_json({"type": "share_meta", "meta": meta})
             return
+
+    async def _close_share(self, **details):
+        await self.send_json({"type": "share_closed", **details})
+        await self.close(code=WS_CLOSE_SHARE_UNAVAILABLE)
+
+    async def _password_granted(self, share) -> bool:
+        """Whether this viewer gave the current password of the link, if it has one."""
+        if not share.password_hash:
+            return True
+        session = self.scope.get("session")
+        grants = await sync_to_async(lambda: session.get(SHARE_GRANTS_SESSION_KEY, {}))() if session else {}
+        return grants.get(share.id) == password_fingerprint(share.password_hash)
+
+    async def _still_granted(self) -> bool:
+        from twicc.core.models import Share
+
+        share = await Share.objects.filter(id=self.share_id).only("id", "password_hash").afirst()
+        return share is not None and await self._password_granted(share)
 
     async def _public_meta(self):
         from twicc.core.models import Share
@@ -367,11 +406,8 @@ class ShareConsumer(KeptConnectionConsumerMixin, AsyncJsonWebsocketConsumer):
                 or share.session_id != self.session_id or share.session.type != SessionType.SESSION
                 or (share.options or {}).get('mode', 'live') != 'live'):
             return
-        if share.password_hash:
-            session = self.scope.get('session')
-            grants = await sync_to_async(lambda: session.get(SHARE_GRANTS_SESSION_KEY, {}))() if session else {}
-            if grants.get(share.id) != password_fingerprint(share.password_hash):
-                return
+        if not await self._password_granted(share):
+            return
         try:
             manifest = await sync_to_async(public_inline_manifest)(share)
         except SelectionNotReady:

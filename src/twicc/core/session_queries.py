@@ -18,7 +18,7 @@ import orjson
 from django.db.models import Count, Max, Min, Q
 
 from twicc.core.content_storage.readers import load_current
-from twicc.core.enums import Provider
+from twicc.core.enums import ItemKind, Provider
 
 # The four aggregates that define a tool call's completion state, in SQL
 # (``aggregate_tool_state`` aggregates one call with them). The live compute broadcast
@@ -34,6 +34,21 @@ TOOL_STATE_ANNOTATIONS = {
     "extra": Max("extra"),
     "error": Max("error"),
 }
+
+
+def ordinary_turns(normal, rows, high):
+    """Annotate each row with the next user and the last assistant strictly
+    between them. A candidate assistant is final if no later assistant exists.
+    Keep the search independent of the requested page or line range.
+    """
+    from django.db.models import OuterRef, Subquery
+    from django.db.models.functions import Coalesce
+
+    following = normal.filter(kind=ItemKind.USER_MESSAGE, line_num__gt=OuterRef('line_num')).order_by('line_num')
+    turns = rows.annotate(next_user=Coalesce(Subquery(following.values('line_num')[:1]), high + 1))
+    visible = normal.filter(line_num__gt=OuterRef('line_num'), line_num__lt=OuterRef('next_user'))
+    assistants = visible.filter(kind=ItemKind.ASSISTANT_MESSAGE).order_by('-line_num')
+    return turns.annotate(last_assistant=Subquery(assistants.values('line_num')[:1])), visible
 
 
 def _correlated_error_extra(extra: str | None, error_extra: str | None) -> str | None:

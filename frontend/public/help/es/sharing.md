@@ -7,13 +7,16 @@ mensaje, ejecutar una herramienta ni cambiar nada de tu lado.
 
 - **Un artefacto** — un archivo en favoritos de la pestaña Artefactos de una sesión,
   mostrado por sí solo (una página HTML, un gráfico, un documento…).
-- **Una sesión** — la conversación, mostrada en solo lectura. Las llamadas a herramientas y los
-  diffs se muestran tal como los ves tú.
+- **Una sesión** — la conversación de solo lectura. **Máximo detalle** limita lo que envía el servidor.
 
-> **Una sesión se comparte tal cual**: nada de lo que contiene se oculta ni se limpia.
-> Antes de compartir una, asegúrate de que no contiene secretos ni datos privados, y
-> da el enlace solo a personas de confianza. Un artefacto es un único archivo que
-> elegiste, así que hay mucho menos que revisar.
+**Conversación** comparte los mensajes del usuario, las respuestas finales y las imágenes.
+**Simplificado** añade los mensajes intermedios y los contadores de herramientas. Los contadores no se pueden desplegar.
+Ambos niveles excluyen las llamadas a herramientas, sus resultados, los diffs y los subagentes.
+**Normal** incluye los detalles de las herramientas y, opcionalmente, los subagentes. **Depuración** añade el JSON sin procesar.
+Los visitantes pueden reducir el nivel de detalle y volver al máximo en cualquier momento.
+
+> Revisa los mensajes, imágenes y artefactos antes de compartirlos.
+> TwiCC no elimina los datos privados. Da el enlace solo a personas de confianza.
 
 ## Antes de poder compartir
 

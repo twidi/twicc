@@ -20,7 +20,7 @@ export function connectShareLive({ tokenPath, sessionId, onItems, onMeta, onTool
             else if (msg.type === 'share_agent_link') onAgentLink?.(msg.link)
             else if (msg.type === 'share_agent_run_state') onAgentRunState?.(msg)
             else if (msg.type === 'share_agent_interaction') onAgentInteraction?.(msg)
-            else if (msg.type === 'share_closed') { closed = true; onClosed?.() }
+            else if (msg.type === 'share_closed') { closed = true; onClosed?.(msg.reason) }
         }
         ws.onopen = () => { if (closed) return; backoff = 1000; onReconnect?.() }
         ws.onclose = () => { if (!closed) { reconnectTimer = setTimeout(open, backoff); backoff = Math.min(backoff * 2, 15000) } }

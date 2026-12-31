@@ -7,13 +7,16 @@ mensagem, executar uma ferramenta nem alterar algo no seu ambiente.
 
 - **Um artefato** — um arquivo adicionado aos favoritos na aba Artefatos de uma sessão,
   renderizado separadamente (uma página HTML, um gráfico, um documento…).
-- **Uma sessão** — a conversa, renderizada em modo somente leitura. As chamadas de ferramentas e
-  os diffs aparecem como você os vê.
+- **Uma sessão** — a conversa em modo somente leitura. **Detalhe máximo** limita o que o servidor envia.
 
-> **Uma sessão é compartilhada como está**. Nenhum conteúdo é ocultado ou removido.
-> Antes de compartilhar uma sessão, verifique se ela não contém segredos nem dados privados.
-> Entregue o link apenas a pessoas em quem você confia. Um artefato é um único arquivo
-> escolhido por você, então há muito menos conteúdo para revisar.
+**Conversa** compartilha as mensagens do usuário, as respostas finais e as imagens.
+**Simplificado** acrescenta as mensagens intermediárias e os contadores de ferramentas. Os visitantes não podem expandir os contadores.
+Esses dois níveis excluem chamadas de ferramentas, resultados, diffs e subagentes.
+**Normal** inclui os detalhes das ferramentas e, opcionalmente, os subagentes. **Debug** também inclui o JSON bruto.
+Os visitantes podem reduzir o nível de detalhe e voltar ao máximo a qualquer momento.
+
+> Revise as mensagens, imagens e artefatos antes de compartilhar.
+> O TwiCC não remove dados privados. Entregue o link apenas a pessoas em quem você confia.
 
 ## Antes de compartilhar
 

@@ -3,15 +3,15 @@ shared item-query helpers, applying the display ceiling + frozen line."""
 
 from __future__ import annotations
 
+import re
 
 from asgiref.sync import sync_to_async
 from django.http import Http404, HttpResponseNotAllowed, JsonResponse
 
-from twicc.core.content_storage.readers import effective_current, aload_current
+from twicc.core.content_storage.readers import aload_current, effective_current, load_current
 from twicc.core.serializers import (
     session_compute_ready,
     serialize_session_item,
-    serialize_session_items_metadata,
 )
 from twicc.core.session_queries import (
     aggregate_tool_states,
@@ -21,7 +21,8 @@ from twicc.core.session_queries import (
     visible_tree_agent_ids,
     tool_results_payload,
 )
-from twicc.share.display import display_ceiling, filtered_items_qs, is_descendant_of
+from twicc.share.display import allows_subagents, allows_tools, display_ceiling, filtered_items_qs, is_descendant_of
+from twicc.share.transcript import public_content, shared_items, shared_metadata
 from twicc.share.headers import apply_share_headers
 from twicc.share.html import share_page_response
 from twicc.share.resolver import SharePasswordRequired, password_required_response, resolve_or_404
@@ -76,7 +77,7 @@ async def _resolve_shared_subagent(ctx, sid):
     subagents aren't line-clamped (design), but post-freeze ones must not leak."""
     from twicc.core.models import Session
 
-    if not ctx.options.get("include_subagents", True):
+    if not allows_subagents(ctx.options):
         raise Http404("Not found")
     sub = await sync_to_async(lambda: Session.objects.filter(id=sid).first())()
     if sub is None or not await is_descendant_of(sub, ctx.session):
@@ -140,8 +141,7 @@ async def _items_metadata(request, token, subagent_id=None):
     session, not_ready = await _resolve_ready_content_session(ctx, subagent_id)
     if not_ready:
         return not_ready
-    qs = filtered_items_qs(session, **_ceiling_kwargs(ctx, session))
-    return _json(await sync_to_async(serialize_session_items_metadata)(qs), safe=False)
+    return _json(await sync_to_async(shared_metadata)(session, **_ceiling_kwargs(ctx, session)), safe=False)
 
 
 async def _items(request, token, subagent_id=None):
@@ -155,15 +155,15 @@ async def _items(request, token, subagent_id=None):
     if ranges is None:
         return _json(ui_error("At least one 'range' query parameter is required", 'backend.sharing.rangeRequired'), safe=True)
     qs = filtered_items_qs(session, extra=ranges, **_ceiling_kwargs(ctx, session)).order_by("line_num")
-    items = await sync_to_async(list)(qs)
-    await aload_current(items)
-    return _json([serialize_session_item(i) for i in items], safe=False)
+    return _json(await sync_to_async(shared_items)(qs, ctx.options.get("max_display_mode", "normal")), safe=False)
 
 
 async def _tool_results(request, token, line_num, tool_id, subagent_id=None):
     ctx, resp = await _ctx(request, token)
     if resp:
         return resp
+    if not allows_tools(ctx.options):
+        raise Http404("Not found")
     session, not_ready = await _resolve_ready_content_session(ctx, subagent_id)
     if not_ready:
         return not_ready
@@ -191,6 +191,8 @@ async def _result_items(request, token, tool_id, subagent_id=None):
     ctx, resp = await _ctx(request, token)
     if resp:
         return resp
+    if not allows_tools(ctx.options):
+        raise Http404("Not found")
     session, not_ready = await _resolve_ready_content_session(ctx, subagent_id)
     if not_ready:
         return not_ready
@@ -220,6 +222,8 @@ async def _tool_states(request, token, subagent_id=None):
     ctx, resp = await _ctx(request, token)
     if resp:
         return resp
+    if not allows_tools(ctx.options):
+        raise Http404("Not found")
     session, not_ready = await _resolve_ready_content_session(ctx, subagent_id)
     if not_ready:
         return not_ready
@@ -239,7 +243,7 @@ async def share_session_subagents(request, token):
         return resp
     if not session_compute_ready(ctx.session):
         return _not_ready()
-    if not ctx.options.get("include_subagents", True):
+    if not allows_subagents(ctx.options):
         return _json([], safe=False)
     frozen = ctx.options.get("frozen_at_line") if ctx.options.get("mode") == "snapshot" else None
     if ctx.options.get("mode") == "snapshot" and frozen is None:
@@ -303,13 +307,31 @@ async def api_subagent_backend_patch(request, token, subagent_id, tool_id):
 
 # ── Inline transcript media (design §6.2) ───────────────────────────────────
 
+def _open_referenced_media(ctx, line, filename):
+    # Both decompression and the reference scan can touch a large message.
+    from twicc.paths import get_session_artifacts_dir
+    from twicc.views import safe_open_artifact
+
+    items = filtered_items_qs(ctx.session, **_ceiling_kwargs(ctx, ctx.session))
+    item = items.filter(line_num=line).first()
+    if item is None:
+        return None
+    load_current([item])
+    reference = f"/artifacts/{ctx.session.id}/{filename}"
+    content = effective_current(item) or ""
+    if not allows_tools(ctx.options):
+        content = public_content(content, item.kind, ctx.options["max_display_mode"])
+    if not re.search(re.escape(reference) + r"(?![A-Za-z0-9_.-])", content):
+        return None
+    return safe_open_artifact(get_session_artifacts_dir(ctx.session.id), filename)
+
+
 async def share_session_media(request, token, filename):
     """Serve an inline artifact image referenced by the transcript, confined to the
     shared session's artifacts dir + the extension allowlist (same contract as
     ``views.session_artifact``, keyed by token — both share ``safe_open_artifact``)."""
     from django.http import FileResponse
-    from twicc.paths import get_session_artifacts_dir
-    from twicc.views import _classify_artifact_filename, safe_open_artifact
+    from twicc.views import _classify_artifact_filename
 
     if request.method not in ("GET", "HEAD"):
         return HttpResponseNotAllowed(["GET", "HEAD"])
@@ -321,8 +343,10 @@ async def share_session_media(request, token, filename):
     content_type = _classify_artifact_filename(filename)
     if content_type is None:
         raise Http404("Artifact not found")
-    artifacts_dir = get_session_artifacts_dir(ctx.session.id)
-    fp = await sync_to_async(safe_open_artifact)(artifacts_dir, filename)
+    line = request.GET.get("line", "")
+    if not (line.isascii() and line.isdigit() and 0 < len(line) <= 10):
+        raise Http404("Artifact not found")
+    fp = await sync_to_async(_open_referenced_media)(ctx, int(line), filename)
     if fp is None:
         raise Http404("Artifact not found")
     return apply_share_headers(FileResponse(fp, content_type=content_type, as_attachment=False))

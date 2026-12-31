@@ -39,7 +39,7 @@ export function makeShareApi(tokenPath) {
         fetchBackendPatchItems: (toolId, subagentId = null) =>
             jget(subagentId ? `${base}/api/subagent/${subagentId}/backend-patch/${toolId}/` : `${base}/api/backend-patch/${toolId}/`),
         fetchSubagents: () => jget(`${base}/api/subagents/`),
-        mediaUrl: (filename) => `${base}/media/${filename}`,
+        mediaUrl: (filename, line) => `${base}/media/${filename}?line=${line}`,
     }
 }
 

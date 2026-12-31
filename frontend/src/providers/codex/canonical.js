@@ -49,7 +49,7 @@ export function userMessageAttachmentCount(data) {
 /** Original canonical Text entries, with content-array identities preserved. */
 export function assistantTextBlocks(data) {
     return contentOfType(data, 'AgentMessage').flatMap((entry, textBlockIndex) =>
-        entry?.type === 'Text' && typeof entry.text === 'string' ? [{ textBlockIndex, text: entry.text }] : [])
+        entry?.type === 'Text' && typeof entry.text === 'string' ? [{ textBlockIndex: entry.sharedTextIndex ?? textBlockIndex, text: entry.text }] : [])
 }
 
 export function agentMessageText(data) {

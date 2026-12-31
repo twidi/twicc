@@ -6,6 +6,7 @@ import { useCodeCommentsStore } from '../../../../../stores/codeComments'
 import { DISPLAY_MODE } from '../../../../../constants'
 import { isNativeStripMedia, nativeMediaStripItems } from '../../../../../utils/attachmentStrip'
 import { getInternalCollapsibleGroups, getPrefixSuffixBoundaries, isVisibleItem } from '../../../../../utils/contentVisibility'
+import ToolCount from '../../ToolCount.vue'
 import GroupToggle from '../../GroupToggle.vue'
 import TextContent from '../TextContent.vue'
 import AttachmentStrip from '../../../../media/AttachmentStrip.vue'
@@ -90,7 +91,7 @@ const props = defineProps({
 
 const textContexts = computed(() => props.items.map((item, textBlockIndex) =>
     props.role === 'assistant' && item.type === 'text'
-        ? createInlineTextContext(props.inlineContext, [{ textBlockIndex, text: item.text }]) : null))
+        ? createInlineTextContext(props.inlineContext, [{ textBlockIndex: item.sharedTextIndex ?? textBlockIndex, text: item.text }]) : null))
 
 const emit = defineEmits(['toggle-suffix'])
 
@@ -144,7 +145,7 @@ const visibleItems = computed(() => {
     const result = []
 
     // In non-simplified modes, show everything without toggles
-    if (!isSimplifiedMode.value || props.role === 'items' || props.externallyGrouped) {
+    if (!isSimplifiedMode.value || props.role === 'items' || props.externallyGrouped || store.toolsHidden) {
         for (let itemIndex = 0; itemIndex < props.items.length; itemIndex++) {
             result.push({ index: itemIndex, item: props.items[itemIndex], show: true })
         }
@@ -309,6 +310,7 @@ function controlCommentsCount(entry) {
                 :inline-context="textContexts[entry.index]"
                 :role="role"
             />
+            <ToolCount v-else-if="store.toolsHidden && entry.item.type === 'shared_count'" :count="entry.item.count" />
             <!-- First image or document: render every one of them as one attachment strip -->
             <AttachmentStrip
                 v-else-if="entry.index === firstMediaIndex"

@@ -6,7 +6,12 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
+
+from twicc.core.enums import ItemKind
+
+MESSAGE_KINDS = (ItemKind.USER_MESSAGE, ItemKind.ASSISTANT_MESSAGE, ItemKind.IMAGE)
+TOOL_MODES = ("normal", "debug")
 
 # ItemDisplayLevel: ALWAYS=1, COLLAPSIBLE=2, DEBUG_ONLY=3.
 # A max_display_mode caps which levels are visible. Only "debug" exposes level 3.
@@ -22,6 +27,40 @@ def display_ceiling(max_display_mode: str) -> int:
     return _CEILING.get(max_display_mode, 2)
 
 
+def allows_tools(options: dict) -> bool:
+    return options.get("max_display_mode", "normal") in TOOL_MODES
+
+
+def allows_subagents(options: dict) -> bool:
+    # The launch and control cards are tools. A child prompt can be the
+    # entire input to a hidden spawn call.
+    return allows_tools(options) and options.get("include_subagents", True)
+
+
+def live_state(session):
+    from twicc.agent.registry import get_agent_manager_registry
+
+    agent = get_agent_manager_registry().get(session.provider).get_live_agent(session.pk)
+    return agent.state if agent else None
+
+
+def _conversation_rows(normal, session):
+    from twicc.core.session_queries import ordinary_turns
+
+    # As in OrdinaryPreview, keep user messages, images and the final reply
+    # per user turn. Apply ranges and the freeze *after* deciding finality:
+    # requesting a prefix must never promote an intermediate message.
+    candidates = normal.filter(kind__in=MESSAGE_KINDS)
+    # The session object can predate an append. Bound the observed rows as
+    # well as the turn lookup to the same committed prefix.
+    turns, _ = ordinary_turns(normal, candidates.filter(line_num__lte=session.last_line), session.last_line)
+    previous = normal.filter(kind=ItemKind.USER_MESSAGE, line_num__lt=OuterRef("line_num"))
+    final = Q(kind=ItemKind.ASSISTANT_MESSAGE, last_assistant__isnull=True) & Exists(previous)
+    if live_state(session) == "assistant_turn":
+        final &= Q(next_user__lte=session.last_line)
+    return turns.filter(Q(kind__in=(ItemKind.USER_MESSAGE, ItemKind.IMAGE)) | final)
+
+
 def filtered_items_qs(session, *, max_display_mode: str, max_line: int | None, extra: Q | None = None):
     """Base queryset for a shared session's items, ceiling- and frozen-line-filtered.
     ``display_level`` NULL rows (uncomputed) are excluded except in debug (they'd
@@ -30,6 +69,10 @@ def filtered_items_qs(session, *, max_display_mode: str, max_line: int | None, e
     qs = session.items.all()
     if ceiling < 3:
         qs = qs.filter(display_level__isnull=False, display_level__lte=ceiling)
+    if max_display_mode == "conversation":
+        qs = _conversation_rows(qs, session)
+    elif max_display_mode not in TOOL_MODES:
+        qs = qs.filter(kind__in=MESSAGE_KINDS)
     if max_line is not None:
         qs = qs.filter(line_num__lte=max_line)
     if extra is not None:

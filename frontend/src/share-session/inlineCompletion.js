@@ -28,7 +28,7 @@ export function createShareInlineCompletion({ adapter, isSnapshot, accessClosed,
             if (captured !== generation || activeController.signal.aborted) return
             if ([401, 403, 404].includes(error.status)) {
                 stop()
-                onAccessClosed?.()
+                onAccessClosed?.(error.status)
             }
         } finally {
             if (controller === activeController) controller = null

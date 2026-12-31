@@ -118,3 +118,45 @@ test('a live batch does not re-render the unchanged working row', async () => {
     await Vue.nextTick()
     assert.deepEqual(seen, [], 'its content object is kept')
 })
+
+const prompt = { line_num: 1, kind: 'user_message', display_level: 1, content: '{}' }
+const count = line_num => ({ line_num, kind: 'tool_count' })
+
+test('a conversation ceiling removes the detail control even with an image and a reply', () => {
+    const store = makeStore(DISPLAY_MODE.CONVERSATION)
+    store.maxDisplayMode = DISPLAY_MODE.CONVERSATION
+    store.addSessionItems('s', [prompt, { ...message(2), kind: 'image' }, message(3)])
+    store.toggleBlockDetailedMode('s', 1)
+    const rows = store.getSessionVisualItems('s')
+    assert.deepEqual(rows.map(row => row.lineNum), [1, 2, 3])
+    assert.ok(rows.every(row => row.detailToggleFor == null))
+    assert.ok(rows[1].collapsedTurn)
+    assert.equal(store.isBlockDetailed('s', 1), false)
+})
+
+test('anonymous counts merge across live and HTTP overlap without a body fetch or expansion', () => {
+    const store = makeStore()
+    store.maxDisplayMode = DISPLAY_MODE.SIMPLIFIED
+    store.initSessionItemsFromMetadata('s', [prompt, count(2), count(4)])
+    store.addSessionItems('s', [count(4), count(5), message(6)])
+    store.toggleExpandedGroup('s', 2)
+    const rows = store.getSessionVisualItems('s')
+    assert.deepEqual(rows.map(row => row.lineNum), [1, 2, 6])
+    assert.equal(rows[1].groupSize, 3)
+    assert.ok(parsed.hasContent(rows[1]))
+    assert.ok(!rows[1].isExpanded)
+})
+
+test('a viewer can expand a conversation only to the simplified ceiling', () => {
+    const store = makeStore(DISPLAY_MODE.CONVERSATION)
+    store.maxDisplayMode = DISPLAY_MODE.SIMPLIFIED
+    store.addSessionItems('s', [prompt, count(2), message(3), message(4)])
+    const rows = () => store.getSessionVisualItems('s')
+    assert.deepEqual(rows().map(row => row.lineNum), [1, 4])
+    assert.equal(rows()[1].detailToggleFor, 1)
+    store.toggleBlockDetailedMode('s', 1)
+    assert.equal(rows()[1].groupSize, 1)
+    assert.equal(rows()[1].detailToggleFor, undefined)
+    assert.equal(rows()[2].detailToggleFor, 1)
+    assert.deepEqual(rows().map(row => row.lineNum), [1, 2, 3, 4])
+})
