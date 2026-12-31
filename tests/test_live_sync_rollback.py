@@ -346,6 +346,27 @@ def test_commit_failure_restores_enrichment_and_caller_checkpoint(live_case, mon
 
 
 @pytest.mark.django_db(transaction=True)
+def test_codex_compaction_updates_context_without_adding_cost(tmp_path):
+    project = Project.objects.create(id="compact-project")
+    from twicc.providers.helpers import get_provider_helpers
+    session = Session.objects.create(id="compact-session", project=project, provider=Provider.CODEX,
+        compute_version=get_provider_helpers(Provider.CODEX).current_compute_version, context_usage=434085)
+    path = tmp_path / "compact.jsonl"
+    record = {"type": "event_msg", "payload": {"type": "token_count", "info": {
+        "total_token_usage": {"total_tokens": 1000000},
+        "last_token_usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 32540},
+    }}}
+    path.write_bytes(orjson.dumps(record) + b"\n")
+    compute = CodexSessionCompute()
+    compute._prev_total_tokens[session.id] = 1000000
+    drain_live_sync(compute, session, path)
+    session.refresh_from_db()
+    item = SessionItem.objects.get(session=session, line_num=1)
+    assert session.context_usage == 32540
+    assert item.cost is None
+
+
+@pytest.mark.django_db(transaction=True)
 def test_failed_billing_pass_retries_token_baseline_and_message_counter(tmp_path, monkeypatch):
     project = Project.objects.create(id="billing-project")
     from twicc.providers.helpers import get_provider_helpers

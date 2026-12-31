@@ -4882,10 +4882,10 @@ class CodexSessionCompute(BaseSessionCompute):
            - inter-turn re-emission (Codex republishes the previous
              totals at the start of a new turn so its UI has the latest
              snapshot before any new call lands);
-           - compaction-zero (a ``last_token_usage`` of ``0/0/0``
-             emitted alongside the ``compacted`` event).
+           - a post-compaction snapshot, whose input and output counters
+             are zero but whose total_tokens carries the new context size.
 
-           Both are filtered by the same equality check.
+           The latter updates context without adding a cost.
         3. Otherwise, advance the running total, convert
            ``last_token_usage`` to the cross-provider :class:`TokenUsage`
            via :func:`to_token_usage`, and assign ``context_usage`` plus
@@ -4926,7 +4926,13 @@ class CodexSessionCompute(BaseSessionCompute):
             )
 
         if cur_total == self._prev_total_tokens[session_id]:
-            return  # no new billable activity (re-emission / compaction-zero)
+            last_usage = info.get("last_token_usage")
+            if isinstance(last_usage, dict):
+                context = last_usage.get("total_tokens")
+                if (isinstance(context, int) and not isinstance(context, bool) and context > 0
+                        and not last_usage.get("input_tokens") and not last_usage.get("output_tokens")):
+                    item.context_usage = context
+            return  # no new billable activity
         self._prev_total_tokens[session_id] = cur_total
 
         last_usage = info.get("last_token_usage")
